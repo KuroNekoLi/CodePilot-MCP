@@ -1,0 +1,25 @@
+{
+  "observed_at": "2026-11-05T23:41:19.594Z",
+  "local_gateway_browser": true,
+  "local_gateway_mac": true,
+  "shared_trusted_authorization": true,
+  "shell": true,
+  "image_content_preserved": true,
+  "emergency_stop": true,
+  "secure_tunnel_chatgpt_e2e": "NOT_VERIFIED",
+  "upstreams": {
+    "chrome": "1.12.0",
+    "mac": "1.1.1"
+  },
+  "fixture": "isolated localhost Chrome and uniquely named disposable TextEdit document",
+  "regression": {
+    "full_suite_pass": 88,
+    "full_suite_fail": 0,
+    "launcher_pass": 11,
+    "launcher_fail": 0
+  },
+  "tunnel_runtime_ready": true,
+  "secure_tunnel_hello": true,
+  "chat_proxy_metadata": "REFRESH_REQUIRED",
+  "live_external_integrations": "NOT_VERIFIED"
+}

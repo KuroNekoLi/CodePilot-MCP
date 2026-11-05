@@ -1,0 +1,13 @@
+{
+  "name": "codepilot-computer-use-upstreams",
+  "version": "1.0.0",
+  "description": "Pinned optional MCP servers for CodePilot browser and desktop automation",
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "dependencies": {
+    "chrome-devtools-mcp": "1.12.0",
+    "mac-use-mcp": "1.1.1"
+  },
+  "private": true
+}

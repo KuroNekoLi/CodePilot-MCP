@@ -29,7 +29,10 @@
     "test:readiness": "npm run build && node --test --test-concurrency=1 dist/workflows/boa-session.test.js dist/workflows/readiness.test.js",
     "test:git": "npm run build && node --test --test-concurrency=1 dist/git/git.test.js",
     "test:benchmark": "npm run build && node --test --test-concurrency=1 dist/adapters/run-permissions.test.js dist/runner/ide-benchmark.test.js",
-    "test:cards": "npm run build && node --test --test-concurrency=1 dist/approval-ui-stability.test.js dist/postman-approvals.test.js dist/index.test.js"
+    "test:cards": "npm run build && node --test --test-concurrency=1 dist/approval-ui-stability.test.js dist/postman-approvals.test.js dist/index.test.js",
+    "test:adapters": "npm run build && node --test --test-concurrency=1 dist/mcp-adapters/adapters.test.js dist/mcp-adapters/guards.test.js",
+    "computer-use:setup": "npm run build && node scripts/setup-computer-use.mjs",
+    "computer-use:accept": "npm run build && node scripts/accept-computer-use.mjs"
   },
   "keywords": [],
   "author": "",
@@ -39,8 +42,10 @@
     "@modelcontextprotocol/server": "2.4.0",
     "@openai/mcp-extensions": "^0.2.1",
     "@tree-sitter-grammars/tree-sitter-kotlin": "1.1.0",
+    "ajv": "8.20.0",
     "better-sqlite3": "13.0.3",
     "diff": "9.0.0",
+    "sharp": "0.35.5",
     "web-tree-sitter": "0.27.1",
     "yaml": "^2.9.1"
   },

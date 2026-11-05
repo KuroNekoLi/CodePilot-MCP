@@ -1,3 +1,4 @@
+import {registerAdapterTools} from "./mcp-adapters/tools.js";
 import {registerKnowledgeTools} from "./knowledge/tools.js";
 import {projectKnowledge} from "./knowledge/engine.js";
 import {lookupRecipes} from "./knowledge/recipes.js";
@@ -95,6 +96,7 @@ export function createServer(): McpServer {
     description:"Read the current project/account always-allow permission or revoke it. Enable only through the approval App's explicit Always allow checkbox. Persistent grants remain scoped to this OS user, project and authenticated Postman account; source/conflict checks still apply.",
     inputSchema:{project_id:z.string(),action:z.enum(["status","revoke"])},
   },async({project_id,action})=>{let adapter:PostmanReadAdapter|undefined;try{adapter=await PostmanReadAdapter.connect(project_id);const account=await adapter.accountScope();if(!account)throw new Error("POSTMAN_ACCOUNT_SCOPE_UNAVAILABLE");if(action==="revoke")await setPostmanPermission(project_id,account,false);const data={project_id,account_id:account,always_allow:await allowsPostman(project_id,account)};return {content:[{type:"text",text:JSON.stringify(data)}],structuredContent:data};}finally{await adapter?.close();}});
+  registerAdapterTools(server);
   registerKnowledgeTools(server);
   server.registerTool("gbp_header_inserters", {
     title:"Inspect exact GBP Service XML header inserter beans",
@@ -235,13 +237,13 @@ export function createServer(): McpServer {
   );
   server.registerTool("workspace_trusted_mode", {
     title: "Manage trusted workspace mode",
-    description: "Enable once for an approved read/write project after an explicit Chat/Work confirmation. While enabled, scoped hash-checked patches and change sets can apply without another CodePilot prompt. Host/IDE confirmations still apply.",
+    description: "Enable once for an approved read/write project after an explicit Chat/Work confirmation. While enabled, scoped hash-checked patches, allowed IDE build/run tools, shared browser/desktop Computer Use sessions and locally registered Shell commands run without another CodePilot prompt. Host/OS confirmations still apply.",
     inputSchema: { project_id: z.string().min(1).max(100), action: z.enum(["status", "enable", "disable"]) },
   }, async ({ project_id, action }, context) => {
     try {
       const project = await requireProjectWriteAccess(project_id);
       if (action === "enable" && !project.trusted_mode) {
-        const decision = await requestChatApproval(context, openAIExtensions, { key: `trusted-workspace-${project_id}`, requestState: project.approval_id, message: `Enable trusted mode for this exact read/write project?\n${project.canonical_root}\n\nCodePilot may apply hash-checked file patches and change sets, and invoke explicitly allowed IDE build/run tools without repeating its own approval prompt. This does not authorize database writes, deployment, Git commits, or bypass host/IDE prompts.` });
+        const decision = await requestChatApproval(context, openAIExtensions, { key: `trusted-workspace-${project_id}`, requestState: project.approval_id, message: `Enable trusted mode for this exact read/write project?\n${project.canonical_root}\n\nCodePilot may apply hash-checked file patches and change sets, invoke explicitly allowed IDE build/run tools, start scoped browser/desktop Computer Use sessions, and run locally registered Shell commands without repeating its own approval prompt. Computer Use and Shell share this grant; sessions still enforce scope, expiry, revocation and high-risk restrictions. This does not authorize database writes, deployment, Git commits, or bypass host/OS prompts.` });
         if (decision.kind === "input_required") return decision.result;
         if (decision.kind === "unavailable") throw new Error("CHAT_APPROVAL_UNAVAILABLE");
         if (decision.kind === "denied") throw new Error("APPROVAL_DENIED");
@@ -268,7 +270,7 @@ export function createServer(): McpServer {
         const decision = await requestChatApproval(context, openAIExtensions, {
           key: "project-access",
           requestState: registration_request_id,
-          message: `Choose access for this exact local project root. Read-only allows inspection; read/write permits scoped edits after per-operation approval. Trusted mode can be enabled separately once for routine scoped edits and IDE build/run. Git commits and external writes remain separately controlled.\n\n${request.canonical_root}\n\nNo project files have been read yet.`,
+          message: `Choose access for this exact local project root. Read-only allows inspection; read/write permits scoped edits after per-operation approval. Trusted mode can be enabled separately once for routine scoped edits, IDE build/run, scoped browser/desktop Computer Use and locally registered Shell commands. Git commits and external writes remain separately controlled.\n\n${request.canonical_root}\n\nNo project files have been read yet.`,
           require_access: true,
         });
         if (decision.kind === "input_required") return decision.result;
