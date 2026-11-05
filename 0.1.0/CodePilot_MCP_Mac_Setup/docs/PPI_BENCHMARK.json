@@ -1,0 +1,48 @@
+{
+  "fixture": "synthetic GBP-shaped project, 1200 unrelated component methods, one source API and one Jolt transform",
+  "observed_at": "2026-11-05T22:34:20.143Z",
+  "first": {
+    "mode": "FULL_REANALYSIS",
+    "reanalysis_scope": [
+      "source",
+      "bff",
+      "authentication",
+      "transform"
+    ],
+    "files_read": 8,
+    "files_analyzed": 4,
+    "bytes_read": 219862,
+    "duration_ms": 146.19333300000005,
+    "graph_nodes_visited": 5,
+    "cache_hit_rate": 0
+  },
+  "second": {
+    "mode": "CACHE_HIT",
+    "reanalysis_scope": [],
+    "files_read": 4,
+    "files_analyzed": 0,
+    "bytes_read": 109931,
+    "duration_ms": 31.119042000000036,
+    "graph_nodes_visited": 5,
+    "cache_hit_rate": 1
+  },
+  "single_dependency_change": {
+    "mode": "PARTIAL_REANALYSIS",
+    "reanalysis_scope": [
+      "transform"
+    ],
+    "files_read": 10,
+    "files_analyzed": 2,
+    "bytes_read": 220201,
+    "duration_ms": 62.225165999999945,
+    "graph_nodes_visited": 5,
+    "cache_hit_rate": 0
+  },
+  "context": {
+    "source_bytes": 109931,
+    "compact_result_bytes": 2037,
+    "approximate_context_reduction": 0.9814701949404626,
+    "basis": "Measured UTF-8 bytes; not tokenizer counts"
+  },
+  "no_business_http": true
+}

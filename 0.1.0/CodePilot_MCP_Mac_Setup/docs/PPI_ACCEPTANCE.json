@@ -1,0 +1,73 @@
+{
+  "observed_at": "2026-11-05T22:34:00.580Z",
+  "project_id": "p_0ec5959535f74b4fae5e626f43a2e46c",
+  "source": "UI_Workspace/src/dev/app/modules/GBPGUI/L1_DCISI_DualCurrencyOutOfPricePointList/L1_DCISI_DualCurrencyOutOfPricePointList.component.ts",
+  "endpoint": "POST {{middlewareBaseUrl}}/twct-api/dcisi/list-dci-otmbp-setting-4002",
+  "analysis_id": "ppi_19ac2a8bd9cc4b478b95239a5110bc67",
+  "source_mapping": true,
+  "graph_nodes": 39,
+  "graph_edges": 49,
+  "downstream": [
+    "service-bpm-dcisi-twct-4002-s1 POST {{SIP_URL}}/v2/sidci-instrument/list",
+    "service-bpm-dcisi-twct-4002-s2 GET {{CTBC_URL}}/nvmp-wm/request-for-quote/rq-fr-qta/v1/dci-param-list"
+  ],
+  "authentication_properties": [
+    "ctbc.authorization.gbp-nvbk-sip",
+    "bancsone.security.authenticationEnabled",
+    "ctbc.secp.essoFlag",
+    "ctbc.authorization.gbp-nvbk-ctbc-rqfrquotation",
+    "caller runtime configuration"
+  ],
+  "first": {
+    "mode": "FULL_REANALYSIS",
+    "files_read": 50,
+    "files_analyzed": 25,
+    "bytes_read": 4066822,
+    "duration_ms": 904.3727499999998,
+    "graph_nodes_visited": 39,
+    "cache_hit_rate": 0
+  },
+  "second": {
+    "mode": "CACHE_HIT",
+    "files_read": 25,
+    "files_analyzed": 0,
+    "bytes_read": 2033411,
+    "duration_ms": 68.77708299999995,
+    "graph_nodes_visited": 39,
+    "cache_hit_rate": 1
+  },
+  "restart": {
+    "analysis_id": "ppi_19ac2a8bd9cc4b478b95239a5110bc67",
+    "cache_state": "CACHE_HIT",
+    "metrics": {
+      "files_read": 25,
+      "files_analyzed": 0,
+      "bytes_read": 2033411,
+      "duration_ms": 77.76374999999999,
+      "graph_nodes_visited": 39,
+      "cache_hit_rate": 1
+    }
+  },
+  "context": {
+    "source_bytes": 2033411,
+    "compact_result_bytes": 10979,
+    "approximate_context_reduction": 0.9946006980389109,
+    "basis": "UTF-8 bytes of actually read dependency source versus serialized compact MCP data; not a tokenizer measurement"
+  },
+  "postman": {
+    "collection_uid": "29290412-937b1749-c852-43e4-8a8b-7d3be5b02743",
+    "request_id": "29290412-73759baa-d28c-2e12-4a9c-a9409e301522",
+    "recipe_id": "recipe_596acdff2083416489d8e5e4819e3fbd",
+    "configuration_state": "SOURCE_VERIFIED",
+    "remote_state": "UNCHANGED",
+    "runtime_state": "RUNTIME_UNVERIFIED",
+    "remote_writes": 0,
+    "remote_unchanged": true
+  },
+  "gbp_repository_unchanged": true,
+  "business_http_executions": 0,
+  "remaining_uncertainty": [
+    "DYNAMIC_API_NOT_RESOLVED",
+    "DATABASE_ROUTE_NOT_VERIFIED"
+  ]
+}

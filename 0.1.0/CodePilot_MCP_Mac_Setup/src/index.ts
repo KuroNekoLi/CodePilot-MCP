@@ -1,3 +1,6 @@
+import {registerKnowledgeTools} from "./knowledge/tools.js";
+import {projectKnowledge} from "./knowledge/engine.js";
+import {lookupRecipes} from "./knowledge/recipes.js";
 import {isEmptyCollectionCreation} from './workflows/empty-collection.js';
 import {startIdeBenchmark,getIdeBenchmark} from "./runner/ide-benchmark.js";
 import {registerGitTools} from "./git/tools.js";
@@ -92,6 +95,7 @@ export function createServer(): McpServer {
     description:"Read the current project/account always-allow permission or revoke it. Enable only through the approval App's explicit Always allow checkbox. Persistent grants remain scoped to this OS user, project and authenticated Postman account; source/conflict checks still apply.",
     inputSchema:{project_id:z.string(),action:z.enum(["status","revoke"])},
   },async({project_id,action})=>{let adapter:PostmanReadAdapter|undefined;try{adapter=await PostmanReadAdapter.connect(project_id);const account=await adapter.accountScope();if(!account)throw new Error("POSTMAN_ACCOUNT_SCOPE_UNAVAILABLE");if(action==="revoke")await setPostmanPermission(project_id,account,false);const data={project_id,account_id:account,always_allow:await allowsPostman(project_id,account)};return {content:[{type:"text",text:JSON.stringify(data)}],structuredContent:data};}finally{await adapter?.close();}});
+  registerKnowledgeTools(server);
   server.registerTool("gbp_header_inserters", {
     title:"Inspect exact GBP Service XML header inserter beans",
     description:"After source tracing, read specified XML and Java sources only. Resolves exact named beans and reports YAML property names, header names and conditional SECP provider evidence without exposing values. Unresolved/ambiguous beans stop inference. Annotation candidates still require field-to-header source review.",
@@ -99,9 +103,9 @@ export function createServer(): McpServer {
   },async({project_id,xml_path,java_paths})=>{const data=await inspectHeaderBindings(project_id,xml_path,java_paths);return {content:[{type:"text",text:JSON.stringify(data)}],structuredContent:data};});
   server.registerTool("gbp_api_analysis", {
     title:"Analyze a GBP component using the persistent API workflow",
-    description:"Use for any specified GBP Angular component. Retrieves the shared GBP workflow first and reuses fullstack_trace to obtain static source evidence. Returned unresolved links and dynamic values must be resolved before building Postman requests; never infer authentication from downstream URLs.",
-    inputSchema:{project_id:z.string(),component:z.string().min(1).max(4096)},
-  },async({project_id,component})=>{const workflow=await getProjectWorkflow(project_id);if(!workflow.matched)throw new Error("GBP_IDENTITY_NOT_PROVEN");const analysis=await traceFullStack(project_id,component,120);const data={workflow,analysis};return {content:[{type:"text",text:JSON.stringify(data)}],structuredContent:data};});
+    description:"Use for any specified GBP Angular component. Retrieves the shared GBP workflow first, validates persistent source/API/dependency knowledge, and reuses recipes. Set legacy_fullstack for the original fullstack_trace response. Default summaries do not include raw source. Returned unresolved links and dynamic values must be resolved before building Postman requests; never infer authentication from downstream URLs.",
+    inputSchema:{project_id:z.string(),component:z.string().min(1).max(4096),force_refresh:z.boolean().default(false),legacy_fullstack:z.boolean().default(false)},
+  },async({project_id,component,force_refresh,legacy_fullstack},context)=>{const workflow=await getProjectWorkflow(project_id);if(!workflow.matched)throw new Error("GBP_IDENTITY_NOT_PROVEN");const analysis=legacy_fullstack?await traceFullStack(project_id,component,120):await projectKnowledge(project_id,component,{force_refresh,budget:{signal:context.mcpReq.signal}});const recipes=await lookupRecipes(project_id,{source_path:component}).catch(()=>({recipes:[],truncated:false,cache_unavailable:true}));const data={workflow,analysis,recipes};return {content:[{type:"text",text:JSON.stringify(data)}],structuredContent:data};});
   server.registerTool("get_project_workflow", {
     title: "Discover the project's API to Postman workflow",
     description: "Call FIRST for GBP Angular component → API → Postman tasks, even in a fresh chat. Returns the versioned, source-grounded GBP workflow, authentication boundaries, YAML resolution rules, approved tool sequence and verification requirements. No chat memory or GBP AGENTS.md is needed.",

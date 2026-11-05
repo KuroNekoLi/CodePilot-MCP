@@ -34,7 +34,7 @@ export async function getProjectWorkflow(projectId: string) {
     try { const path = await resolveProjectFilePath(projectId, marker); await access(path.realFile); } catch { markers = false; }
   }
   if (!repositoryMatch || !markers) return { matched:false, reason:'GBP_IDENTITY_NOT_PROVEN' };
-  return { matched:true, ...GBP_WORKFLOW };
+  return { matched:true, ...GBP_WORKFLOW, persistent_intelligence:{version:1,analysis_tool:'gbp_api_analysis',knowledge_tool:'project_knowledge',recipe_tool:'postman_recipe',rule:'Validate persistent knowledge and reuse source-bound recipes before new exploration. All existing readiness, preview, approval, apply and readback steps remain mandatory. Dynamic/unknown evidence never authorizes a request; runtime evidence remains separate.'} };
 }
 export type RuntimeTarget = { collection_id:string; collection_uid?:string | undefined; request_id:string; yaml_property:string; header:string };
 function bindingPath(projectId:string, name:string) {

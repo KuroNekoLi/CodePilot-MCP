@@ -1,3 +1,4 @@
+import {recordConfiguration} from "../knowledge/recipes.js";
 import { requireReadiness, materializeReadiness, verifyBoaLoginBinding } from "./readiness.js";
 import { unwrapPostman } from "../adapters/postman-shapes.js";
 import { createHash, randomUUID } from 'node:crypto';
@@ -113,7 +114,7 @@ async function applyRequestLocked(plan:Plan,adapter:RequestAdapter,approved:bool
  const verified=normalizedRequest(await adapter.getRequestRaw(plan.target.collection_id,requestId,plan.target.collection_uid));
  const mismatches=Object.keys(expected).filter(key=>fieldHash(key,verified[key])!==plan.wire_expected_hashes![key]);
  if(mismatches.length)throw new PostmanRequestVerificationError(mismatches);
- plan.state='verified';plan.target={...plan.target,request_id:requestId};plan.verified_at=Date.now();await save(plan);return {status:'configuration_verified',authentication_runtime_verified:false,request_id:requestId,fields:Object.keys(patch)};
+ plan.state='verified';plan.target={...plan.target,request_id:requestId};plan.verified_at=Date.now();await save(plan);const ppi=await recordRecipe(plan,adapter,requestId);return {ppi,status:'configuration_verified',authentication_runtime_verified:false,request_id:requestId,fields:Object.keys(patch)};
 }
 
 /** Recover verification only: never call adapter.write or treat an expired approval as permission to write. */
@@ -138,6 +139,15 @@ export async function verifyRequest(id:string,projectId:string,adapter:RequestAd
   const checks=Object.fromEntries(Object.entries(expected).map(([key,value])=>[key,fieldHash(key,current[key])===value]));
   const mismatches=Object.keys(checks).filter(key=>!checks[key]);if(mismatches.length)throw new PostmanRequestVerificationError(mismatches);
   plan.wire_expected_hashes=expected;plan.target={...plan.target,request_id:requestId};plan.state='verified';plan.verified_at=Date.now();await save(plan);
-  return {status:'configuration_verified',authentication_runtime_verified:false,verification_only:true,remote_writes:0,request_id:requestId,fields:Object.keys(expected),checks};
+  const ppi=await recordRecipe(plan,adapter,requestId);return {ppi,status:'configuration_verified',authentication_runtime_verified:false,verification_only:true,remote_writes:0,request_id:requestId,fields:Object.keys(expected),checks};
  }finally{await lock.close();await rm(`${file(id)}.lock`,{force:true});}
+}
+
+/** Optional persistence must never turn a completed remote write into a retryable failure. */
+async function recordRecipe(plan:Plan,adapter:RequestAdapter,requestId:string){
+ if(!plan.analysis_id)return {state:'NOT_SOURCE_BOUND'};
+ try{const ready=await requireReadiness(plan.project_id,plan.analysis_id,plan.desired,{verificationOnly:true});
+  const recipe=await recordConfiguration(plan.project_id,ready.input.component,plan.target.collection_uid,requestId,adapter);
+  return {state:'CONFIGURATION_VERIFIED',recipe_id:recipe.recipe_id,runtime_state:'RUNTIME_UNVERIFIED'};
+ }catch(error){return {state:'NOT_RECORDED',reason:error instanceof Error&&/^(PPI|GBP|POSTMAN)_[A-Z_]+$/.test(error.message)?error.message:'PPI_PERSISTENCE_FAILED'};}
 }
