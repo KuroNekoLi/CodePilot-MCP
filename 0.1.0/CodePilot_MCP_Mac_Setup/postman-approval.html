@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>CodePilot Postman 核准</title>
+  <style>
+    :root { color-scheme: light dark; font: 14px/1.5 system-ui, sans-serif; }
+    body { margin: 0; padding: 18px; color: CanvasText; background: Canvas; }
+    main { max-width: 960px; margin: auto; height: 540px; display: flex; flex-direction: column; min-width: 0; }
+    h1 { font-size: 1.2rem; margin: 0 0 6px; }
+    #summary { margin: 8px 0; max-height: 64px; overflow: auto; flex-shrink: 0; }
+    #files { padding-left: 22px; overflow-wrap: anywhere; max-height: 90px; overflow: auto; flex-shrink: 0; }
+    pre { flex: 1 1 auto; min-height: 0; max-height: none; overflow: auto; white-space: pre; padding: 12px; border-radius: 8px; background: color-mix(in srgb, CanvasText 7%, Canvas); font: 12px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace; }
+    .actions { flex-shrink: 0; display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
+    button { padding: 9px 14px; border: 1px solid color-mix(in srgb, CanvasText 22%, Canvas); border-radius: 8px; background: ButtonFace; color: ButtonText; cursor: pointer; }
+    button.primary { background: #1769aa; color: white; border-color: transparent; }
+    button.deny { color: #b42318; }
+    button:disabled { opacity: .55; cursor: wait; }
+    #status { min-height: 42px; max-height: 64px; overflow: auto; margin-top: 12px; flex-shrink: 0; }
+    * { box-sizing: border-box; }
+    html, body { overflow-anchor: none; }
+    pre { scrollbar-gutter: stable; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1 id="title">核准 Postman 遠端變更</h1>
+    <p id="summary">等待 Postman 變更摘要…</p>
+    <ul id="files"></ul>
+    <pre id="diff" aria-label="Postman 變更內容"></pre>
+    <label><input type="checkbox" id="remember" disabled> 一律允許此專案在目前 Postman 帳號的操作（可撤銷）</label>
+    <div class="actions">
+      <button class="primary" data-decision="approve" disabled>允許並執行</button>
+      <button class="deny" data-decision="deny" disabled>拒絕</button>
+    </div>
+    <p id="status" role="status" aria-live="polite"></p>
+  </main>
+  <!-- CODEPILOT_APP_BUNDLE -->
+</body>
+</html>

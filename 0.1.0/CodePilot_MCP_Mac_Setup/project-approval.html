@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>CodePilot 專案存取核准</title>
+  <style>
+    :root { color-scheme: light dark; font: 15px/1.5 system-ui, sans-serif; }
+    body { margin: 0; padding: 20px; color: CanvasText; background: Canvas; }
+    main { max-width: 640px; margin: auto; height: 360px; display: flex; flex-direction: column; min-width: 0; }
+    h1 { font-size: 1.2rem; margin: 0 0 8px; }
+    p { margin: 8px 0; }
+    code { flex: 1 1 auto; min-height: 0; overflow: auto; display: block; padding: 12px; border-radius: 8px; background: color-mix(in srgb, CanvasText 8%, Canvas); overflow-wrap: anywhere; }
+    .actions { flex-shrink: 0; display: flex; flex-wrap: wrap; gap: 8px; margin-top: 18px; }
+    button { padding: 9px 13px; border: 1px solid color-mix(in srgb, CanvasText 22%, Canvas); border-radius: 8px; background: ButtonFace; color: ButtonText; cursor: pointer; }
+    button.primary { background: #1769aa; color: white; border-color: transparent; }
+    button:disabled { opacity: .55; cursor: wait; }
+    #status { min-height: 42px; max-height: 64px; overflow: auto; flex-shrink: 0; margin-top: 12px; }
+    * { box-sizing: border-box; }
+    html, body { overflow-anchor: none; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>是否允許 CodePilot 存取這個專案？</h1>
+    <p>核准前不會讀取專案檔案。請確認完整路徑並選擇存取範圍。</p>
+    <code id="root">等待專案資訊…</code>
+    <p id="details"></p>
+    <div class="actions">
+      <button class="primary" data-access="read_only" disabled>允許唯讀</button>
+      <button data-access="read_write" disabled>允許讀寫</button>
+      <button data-deny="true" disabled>拒絕</button>
+    </div>
+    <p id="status" role="status" aria-live="polite"></p>
+  </main>
+  <!-- CODEPILOT_APP_BUNDLE -->
+</body>
+</html>

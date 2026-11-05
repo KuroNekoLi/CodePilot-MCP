@@ -1,0 +1,11 @@
+<idea-plugin>
+  <id>com.codepilot.ide.bridge</id>
+  <name>CodePilot IDE Console Bridge</name>
+  <vendor>CodePilot</vendor>
+  <version>0.1.1</version>
+  <idea-version since-build="261" until-build="261.*"/>
+  <depends>com.intellij.modules.platform</depends>
+  <extensions defaultExtensionNs="com.intellij">
+    <postStartupActivity implementation="com.codepilot.ide.ConsoleBridge"/>
+  </extensions>
+</idea-plugin>

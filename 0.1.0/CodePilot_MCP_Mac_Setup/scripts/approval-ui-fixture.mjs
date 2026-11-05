@@ -1,0 +1,17 @@
+// Local-only synthetic MCP host for measuring card layout. Never calls a real MCP tool.
+import {createServer} from 'node:http';import {readFile} from 'node:fs/promises';import {build} from 'esbuild';
+const kinds=['postman','change','git','project'];
+let legacy;try{legacy=await build({entryPoints:['review-backups/approval-cards/postman-approval-ui.ts'],bundle:true,write:false,format:'iife',target:'es2022',logLevel:'silent'});}catch{/* Old-version comparison is optional; current cards do not require backups. */}
+const server=createServer(async(req,res)=>{try{
+ const url=new URL(req.url,'http://localhost');const kind=kinds.includes(url.searchParams.get('kind'))?url.searchParams.get('kind'):'postman';
+ if(url.pathname==='/card'){
+  if(url.searchParams.has('legacy')&&!legacy){res.statusCode=404;res.end('Optional legacy source backup is unavailable.');return;}
+  let html=url.searchParams.has('legacy')?await readFile('review-backups/approval-cards/postman-approval.html','utf8'):await readFile(`dist/${kind}-approval.html`,'utf8');if(url.searchParams.has('legacy'))html=html.replace('<!-- CODEPILOT_APP_BUNDLE -->',()=>`<script>${legacy.outputFiles[0].text}</script>`);res.setHeader('Content-Type','text/html');res.end(html);return;
+ }
+ const data=kind==='project'?{registration_request_id:'11111111-1111-4111-8111-111111111111',canonical_root:'/synthetic/project',root_type:'directory',is_git_repo:true}:kind==='change'?{proposal_id:'changes_'+'a'.repeat(32),project_id:'synthetic',files:[{kind:'update',to:'example.ts'}],diff:'-old line\n+new line\n'.repeat(100)}:{approval_request_id:'11111111-1111-4111-8111-111111111111',project_id:'synthetic',can_remember:true,summary:{operation:'synthetic display only',lines:Array(100).fill('synthetic line')}};
+ res.setHeader('Content-Type','text/html');res.end(`<!doctype html><meta charset="utf-8"><title>Approval layout fixture</title><h1>核准卡版面測試：${kind}${url.searchParams.has('legacy')?' 舊版':''}</h1><p id="metrics">等待卡片…</p><iframe title="synthetic approval" style="width:780px;height:150px;border:1px solid #888" src="/card?kind=${kind}${url.searchParams.has('legacy')?'&legacy=1':''}"></iframe><script>
+ const frame=document.querySelector('iframe');let sizes=[],duplicates=0;const result=${JSON.stringify({status:'pending_approval',data})};function report(){document.querySelector('#metrics').textContent=JSON.stringify({sizes,duplicates,height:frame.style.height});}
+ window.addEventListener('message',event=>{if(event.source!==frame.contentWindow)return;const m=event.data;if(m.method==='ui/initialize'){event.source.postMessage({jsonrpc:'2.0',id:m.id,result:{protocolVersion:m.params.protocolVersion,hostInfo:{name:'synthetic-host',version:'1'},hostCapabilities:{},hostContext:{displayMode:'inline'}}},'*');}
+ if(m.method==='ui/notifications/initialized'){let n=0;const send=()=>{frame.contentWindow.postMessage({jsonrpc:'2.0',method:'ui/notifications/tool-result',params:{content:[{type:'text',text:JSON.stringify(result)}],_meta:{duplicate:n}}},'*');duplicates++;report();};send();const timer=setInterval(()=>{send();if(++n>=20)clearInterval(timer);},300);}
+ if(m.method==='ui/notifications/size-changed'){sizes.push(m.params.height);frame.style.height=m.params.height+'px';report();}});</script>`);
+ }catch(e){res.statusCode=500;res.end('fixture error');}});server.listen(0,'127.0.0.1',()=>console.log(JSON.stringify({url:'http://127.0.0.1:'+server.address().port})));

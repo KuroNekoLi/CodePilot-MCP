@@ -1,0 +1,267 @@
+import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { basename, dirname, isAbsolute, join, resolve, win32, posix } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { createInterface } from 'node:readline/promises';
+
+export const projectRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const tunnelPattern = /^tunnel_[a-z0-9_]{16,80}$/;
+const safeName = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/;
+const allowedEnv = new Set([
+  'CODEPILOT_SERENA_COMMAND', 'CODEPILOT_SERENA_ARGS_JSON',
+  'CODEPILOT_GRAPH_COMMAND', 'CODEPILOT_GRAPH_ARGS_JSON',
+  'CODEPILOT_GRAPH_WORKERS', 'CODEPILOT_GRAPH_MEMORY_MB',
+  'CODEPILOT_JETBRAINS_URL', 'CODEPILOT_JETBRAINS_ALLOWED_RUN_CONFIGS', 'CODEPILOT_JETBRAINS_RUN_PERMISSIONS_JSON', 'CODEPILOT_POSTMAN_COMMAND', 'CODEPILOT_POSTMAN_ARGS_JSON',
+  'CODEPILOT_CONTAINER_RUNTIME', 'CODEPILOT_SANDBOX_IMAGE',
+]);
+
+export function platformPaths(platform = process.platform, env = process.env, home = homedir()) {
+  if (!['win32', 'darwin'].includes(platform)) throw new Error('This launcher supports Windows and macOS.');
+  const p = platform === 'win32' ? win32 : posix;
+  const configDir = platform === 'win32'
+    ? p.join(env.APPDATA || p.join(home, 'AppData', 'Roaming'), 'CodePilotMCP')
+    : p.join(home, 'Library', 'Application Support', 'CodePilotMCP');
+  return {
+    configDir,
+    configFile: p.join(configDir, 'config.json'),
+    defaultDataDir: p.join(home, '.codepilot-mcp'),
+    alias: platform === 'win32' ? 'codepilot-windows' : 'codepilot-macos',
+  };
+}
+
+export function validateConfig(config, requireTunnel = true) {
+  if (!config || typeof config !== 'object' || Array.isArray(config)) throw new Error('Invalid config.json object.');
+  const allowed = new Set(['version', 'tunnelId', 'alias', 'profile', 'dataDir', 'tunnelClient', 'legacyMacAdapters', 'env']);
+  for (const key of Object.keys(config)) if (!allowed.has(key)) throw new Error(`Unsupported config field: ${key}. Store credentials in the OS secret store.`);
+  if (config.version !== undefined && config.version !== 1) throw new Error('Unsupported config version.');
+  if ((requireTunnel || config.tunnelId !== undefined) && !tunnelPattern.test(config.tunnelId || '')) throw new Error('Configure a valid Tunnel ID with the setup command.');
+  for (const key of ['alias', 'profile']) if (config[key] !== undefined && !safeName.test(config[key])) throw new Error(`Invalid ${key}.`);
+  for (const key of ['dataDir', 'tunnelClient']) if (config[key] !== undefined && (typeof config[key] !== 'string' || !config[key].trim() || /[\r\n\0]/.test(config[key]))) throw new Error(`Invalid ${key}.`);
+  if (config.dataDir !== undefined && !isAbsolute(config.dataDir)) throw new Error('dataDir must be an absolute local path.');
+  if (config.legacyMacAdapters !== undefined && typeof config.legacyMacAdapters !== 'boolean') throw new Error('legacyMacAdapters must be true or false.');
+  if (config.env !== undefined) {
+    if (!config.env || typeof config.env !== 'object' || Array.isArray(config.env)) throw new Error('env must be an object.');
+    for (const [key, value] of Object.entries(config.env)) {
+      if (!allowedEnv.has(key) || typeof value !== 'string' || /[\r\n\0]/.test(value)) throw new Error(`Invalid adapter setting: ${key}. Secret values belong in the OS secret store or process environment.`);
+      if (key.endsWith('_ARGS_JSON')) {
+        let args;
+        try { args = JSON.parse(value); } catch { throw new Error(`${key} must be a JSON string array.`); }
+        if (!Array.isArray(args) || args.some(v => typeof v !== 'string')) throw new Error(`${key} must be a JSON string array.`);
+        if (args.some(v => /(?:api[-_]?key|access[-_]?token|password|client[-_]?secret)/i.test(v))) throw new Error(`Do not put credential arguments in ${key}.`);
+      }
+      if (key === 'CODEPILOT_JETBRAINS_RUN_PERMISSIONS_JSON') {
+        let permissions;try{permissions=JSON.parse(value);}catch{throw new Error('Invalid scoped IDE run permissions.');}
+        if(!permissions||typeof permissions!=='object'||Array.isArray(permissions))throw new Error('Invalid scoped IDE run permissions.');
+        for(const [project,names] of Object.entries(permissions))if(!/^[\w-]{1,100}$/.test(project)||!Array.isArray(names)||names.length>30||names.some(n=>typeof n!=='string'||!n.trim()||n.length>300||/[\x00-\x1f\x7f*?]/.test(n)))throw new Error('Invalid scoped IDE run permissions.');
+      }
+      if (key === 'CODEPILOT_JETBRAINS_URL') {
+        const url = new URL(value);
+        if (!['http:', 'https:'].includes(url.protocol) || !['localhost', '127.0.0.1', '[::1]'].includes(url.hostname) || url.username || url.password) throw new Error('JetBrains URL must use a loopback address without credentials.');
+      }
+    }
+  }
+  return config;
+}
+
+export function loadConfig(paths, required = true) {
+  if (!existsSync(paths.configFile)) {
+    if (required) throw new Error('Run node scripts/codepilot.mjs setup first.');
+    return {};
+  }
+  return validateConfig(JSON.parse(readFileSync(paths.configFile, 'utf8')), required);
+}
+
+export function runtimeEnvironment(config, base = process.env) {
+  const env = { ...base };
+  for (const [key, value] of Object.entries(config.env || {})) if (!env[key]) env[key] = value;
+  env.CODEPILOT_DATA_DIR = base.CODEPILOT_DATA_DIR || config.dataDir || platformPaths().defaultDataDir;
+  return env;
+}
+
+export function findExecutable(name, env = process.env, platform = process.platform) {
+  const pathKey = Object.keys(env).find(k => k.toLowerCase() === 'path');
+  const extensions = platform === 'win32' && !/\.[a-z0-9]+$/i.test(name) ? ['.exe', '.cmd', '.bat', ''] : [''];
+  const candidates = /[\\/]/.test(name) ? [resolve(name)] : (env[pathKey] || '').split(platform === 'win32' ? ';' : ':').flatMap(p => extensions.map(ext => join(p.replace(/^"|"$/g, ''), name + ext)));
+  return candidates.find(p => existsSync(p));
+}
+
+export function findTunnel(config = {}, env = process.env, root = projectRoot) {
+  const explicit = env.CODEPILOT_TUNNEL_CLIENT || config.tunnelClient;
+  if (explicit) {
+    const path = findExecutable(explicit, env);
+    if (!path) throw new Error('Configured tunnel-client executable was not found.');
+    return path;
+  }
+  const name = process.platform === 'win32' ? 'tunnel-client.exe' : 'tunnel-client';
+  const path = [join(root, 'tools', 'tunnel-client', name), join(root, '..', '..', 'work', 'tunnel-client', name)].find(existsSync) || findExecutable(name, env);
+  if (!path) throw new Error('Install the official tunnel-client for this OS from https://github.com/openai/tunnel-client/releases and add it to PATH, or set CODEPILOT_TUNNEL_CLIENT.');
+  return path;
+}
+
+export function findNpm(env = process.env) {
+  const npm = findExecutable('npm', env);
+  const candidates = [env.npm_execpath,
+    join(dirname(process.execPath), 'node_modules', 'npm', 'bin', 'npm-cli.js'),
+    join(dirname(process.execPath), '..', 'lib', 'node_modules', 'npm', 'bin', 'npm-cli.js'),
+    npm && join(dirname(npm), 'node_modules', 'npm', 'bin', 'npm-cli.js'),
+    npm && realpathSync(npm),
+  ];
+  const cli = candidates.find(p => p && basename(p) === 'npm-cli.js' && existsSync(p));
+  if (!cli) throw new Error('npm was not found beside Node.js or on PATH. Install Node.js 22+ with npm.');
+  return cli;
+}
+
+export function run(command, args, { capture = false, ...options } = {}) {
+  const result = spawnSync(command, args, { cwd: projectRoot, env: process.env, encoding: 'utf8', windowsHide: true, stdio: capture ? ['ignore', 'pipe', 'pipe'] : 'inherit', ...options });
+  if (result.error || result.status !== 0) throw new Error(`${basename(command)} failed${result.status === null ? '' : ` (exit ${result.status})`}.`);
+  return result.stdout || '';
+}
+
+export function secretCommand(action, secretId, platform = process.platform, root = projectRoot) {
+  if (secretId !== 'postman' && !tunnelPattern.test(secretId)) throw new Error('Invalid secret identifier.');
+  if (!['save', 'load'].includes(action)) throw new Error('Invalid credential action.');
+  return platform === 'win32'
+    ? { command: 'powershell.exe', args: ['-NoLogo', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', join(root, 'scripts', 'tunnel-key-windows.ps1'), '-Action', action, '-SecretId', secretId] }
+    : { command: '/bin/bash', args: [join(root, 'scripts', 'tunnel-key-macos.sh'), action, secretId] };
+}
+
+function keyAction(action, config, kind = 'runtime') {
+  const { command, args } = secretCommand(action, kind === 'postman' ? 'postman' : config.tunnelId);
+  return run(command, args, { capture: action === 'load', timeout: action === 'load' ? 120000 : undefined }).trim();
+}
+
+function loadKey(config) {
+  if (process.env.CONTROL_PLANE_API_KEY?.trim()) return process.env.CONTROL_PLANE_API_KEY.trim();
+  try { const key = keyAction('load', config); if (key) return key; } catch { /* Generic message below keeps secret-store output private. */ }
+  if (process.stdin.isTTY) {
+    console.error('Save the runtime key locally in the OS secret store (input is hidden).');
+    keyAction('save', config);
+    return keyAction('load', config);
+  }
+  throw new Error('Runtime key unavailable. Run node scripts/codepilot.mjs key in a local terminal. The runtime was not stopped.');
+}
+
+export function mcpCommand(nodePath = process.execPath, scriptPath = fileURLToPath(import.meta.url)) {
+  const quote = path => {
+    if (/["\r\n\0$`]/.test(path)) throw new Error('The installation path contains unsupported command characters. Choose a path without quotes, backticks or dollar signs.');
+    return '"' + path.replaceAll('\\', '/') + '"';
+  };
+  return `${quote(nodePath)} ${quote(scriptPath)} start`;
+}
+
+export function connectRuntime(config, { tunnel, npm, root = projectRoot, env = process.env, execute = run, getKey = loadKey } = {}) {
+  validateConfig(config);
+  let key = getKey(config);
+  if (!key || /[\r\n\0]/.test(key)) throw new Error('Runtime key unavailable or invalid. The runtime was not stopped.');
+  const childEnv = runtimeEnvironment(config, env);
+  delete childEnv.CONTROL_PLANE_API_KEY;
+  if (process.platform === 'darwin') {
+    const codex = findExecutable('codex', childEnv);
+    const supportsAppServer = path => path && spawnSync(path, ['app-server', '--help'], { stdio: 'ignore', timeout: 5000 }).status === 0;
+    if (!supportsAppServer(codex)) {
+      const bundledDir = '/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS';
+      if (supportsAppServer(join(bundledDir, 'codex'))) childEnv.PATH = `${bundledDir}:${childEnv.PATH || ''}`;
+    }
+  }
+  const buildEnv = { ...childEnv };
+  delete buildEnv.POSTMAN_API_KEY;
+  const alias = config.alias || platformPaths().alias;
+  const profile = config.profile || alias;
+  try {
+    const fingerprint = createHash('sha256').update(readFileSync(join(root, 'package-lock.json'))).update(`${process.platform}-${process.arch}-${process.versions.modules}`).digest('hex');
+    const stamp = join(root, 'node_modules', '.codepilot-platform-dependencies');
+    if (!existsSync(stamp) || readFileSync(stamp, 'utf8').trim() !== fingerprint) {
+      execute(process.execPath, [npm, 'ci'], { cwd: root, env: buildEnv });
+      mkdirSync(dirname(stamp), { recursive: true });
+      writeFileSync(stamp, fingerprint + '\n');
+    }
+    execute(process.execPath, [npm, 'run', 'build'], { cwd: root, env: buildEnv });
+    if (!existsSync(join(root, 'dist', 'index.js'))) throw new Error('Build completed without dist/index.js. The runtime was not stopped.');
+    let status;
+    try {
+      const raw = execute(tunnel, ['runtimes', 'status', alias, '--json'], { capture: true, timeout: 15000, env: childEnv });
+      status = JSON.parse(raw);
+    } catch { status = null; }
+    if (status?.process_running === true) {
+      if (status.tunnel_id && status.tunnel_id !== config.tunnelId) throw new Error('The alias is connected to another Tunnel. Choose a separate alias in config.json.');
+      execute(tunnel, ['runtimes', 'stop', alias], { env: childEnv });
+    }
+    childEnv.CONTROL_PLANE_API_KEY = key;
+    execute(tunnel, ['runtimes', 'connect', '--alias', alias, '--profile', profile, '--tunnel-id', config.tunnelId, '--mcp-command', mcpCommand(process.execPath, join(root, 'scripts', 'codepilot.mjs')), '--runtime-api-key', 'env:CONTROL_PLANE_API_KEY'], { env: childEnv });
+    const raw = execute(tunnel, ['runtimes', 'status', alias, '--json'], { capture: true, timeout: 30000, env: childEnv });
+    const ready = JSON.parse(raw);
+    console.log(raw);
+    if (![ready.process_running, ready.healthy, ready.ready].every(v => v === true)) throw new Error('Runtime started but is not ready. Inspect tunnel-client status before connecting ChatGPT.');
+  } finally {
+    delete childEnv.CONTROL_PLANE_API_KEY;
+    key = '';
+  }
+}
+
+async function setup(paths, args) {
+  if (args.length && (args[0] !== '--tunnel-id' || args.length !== 2)) throw new Error('Usage: setup [--tunnel-id tunnel_...]');
+  const existing = loadConfig(paths, false);
+  let tunnelId = args[1] || existing.tunnelId;
+  // Import only the old deployment identifier; no source file or credential is changed.
+  if (!tunnelId && process.platform === 'darwin') {
+    try { tunnelId = readFileSync(join(projectRoot, 'scripts', 'connect-macos.sh'), 'utf8').match(/^MACOS_TUNNEL_ID='(tunnel_[a-z0-9_]+)'/m)?.[1]; } catch { /* New installations ask below. */ }
+  }
+  if (!args[1]) {
+    if (!process.stdin.isTTY) throw new Error('Use setup --tunnel-id tunnel_... in a non-interactive terminal.');
+    const rl = createInterface({ input: process.stdin, output: process.stderr });
+    try { tunnelId = (await rl.question(`Tunnel ID${tunnelId ? ` [${tunnelId}]` : ''}: `)).trim() || tunnelId; } finally { rl.close(); }
+  }
+  const config = validateConfig({ version: 1, alias: paths.alias, profile: paths.alias, dataDir: paths.defaultDataDir, legacyMacAdapters: true, env: {}, ...existing, tunnelId });
+  mkdirSync(paths.configDir, { recursive: true, mode: 0o700 });
+  writeFileSync(paths.configFile, JSON.stringify(config, null, 2) + '\n', { mode: 0o600 });
+  console.log(`Saved local configuration: ${paths.configFile}\nData: ${runtimeEnvironment(config).CODEPILOT_DATA_DIR}\nStore a key: node scripts/codepilot.mjs key\nConnect: node scripts/codepilot.mjs connect`);
+}
+
+function doctor(paths, config) {
+  console.log(`OS: ${process.platform} ${process.arch}\nNode: ${process.version}\nProject: ${projectRoot}\nConfig: ${paths.configFile}\nData: ${runtimeEnvironment(config).CODEPILOT_DATA_DIR}`);
+  let missing = false;
+  for (const [name, getPath] of [['npm', () => findNpm()], ['tunnel-client', () => findTunnel(config)], ['Git', () => findExecutable('git')]]) {
+    try { const path = getPath(); if (!path) throw new Error('missing'); console.log(`${name}: ${path}`); } catch { console.log(`${name}: missing`); missing = true; }
+  }
+  console.log(`Tunnel configuration: ${config.tunnelId ? 'configured' : 'run setup'}`);
+  for (const name of ['docker', 'podman', 'uv']) console.log(`${name} (optional): ${findExecutable(name) ? 'found' : 'not found'}`);
+  for (const name of ['SERENA', 'GRAPH', 'POSTMAN']) console.log(`${name} adapter: ${runtimeEnvironment(config)[`CODEPILOT_${name}_COMMAND`] ? 'configured; verify with workspace_health' : 'optional; Mac legacy discovery may supply it'}`);
+  console.log('Test runner also requires a digest-pinned CODEPILOT_SANDBOX_IMAGE. Credentials were not read.');
+  if (missing) process.exitCode = 1;
+}
+
+export async function main(args = process.argv.slice(2)) {
+  if (Number(process.versions.node.split('.')[0]) < 22) throw new Error('Node.js 22+ is required.');
+  const paths = platformPaths();
+  const [action = 'help', ...rest] = args;
+  if (action === 'setup') return setup(paths, rest);
+  if (['help', '--help', '-h'].includes(action)) {
+    console.log('CodePilot Windows/macOS launcher\nsetup [--tunnel-id ID] | key [postman] | connect | update | status | stop | doctor | start | cli [...args]\nSecrets are accepted only through local hidden prompts or process environment.');
+    return;
+  }
+  if (!['key', 'connect', 'update', 'status', 'stop', 'doctor', 'start', 'cli'].includes(action)) throw new Error('Unknown command. Use --help.');
+  if (action !== 'cli' && rest.length && !(action === 'key' && rest.length === 1 && rest[0] === 'postman')) throw new Error('Unexpected arguments. Never pass a literal key on the command line.');
+  const required = !['doctor', 'start', 'cli'].includes(action);
+  const config = loadConfig(paths, required);
+  if (action === 'doctor') return doctor(paths, config);
+  if (action === 'key') return keyAction('save', config, rest[0] || 'runtime');
+  const env = runtimeEnvironment(config);
+  if (action === 'start' || action === 'cli') {
+    delete env.CONTROL_PLANE_API_KEY;
+    if (!env.POSTMAN_API_KEY && env.CODEPILOT_POSTMAN_COMMAND) {
+      try { const key = keyAction('load', config, 'postman'); env.POSTMAN_API_KEY = key; } catch { /* Optional adapter reports missing credentials when called. */ }
+    }
+    const legacy = process.platform === 'darwin' && config.legacyMacAdapters !== false && existsSync(join(projectRoot, 'scripts', 'start-macos.sh'));
+    if (action === 'start' && legacy) return run('/bin/bash', [join(projectRoot, 'scripts', 'start-macos.sh')], { env });
+    return run(process.execPath, [join(projectRoot, 'dist', action === 'start' ? 'index.js' : 'cli.js'), ...rest], { env });
+  }
+  const tunnel = findTunnel(config);
+  if (action === 'status' || action === 'stop') return run(tunnel, ['runtimes', action, config.alias || paths.alias, ...(action === 'status' ? ['--json'] : [])]);
+  return connectRuntime(config, { tunnel, npm: findNpm() });
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  main().catch(error => { console.error(`CodePilot: ${error.message}`); process.exitCode = 1; });
+}

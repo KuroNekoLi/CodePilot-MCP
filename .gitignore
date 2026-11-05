@@ -1,0 +1,55 @@
+# macOS and editors
+.DS_Store
+._*
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# Installed dependencies and local virtual environments
+node_modules/
+.venv/
+venv/
+/tools/codebase-memory-*/
+/tools/cfr-*/
+
+# Reproducible build output and caches
+dist/
+build/
+coverage/
+.cache/
+*.tsbuildinfo
+__pycache__/
+*.py[cod]
+*.log
+
+# Local diagnostics, screenshots, backups and assistant state
+artifacts/
+review-backups/
+.serena/
+.gitnexus/
+.junie/
+.codex/
+.codepilot-mcp/
+
+# Local runtime settings, databases and credentials
+.env
+.env.*
+!.env.example
+!.env.*.example
+*.local.json
+*.local.yml
+*.local.yaml
+*.sqlite
+*.sqlite3
+*.sqlite-wal
+*.sqlite-shm
+*.db
+*.db-wal
+*.db-shm
+*.pem
+*.key
+*.p12
+*.pfx
+credentials.json
+secrets.json

@@ -1,0 +1,55 @@
+{
+  "name": "codepilot-mcp",
+  "version": "0.1.0",
+  "description": "Root-scoped local MCP gateway for CodePilot",
+  "type": "module",
+  "main": "dist/index.js",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json && esbuild src/project-approval-ui.ts --bundle --format=iife --target=es2022 --outfile=dist/project-approval-ui.js && esbuild src/change-approval-ui.ts --bundle --format=iife --target=es2022 --outfile=dist/change-approval-ui.js && esbuild src/postman-approval-ui.ts --bundle --format=iife --target=es2022 --outfile=dist/postman-approval-ui.js && esbuild src/git-approval-ui.ts --bundle --format=iife --target=es2022 --outfile=dist/git-approval-ui.js && node scripts/build-approval-ui.mjs",
+    "start": "node scripts/codepilot.mjs start",
+    "cli": "node scripts/codepilot.mjs cli",
+    "doctor": "node scripts/codepilot.mjs cli doctor",
+    "smoke": "node dist/smoke.js",
+    "test": "npm run build && node --test --test-concurrency=1 dist/index.test.js dist/workspace/registry.test.js dist/api/fullstack-analyzer.test.js dist/adapters/java-dependencies.test.js dist/git/git.test.js",
+    "setup": "node scripts/codepilot.mjs setup",
+    "connect": "node scripts/codepilot.mjs connect",
+    "update": "node scripts/codepilot.mjs update",
+    "key": "node scripts/codepilot.mjs key",
+    "platform:doctor": "node scripts/codepilot.mjs doctor",
+    "tunnel:status": "node scripts/codepilot.mjs status",
+    "tunnel:stop": "node scripts/codepilot.mjs stop",
+    "test:launcher": "node --test scripts/codepilot.test.mjs",
+    "test:workflow": "npm run build && node --test --test-concurrency=1 dist/workflows/gbp.test.js dist/workflows/boa-session.test.js dist/workflows/readiness.test.js dist/workflows/empty-collection.test.js dist/api/typescript-class-url.test.js dist/workflows/request-verification.test.js",
+    "test:postman-approval": "npm run build && node --test dist/postman-approvals.test.js",
+    "test:readiness": "npm run build && node --test --test-concurrency=1 dist/workflows/boa-session.test.js dist/workflows/readiness.test.js",
+    "test:git": "npm run build && node --test --test-concurrency=1 dist/git/git.test.js",
+    "test:benchmark": "npm run build && node --test --test-concurrency=1 dist/adapters/run-permissions.test.js dist/runner/ide-benchmark.test.js",
+    "test:cards": "npm run build && node --test --test-concurrency=1 dist/approval-ui-stability.test.js dist/postman-approvals.test.js dist/index.test.js"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "dependencies": {
+    "@modelcontextprotocol/ext-apps": "^1.7.5",
+    "@modelcontextprotocol/server": "2.4.0",
+    "@openai/mcp-extensions": "^0.2.1",
+    "@tree-sitter-grammars/tree-sitter-kotlin": "1.1.0",
+    "better-sqlite3": "13.0.3",
+    "diff": "9.0.0",
+    "web-tree-sitter": "0.27.1",
+    "yaml": "^2.9.1"
+  },
+  "devDependencies": {
+    "@modelcontextprotocol/client": "2.4.0",
+    "@types/better-sqlite3": "9.6.0",
+    "@types/node": "22.19.0",
+    "esbuild": "^0.28.2",
+    "typescript": "5.9.3"
+  },
+  "overrides": {
+    "zod": "^4.6.6"
+  }
+}
