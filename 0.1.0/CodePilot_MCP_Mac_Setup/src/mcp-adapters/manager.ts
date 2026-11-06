@@ -20,6 +20,7 @@ export class AdapterManager{
  private idle=setInterval(()=>{for(const [key,h]of this.handles)if(Date.now()-h.touched>120000)void this.stop(key.split(':')[0]!,h.config.id);},30000).unref();
  async audit(project:string,event:string,data:Record<string,unknown>){await recordProjectEvent(project,event,data).catch(()=>{});}
  async registry(){return loadRegistry();}
+ async reload(project:string,id:string){await requireProjectTrustedMode(project);const config=(await loadRegistry()).adapters.find(c=>c.id===id);if(!config)throw new Error('MCP_ADAPTER_NOT_REGISTERED');await this.stop(project,id);if(!config.enabled||this.disabled.has(id))return {adapter:id,state:'disabled'};const h=await this.connection(project,id);return {adapter:id,state:'ready',tools:h.tools.length,config_digest:h.digest};}
  async connection(project:string,id:string):Promise<Handle>{
   if(this.stopped||this.disabled.has(id))throw new Error('MCP_ADAPTER_DISABLED');
   const config=(await loadRegistry()).adapters.find(c=>c.id===id);if(!config||!config.enabled)throw new Error('MCP_ADAPTER_NOT_REGISTERED');
