@@ -15,6 +15,7 @@ let busy = false;
 type Envelope = {
   ok?: boolean;
   status?: string;
+  ui?: { required?: boolean };
   data?: {
     proposal_id?: string;
     project_id?: string;
@@ -40,6 +41,19 @@ app.ontoolresult = (result) => {
   const envelope = readEnvelope(result);
   if (!envelope||busy||!changed(envelope)) return;
   const data = envelope.data;
+  // Defensive handling for a host that still has an old data-tool UI binding.
+  // Current data-tool descriptors never open this App for authorized results.
+  if (envelope.ui?.required === false || envelope.status === "previewed" || envelope.status === "applied") {
+    proposalId = "";
+    proposalKind = "";
+    buttons.forEach(button => { button.disabled = true; button.hidden = true; });
+    filesElement.replaceChildren();
+    diffElement.textContent = data?.diff ?? "";
+    title.textContent = envelope.ok === false ? "變更未執行" : envelope.status === "applied" ? "變更已套用" : "已由中央授權";
+    summary.textContent = "此結果不需要人工核准。";
+    status.textContent = envelope.ok === false ? `操作失敗：${envelope.error?.code ?? "UNKNOWN"}` : envelope.status === "applied" ? "已套用並記錄結果。" : "現有授權有效，Agent 可直接套用提案。";
+    return;
+  }
   if (!data) {
     if(envelope.error){status.textContent=`無法重新顯示：${envelope.error.code??"UNKNOWN"}。請先檢查提案狀態；過期或已處理的提案不能再次核准。`;buttons.forEach(button=>button.disabled=true);return;}
     if (envelope.status === "applied") status.textContent = "已套用並由 CodePilot 記錄結果。";
@@ -60,7 +74,7 @@ app.ontoolresult = (result) => {
   }
   diffElement.textContent = data.diff ?? "無法載入差異內容。請拒絕並重新產生提案。";
   const ready = Boolean(proposalId && data.diff);
-  buttons.forEach((button) => { button.disabled = !ready; });
+  buttons.forEach((button) => { button.hidden = false; button.disabled = !ready; });
   status.textContent = ready ? "請檢查下方完整差異，再選擇核准並套用或拒絕。" : "提案資料不完整，無法在此核准。";
 };
 

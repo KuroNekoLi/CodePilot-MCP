@@ -1,3 +1,4 @@
+import { fileChangePreviewResult } from "./approval-routing.js";
 import {centralTrust} from "./trust/manager.js";
 import {realpath as trustRealpath} from "node:fs/promises";
 import {listProjectMetadata} from "./workspace/registry.js";
@@ -70,11 +71,11 @@ export function createServer(): McpServer {
     return { contents: [{ uri: changeApprovalUiUri, mimeType: RESOURCE_MIME_TYPE, text: html, _meta: { ui: { csp: {} } } }] };
   });
   server.registerTool("change_approval_show",{
-    title:"Show an existing file-change approval card",description:"Read-only redisplay of a pending patch/change set after freshness checks. Does not approve, apply, replace or renew the proposal.",annotations:{readOnlyHint:true,destructiveHint:false,idempotentHint:true,openWorldHint:false},_meta:{ui:{resourceUri:changeApprovalUiUri},"ui/resourceUri":changeApprovalUiUri},
+    title:"Show an existing file-change approval card",description:"Render a pending patch/change-set approval card ONLY when the data tool returned ui.required=true and this show next_action. Never call for Full Trust or other already authorized previewed/applied results. Read-only redisplay after freshness checks. Does not approve, apply, replace or renew the proposal.",annotations:{readOnlyHint:true,destructiveHint:false,idempotentHint:true,openWorldHint:false},_meta:{ui:{resourceUri:changeApprovalUiUri},"ui/resourceUri":changeApprovalUiUri},
     inputSchema:{project_id:z.string(),proposal_id:z.string().regex(/^(patch_[a-f0-9]{32}|changes_[a-f0-9]{32})$/)},
   },async({project_id,proposal_id})=>{try{let data;if(proposal_id.startsWith("patch_")){const {proposal,diff}=await getPatchPreview(proposal_id);if(proposal.project_id!==project_id)throw new Error("PROJECT_MISMATCH");data={proposal_id,project_id,path:proposal.relative_path,diff};}else{const {set,diff}=await getChangeSetPreview(proposal_id);if(set.project_id!==project_id)throw new Error("PROJECT_MISMATCH");data={proposal_id,project_id,files:set.changes.map(c=>({kind:c.kind,from:c.from??null,to:c.to})),diff};}const result={ok:true,status:"pending_approval",data};return {content:[{type:"text",text:JSON.stringify(result)}],structuredContent:result};}catch(e){const result={ok:false,error:{code:e instanceof Error?e.message:"CHANGE_APPROVAL_SHOW_FAILED"}};return {content:[{type:"text",text:JSON.stringify(result)}],structuredContent:result,isError:true};}});
   server.registerTool("workspace_approval_show",{
-    title:"Show an existing project-access approval card",description:"Read-only redisplay of a pending project registration. Does not grant access, renew a request or read project source files.",annotations:{readOnlyHint:true,destructiveHint:false,idempotentHint:true,openWorldHint:false},_meta:{ui:{resourceUri:approvalUiUri},"ui/resourceUri":approvalUiUri},inputSchema:{registration_request_id:z.string().uuid()},
+    title:"Show an existing project-access approval card",description:"Render a project-access card ONLY when workspace_register returned ui.required=true and this show next_action. Never call for a Full Trust authorized result. Read-only redisplay of a pending project registration. Does not grant access, renew a request or read project source files.",annotations:{readOnlyHint:true,destructiveHint:false,idempotentHint:true,openWorldHint:false},_meta:{ui:{resourceUri:approvalUiUri},"ui/resourceUri":approvalUiUri},inputSchema:{registration_request_id:z.string().uuid()},
   },async({registration_request_id})=>{try{const req=await getRegistrationRequest(registration_request_id);if(req.status!=="pending_approval")throw new Error("REGISTRATION_REQUEST_NOT_PENDING");const result={ok:true,status:"pending_approval",data:{registration_request_id,canonical_root:req.canonical_root,root_type:req.root_type,is_git_repo:req.is_git_repo}};return {content:[{type:"text",text:JSON.stringify(result)}],structuredContent:result};}catch(e){const result={ok:false,error:{code:e instanceof Error?e.message:"REGISTRATION_SHOW_FAILED"}};return {content:[{type:"text",text:JSON.stringify(result)}],structuredContent:result,isError:true};}});
   const postmanApprovalQueue=new PostmanApprovalQueue();
   const postmanApprovalUri="ui://codepilot/postman-approval-v3.html";
@@ -180,13 +181,11 @@ export function createServer(): McpServer {
       };
     },
   );
-  registerAppTool(
-    server as never,
+  server.registerTool(
     "workspace_register",
     {
       title: "Request local project access",
-      description: "Check metadata for an absolute local root and create a pending approval request. This never grants access or reads project files. The returned MCP App displays the exact canonical path and lets the person choose read-only, read/write, or deny.",
-      _meta: { ui: { resourceUri: approvalUiUri } },
+      description: "Data-only project registration; never renders an iframe. A matching Full Trust scope is reused immediately with ui.required=false. Otherwise create a pending request without reading project files and return ui.required=true plus next_action=workspace_approval_show; call it to display the exact root and human access choice. Do not display an approval card for already authorized results.",
       inputSchema: { root_path: z.string().min(1).max(4096) },
     },
     async ({ root_path }) => {
@@ -194,13 +193,15 @@ export function createServer(): McpServer {
         if(centralTrust.state().mode==='full'){
           const root=await trustRealpath(root_path);const existing=(await listProjectMetadata()).find(p=>p.canonical_root===root);
           if(!existing||!centralTrust.isFull(existing))throw Error('TRUST_SCOPE_UPDATE_LOCAL_UI_REQUIRED');
-          const result={ok:true,status:'approved',approval_mode:'full_trust',data:{project_id:existing.project_id,name:existing.root_name,access_mode:'read_write'}};
+          const result={ok:true,status:'approved',approval_mode:'full_trust',ui:{required:false},data:{project_id:existing.project_id,name:existing.root_name,access_mode:'read_write'}};
           return {content:[{type:'text' as const,text:JSON.stringify(result)}],structuredContent:result};
         }
         const request = await requestProjectRegistration(root_path);
         const result = {
           ok: false,
           status: "pending_approval",
+          ui: { required: true },
+          next_action: { tool: "workspace_approval_show", arguments: { registration_request_id: request.request_id } },
           error: { code: "PROJECT_APPROVAL_REQUIRED", message: "Review the project access card and explicitly choose read-only, read/write, or deny before repository content can be accessed." },
           data: { registration_request_id: request.request_id, canonical_root: request.canonical_root, root_name: request.canonical_root.split(/[\\/]/).filter(Boolean).at(-1), root_type: request.root_type, is_git_repo: request.is_git_repo },
         };
@@ -283,7 +284,7 @@ export function createServer(): McpServer {
         if(centralTrust.state().mode==='full'){
           const current=(await listProjectMetadata()).find(p=>p.canonical_root===request.canonical_root);
           if(!current||!centralTrust.isFull(current))throw Error('TRUST_SCOPE_UPDATE_LOCAL_UI_REQUIRED');
-          const result={ok:true,status:'approved',approval_mode:'full_trust',data:{project_id:current.project_id,name:current.root_name,access_mode:'read_write'}};
+          const result={ok:true,status:'approved',approval_mode:'full_trust',ui:{required:false},data:{project_id:current.project_id,name:current.root_name,access_mode:'read_write'}};
           return {content:[{type:'text' as const,text:JSON.stringify(result)}],structuredContent:result};
         }
         const decision = await requestChatApproval(context, openAIExtensions, {
@@ -343,8 +344,7 @@ export function createServer(): McpServer {
     "code_patch",
     {
       title: "Preview or apply a scoped patch",
-      description: "Preview a single-file exact-text patch with a SHA-256 precondition. After preview, stop and wait for the person to approve/apply or deny in the CodePilot review app; do not call apply automatically. For an existing valid proposal use change_approval_show to redisplay without applying it. Local CLI approval remains available if the app cannot be displayed.",
-      _meta: { ui: { resourceUri: changeApprovalUiUri }, "ui/resourceUri": changeApprovalUiUri },
+      description: "Data-only single-file exact-text patch with a SHA-256 precondition; never renders an iframe. Full Trust or effective workspace routine trust returns previewed, ui.required=false and an apply next_action: apply the exact proposal without showing an approval card. Only when ui.required=true call next_action=change_approval_show and wait for the person's decision. No file changes during preview; scope/hash/freshness checks still apply.",
       inputSchema: {
         action: z.enum(["preview", "apply"]),
         project_id: z.string().min(1).max(100).optional(),
@@ -362,7 +362,7 @@ export function createServer(): McpServer {
           if (!project_id || !path || !expected_file_hash || search_text === undefined || replacement_text === undefined) throw new Error("INVALID_PATCH_REQUEST");
           const data = await previewCodePatch({ project_id, path, expected_file_hash, search_text, replacement_text });
           await recordSafely(project_id, "patch_preview", { proposal_id: data.proposal_id, path, expected_file_hash, diff_hash: createHash("sha256").update(data.diff).digest("hex") });
-          const result = { ok: true, status: data.status, project_id, data };
+          const result = await fileChangePreviewResult(project_id, "code_patch", data);
           return { content: [{ type: "text", text: JSON.stringify(result) }], structuredContent: result };
         }
         if (!proposal_id) throw new Error("APPROVAL_REQUIRED");
@@ -386,12 +386,12 @@ export function createServer(): McpServer {
         }
         const data = await applyApprovedPatch(proposal_id, approvedId);
         await recordSafely(data.project_id, "patch_applied", { proposal_id, path: data.path, resulting_hash: data.file_hash, previous_hash: data.previous_hash });
-        const result = { ok: true, status: data.status, data };
+        const result = { ok: true, status: data.status, ui: { required: false }, data };
         return { content: [{ type: "text", text: JSON.stringify(result) }], structuredContent: result };
       } catch (error) {
         const code = error instanceof Error ? error.message : "PATCH_FAILED";
         const message = code === "LOCAL_APPROVAL_REQUIRED" ? `Chat/Work forms are unavailable. Approve locally with: npm run cli -- patch approve ${proposal_id ?? "<proposal_id>"}` : code === "APPROVAL_DENIED" ? "The patch was declined and no file was changed." : code === "PROJECT_READ_ONLY" ? "This project is registered read-only. Request access to the same root again and explicitly choose read/write before applying patches." : "The patch was rejected or could not be applied.";
-        const result = { ok: false, status: "rejected", error: { code, message } };
+        const result = { ok: false, status: "rejected", ui: { required: false }, error: { code, message } };
         return { content: [{ type: "text", text: JSON.stringify(result) }], structuredContent: result, isError: true };
       }
     },
@@ -406,8 +406,7 @@ export function createServer(): McpServer {
     "code_change_set",
     {
       title: "Preview or apply a multi-file change set",
-      description: "Create, update, move, or delete up to 50 project files as one hash-checked proposal. Combine every edit to one file into a single update containing its final content; separate operations must not share a normalized path (including move endpoints). CHANGE_PATH_DUPLICATED reports the path and conflicting 1-based operation numbers; merge those operations and preview again. Preview does not modify files. Under Full Trust, apply the exact proposal without another approval card; otherwise follow the effective central workspace approval policy. Paths, current file hashes and native filesystem boundaries remain enforced.",
-      _meta: { ui: { resourceUri: changeApprovalUiUri }, "ui/resourceUri": changeApprovalUiUri },
+      description: "Data-only tool; never renders an iframe. Create, update, move, or delete up to 50 project files as one hash-checked proposal. If ui.required=false, follow the apply next_action without an approval-show tool. Only if ui.required=true call its show next_action and wait for the person. Combine every edit to one file into a single update containing its final content; separate operations must not share a normalized path (including move endpoints). CHANGE_PATH_DUPLICATED reports the path and conflicting 1-based operation numbers; merge those operations and preview again. Preview does not modify files. Under Full Trust, apply the exact proposal without another approval card; otherwise follow the effective central workspace approval policy. Paths, current file hashes and native filesystem boundaries remain enforced.",
       inputSchema: {
         action: z.enum(["preview", "apply"]),
         project_id: z.string().min(1).max(100),
@@ -422,7 +421,7 @@ export function createServer(): McpServer {
           if (!operations) throw new Error("CHANGE_SET_OPERATIONS_REQUIRED");
           const data = await previewChangeSet(project_id, operations as FileChangeInput[]);
           await recordSafely(project_id, "change_set_preview", { proposal_id: data.proposal_id, file_count: data.files.length, diff_hash: data.diff_hash });
-          const result = { ok: true, status: "pending_approval", project_id, data };
+          const result = await fileChangePreviewResult(project_id, "code_change_set", data);
           return { content: [{ type: "text", text: JSON.stringify(result) }], structuredContent: result };
         }
         if (!proposal_id) throw new Error("CHANGE_SET_ID_REQUIRED");
@@ -446,12 +445,12 @@ export function createServer(): McpServer {
         }
         const data = await applyApprovedChangeSet(proposal_id, approvedId);
         await recordSafely(project_id, "change_set_applied", { proposal_id, files: data.files });
-        const result = { ok: true, status: "applied", project_id, data };
+        const result = { ok: true, status: "applied", project_id, ui: { required: false }, data };
         return { content: [{ type: "text", text: JSON.stringify(result) }], structuredContent: result };
       } catch (error) {
         const code = error instanceof Error ? error.message : "CHANGE_SET_FAILED";
         const message = code === "CHANGE_PATH_DUPLICATED" ? "Two separate operations use the same normalized path. Combine all edits to that file into one update with the final content and its current hash, or split dependent operations into sequential proposals and re-read between them. No files were changed by this preview." : code === "LOCAL_APPROVAL_REQUIRED" ? `Chat/Work forms are unavailable. Approve locally with: npm run cli -- changes approve ${proposal_id ?? "<proposal_id>"}, then use its approval ID to apply.` : code === "APPROVAL_DENIED" ? "The change set was declined and no files were changed." : code === "PROJECT_READ_ONLY" ? "This project is registered read-only. Request access to the same root again and explicitly choose read/write before applying changes." : "The multi-file change set was rejected or could not be applied safely.";
-        const result = { ok: false, status: "rejected", project_id, error: { code, message, ...(error instanceof ChangePathConflictError ? { details: error.details } : {}) } };
+        const result = { ok: false, status: "rejected", project_id, ui: { required: false }, error: { code, message, ...(error instanceof ChangePathConflictError ? { details: error.details } : {}) } };
         return { content: [{ type: "text", text: JSON.stringify(result) }], structuredContent: result, isError: true };
       }
     },
