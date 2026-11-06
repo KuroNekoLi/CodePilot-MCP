@@ -169,7 +169,7 @@ export function createServer(): McpServer {
     "hello",
     {
       title: "CodePilot hello",
-      description: "Check that the local CodePilot MCP gateway is responding.",
+      description: "Check this connected Gateway and its central trust mode. Native Terminal uses computer_shell with an interactive computer_session; dev_run is only fixed container tests. Query trust_manage for persistent Full Trust status and local owner activation instructions.",
       inputSchema: { name: z.string().trim().min(1).max(80).optional() },
     },
     async ({ name }) => {

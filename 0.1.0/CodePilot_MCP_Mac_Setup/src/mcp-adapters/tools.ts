@@ -106,7 +106,7 @@ export function registerAdapterTools(server: McpServer) {
     {
       title: "Shared browser, desktop and Shell session",
       description:
-        "Trusted Workspace automatically authorizes one scoped session shared by browser, desktop and registered Shell commands. No per-click approval. Observe mode forbids interaction; interactive mode permits allowlisted ordinary actions. Scope binds exact website origins and App/windows; sessions expire and revoke immediately. High-risk actions/credentials remain blocked. Workspace trust must be enabled through its existing explicit approval mechanism. stop revokes this session and closes upstreams; emergency_stop revokes all project sessions.",
+        "Create an ephemeral working session under the persistent central permission; session start is not a new human approval. Full Trust overrides legacy workspace approvals inside its scope and can authorize native Terminal commands, Chrome and Mac interaction together. In Restricted mode, central workspace routine trust and registered-command limits apply. Query trust_manage status first. Use interactive mode for Terminal or input; observe mode is read-only. Browser/App scopes and expiry still apply. stop closes this session/upstreams; emergency_stop activates the persistent global Emergency Stop. Native OS/provider authentication remains required.",
       inputSchema: z.strictObject({
         project_id: project,
         action: z.enum(["start", "status", "stop", "emergency_stop"]),
@@ -190,9 +190,9 @@ export function registerAdapterTools(server: McpServer) {
   server.registerTool(
     "computer_shell",
     {
-      title: "Run a locally registered Shell command",
+      title: "Run Terminal commands under central trust",
       description:
-        "Shares the Trusted Workspace interactive Computer Use grant. command_id selects a local executable and argument schema; arbitrary command strings, interpreter payloads and unregistered programs are not accepted. Full Trust may also authorize command plus args through the native_commands scope without per-command approval. Cwd is the approved workspace; native commands run with OS-user rights and are not filesystem-sandboxed. Cancellation/revocation stops the process and suppresses stale output. Outputs are bounded/redacted; raw arguments and output are not logged.",
+        "The native Terminal tool. With Full Trust and scope.terminal=native_commands, pass command (executable path/name) plus args to run npm, git, ls, find or an explicit shell interpreter without per-command approval or registration. Query trust_manage status and start an interactive computer_session for a granted project first. This differs from dev_run, which runs fixed container test profiles. In Restricted mode or a registered_commands-only grant, use command_id from the local registry instead; arbitrary executables are then denied. Supply exactly one of command or command_id. Full Trust activation requires the trusted local UI once and persists across chats; agents cannot enable it themselves. Cwd is the approved workspace; native commands have OS-user rights, not a filesystem sandbox. Cancellation/revocation stops owned processes and suppresses stale output. Outputs are bounded/redacted; raw arguments/output are not audited.",
       inputSchema: z.strictObject({
         project_id: project,
         session_id: z.string().uuid(),
