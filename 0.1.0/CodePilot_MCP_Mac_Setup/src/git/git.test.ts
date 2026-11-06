@@ -60,7 +60,7 @@ test('MCP Git App refuses cross-project writes, denies safely, and executes each
  const f=await fixture();const client=new Client({name:'git-test-host',version:'1'});try{
  await writeFile(resolve(f.root,'a.txt'),'one');await commit(f.root,'init');
  const transport=new StdioClientTransport({command:process.execPath,args:[resolve('dist/index.js')],env:{...process.env as Record<string,string>,CODEPILOT_DATA_DIR:process.env.CODEPILOT_DATA_DIR!},stderr:'pipe'});await client.connect(transport);
- const tools=await client.listTools();const git=tools.tools.find(t=>t.name==='git_manage')!;assert.equal((git._meta?.ui as {resourceUri:string}).resourceUri,'ui://codepilot/git-approval-v2.html');const decision=tools.tools.find(t=>t.name==='git_approval_decide')!;assert.deepEqual((decision._meta?.ui as {visibility:string[]}).visibility,['app']);
+ const tools=await client.listTools();const git=tools.tools.find(t=>t.name==='git_manage')!;assert.equal(git._meta?.ui,undefined);const show=tools.tools.find(t=>t.name==='git_approval_show')!;assert.equal((show._meta?.ui as {resourceUri:string}).resourceUri,'ui://codepilot/git-approval-v2.html');const decision=tools.tools.find(t=>t.name==='git_approval_decide')!;assert.deepEqual((decision._meta?.ui as {visibility:string[]}).visibility,['app']);
  const resource=await client.readResource({uri:'ui://codepilot/git-approval-v2.html'});const html=resource.contents[0]!;assert.ok('text' in html);const text=String(html.text);assert.match(text,/允許並執行/);new Script(text.match(/<script>([\s\S]*)<\/script>/)![1]!);
  const call=async(args:Record<string,unknown>)=>client.callTool({name:'git_manage',arguments:{project_id:f.id,...args}});
  const metadata=await call({action:'show'});assert.equal(metadata.isError,undefined);

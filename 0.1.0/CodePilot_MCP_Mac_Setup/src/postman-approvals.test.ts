@@ -1,3 +1,10 @@
+import {before,after} from 'node:test';
+import {mkdtemp as trustMkdtemp,rm as trustRm} from 'node:fs/promises';
+import {tmpdir as trustTmpdir} from 'node:os';
+import {join as trustJoin} from 'node:path';
+let trustFixtureDirectory='',trustPreviousDirectory:string|undefined;
+before(async()=>{trustPreviousDirectory=process.env.CODEPILOT_DATA_DIR;trustFixtureDirectory=await trustMkdtemp(trustJoin(trustTmpdir(),'codepilot-permission-tests-'));process.env.CODEPILOT_DATA_DIR=trustFixtureDirectory;});
+after(async()=>{if(trustPreviousDirectory===undefined)delete process.env.CODEPILOT_DATA_DIR;else process.env.CODEPILOT_DATA_DIR=trustPreviousDirectory;await trustRm(trustFixtureDirectory,{recursive:true,force:true});});
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { Script } from 'node:vm';
@@ -57,22 +64,20 @@ test('postman_write with a host lacking forms returns a GUI card, and only its d
  }finally{await client.close();if(prior===undefined)delete process.env.CODEPILOT_DATA_DIR;else process.env.CODEPILOT_DATA_DIR=prior;await rm(scratch,{recursive:true,force:true});}
 });
 
-test('explicit always-allow persists across queue restarts, isolates account/project and can be revoked',async()=>{
- const {mkdtemp,rm}=await import('node:fs/promises');const {tmpdir}=await import('node:os');const {allowsPostman,setPostmanPermission}=await import('./postman-permissions.js');const dir=await mkdtemp(resolve(tmpdir(),'postman-policy-'));const prior=process.env.CODEPILOT_DATA_DIR;process.env.CODEPILOT_DATA_DIR=dir;
- try{
+test('central Full Trust replaces independent Postman Always Allow, persists and binds account/project',async()=>{
+ const {mkdir,readFile}=await import('node:fs/promises');const {requestProjectRegistration,approveProjectRegistration}=await import('./workspace/registry.js');const {centralTrust}=await import('./trust/manager.js');const {LocalOwnerVerifier}=await import('./trust/owner.js');const {allowsPostman,setPostmanPermission}=await import('./postman-permissions.js');
+ const root=resolve(trustFixtureDirectory,'central-project');await mkdir(root);const p=await approveProjectRegistration((await requestProjectRegistration(root)).request_id,'read_only');const scope={projects:[{project_id:p.project_id,canonical_root:p.canonical_root,approval_id:p.approval_id}],postman_accounts:['123'],adapters:[],terminal:'registered_commands' as const,browser_origins:'*' as const,desktop_apps:'*' as const};
  let writes=0;const record=async()=>{};const execute=async()=>{writes++;return {verified:true};};
- const first=new PostmanApprovalQueue();const pending=await first.requestWithPolicy('project','123',{},execute,record);assert.equal(pending.status,'pending_approval');assert.equal(writes,0);const approvalData=pending.data as {approval_request_id?:string};if(!approvalData.approval_request_id)throw new Error('expected approval card');
- await first.decide(String(approvalData.approval_request_id),'approve',record,true);assert.equal(await allowsPostman('project','123'),true);assert.equal(writes,1);
- const restarted=new PostmanApprovalQueue();const auto=await restarted.requestWithPolicy('project','123',{},execute,record);assert.equal(auto.status,'applied');assert.deepEqual(auto.ui,{required:false});assert.equal('next_action' in auto,false);assert.equal(writes,2);
- assert.equal((await restarted.requestWithPolicy('project','456',{},execute,record)).status,'pending_approval');assert.equal((await restarted.requestWithPolicy('other','123',{},execute,record)).status,'pending_approval');assert.equal(writes,2);
- await setPostmanPermission('project','123',false);assert.equal((await restarted.requestWithPolicy('project','123',{},execute,record)).status,'pending_approval');assert.equal(writes,2);
- }finally{if(prior===undefined)delete process.env.CODEPILOT_DATA_DIR;else process.env.CODEPILOT_DATA_DIR=prior;await rm(dir,{recursive:true,force:true});}
+ await assert.rejects(setPostmanPermission(p.project_id,'123',true),/TRUST_LOCAL_UI_REQUIRED/);
+ await centralTrust.enableFull(scope,await new LocalOwnerVerifier(async()=>true).verify());
+ const auto=await new PostmanApprovalQueue().requestWithPolicy(p.project_id,'123',{},execute,record);assert.equal(auto.status,'applied');assert.equal('approval_mode'in auto&&auto.approval_mode,'full_trust');assert.deepEqual(auto.ui,{required:false});assert.equal('next_action'in auto,false);assert.equal(writes,1);assert.equal(await allowsPostman(p.project_id,'123'),true);
+ await assert.rejects(new PostmanApprovalQueue().requestWithPolicy(p.project_id,'456',{},execute,record),/TRUST_SERVICE_ACCOUNT_NOT_GRANTED/);await assert.rejects(new PostmanApprovalQueue().requestWithPolicy(p.project_id,undefined,{},execute,record),/TRUST_SERVICE_ACCOUNT_NOT_GRANTED/);assert.equal(writes,1);
+ await assert.rejects(readFile(resolve(trustFixtureDirectory,'postman-permissions',p.project_id+'-123.json')),/ENOENT/);
+ await setPostmanPermission(p.project_id,'123',false);assert.equal(centralTrust.query().mode,'restricted');assert.equal(await allowsPostman(p.project_id,'123'),false);
 });
 
-test('approval failures preserve known verification codes but redact unknown upstream errors',async()=>{
- const {mkdtemp,rm}=await import('node:fs/promises');const {tmpdir}=await import('node:os');const {setPostmanPermission}=await import('./postman-permissions.js');const dir=await mkdtemp(resolve(tmpdir(),'postman-error-'));const prior=process.env.CODEPILOT_DATA_DIR;process.env.CODEPILOT_DATA_DIR=dir;
- try{await setPostmanPermission('project','123',true);const queue=new PostmanApprovalQueue();const record=async()=>{};
- await assert.rejects(()=>queue.requestWithPolicy('project','123',{},async()=>{throw Error('POSTMAN_REQUEST_VERIFY_FAILED');},record),/POSTMAN_REQUEST_VERIFY_FAILED/);
- await assert.rejects(()=>queue.requestWithPolicy('project','123',{},async()=>{throw Error('private upstream secret');},record),e=>e instanceof Error&&e.message==='POSTMAN_AUTO_WRITE_FAILED_REVIEW_REMOTE_STATE');
- }finally{if(prior===undefined)delete process.env.CODEPILOT_DATA_DIR;else process.env.CODEPILOT_DATA_DIR=prior;await rm(dir,{recursive:true,force:true});}
+test('Full Trust Postman failures preserve verification codes and redact unknown upstream errors',async()=>{
+ const {mkdir}=await import('node:fs/promises');const {requestProjectRegistration,approveProjectRegistration}=await import('./workspace/registry.js');const {centralTrust}=await import('./trust/manager.js');const {LocalOwnerVerifier}=await import('./trust/owner.js');const root=resolve(trustFixtureDirectory,'error-project');await mkdir(root);const p=await approveProjectRegistration((await requestProjectRegistration(root)).request_id);
+ await centralTrust.enableFull({projects:[{project_id:p.project_id,canonical_root:p.canonical_root,approval_id:p.approval_id}],postman_accounts:['123'],adapters:[],terminal:'registered_commands',browser_origins:'*',desktop_apps:'*'},await new LocalOwnerVerifier(async()=>true).verify());const queue=new PostmanApprovalQueue(),record=async()=>{};
+ await assert.rejects(queue.requestWithPolicy(p.project_id,'123',{},async()=>{throw Error('POSTMAN_REQUEST_VERIFY_FAILED');},record),/POSTMAN_REQUEST_VERIFY_FAILED/);await assert.rejects(queue.requestWithPolicy(p.project_id,'123',{},async()=>{throw Error('private upstream secret');},record),e=>e instanceof Error&&e.message==='POSTMAN_AUTO_WRITE_FAILED_REVIEW_REMOTE_STATE');centralTrust.revoke();
 });

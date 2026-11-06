@@ -1,3 +1,4 @@
+import {centralTrust} from "../trust/manager.js";
 import { randomUUID, createHash } from "node:crypto";
 import { link, lstat, mkdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
@@ -27,6 +28,7 @@ type ChangeSet = {
   created_at: string;
   changes: PreparedChange[];
   approval_id?: string;
+  permission_revision?:number;
 };
 
 const MAX_FILES = 50;
@@ -188,7 +190,7 @@ export async function approveChangeSet(proposalId: string): Promise<{ approval_i
   if (!set || set.state !== "pending_approval") throw new Error("CHANGE_SET_NOT_PENDING");
   await getChangeSetPreview(proposalId);
   const approvalId = `changes_approval_${randomUUID().replaceAll("-", "")}`;
-  all[index] = { ...set, state: "approved", approval_id: approvalId };
+  all[index] = { ...set, state: "approved", approval_id: approvalId,permission_revision:centralTrust.assertRunning().revision };
   await saveAll(all);
   return { approval_id: approvalId };
 }
@@ -208,6 +210,7 @@ export async function applyApprovedChangeSet(proposalId: string, approvalId: str
   const index = all.findIndex((item) => item.proposal_id === proposalId);
   const set = all[index];
   if (!set || set.state !== "approved" || set.approval_id !== approvalId) throw new Error("APPROVAL_REQUIRED");
+  if((set.permission_revision??0)!==centralTrust.assertRunning().revision)throw Error("TRUST_AUTHORIZATION_CHANGED");
   assertFresh(set);
   const project = await requireProjectWriteAccess(set.project_id);
   const backups: Array<{ original: string; backup: string; expected_hash: string }> = [];

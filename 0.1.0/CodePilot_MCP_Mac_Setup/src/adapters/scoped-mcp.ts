@@ -1,3 +1,4 @@
+import {currentTrustSignal} from "../trust/manager.js";
 import { getDefaultEnvironment, StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 import { Client, type CallToolResult, type Tool } from "@modelcontextprotocol/client";
 import { isAbsolute, relative, resolve, sep } from "node:path";
@@ -66,7 +67,7 @@ export class ScopedMcpAdapter {
     const transport = new StdioClientTransport({ command, args, cwd: project.canonical_root, env, stderr: "pipe" });
     const client = new Client({ name: "codepilot-adapter", version: "0.1.0" });
     try {
-      await client.connect(transport, { timeout: connectTimeout });
+      await client.connect(transport, { timeout: connectTimeout,...(currentTrustSignal()?{signal:currentTrustSignal()!}:{}) });
       const { tools } = await client.listTools();
       return new ScopedMcpAdapter(projectId, project.canonical_root, client, transport, tools, new Set(allowedTools));
     } catch (error) {
@@ -93,7 +94,7 @@ export class ScopedMcpAdapter {
     const refreshedProject = await getApprovedProject(this.projectId);
     if (refreshedProject.canonical_root !== this.root) throw new Error("PROJECT_ROOT_MISMATCH");
     await checkPathArguments(this.root, args);
-    const result = await this.client.callTool({ name, arguments: args }, options);
+    const result = await this.client.callTool({ name, arguments: args }, {...options,...(currentTrustSignal()?{signal:currentTrustSignal()!}:{})});
     await checkPathOutputs(this.root, result);
     return result;
   }
@@ -102,7 +103,7 @@ export class ScopedMcpAdapter {
     if (!this.hasTool(name)) throw new Error("UNSUPPORTED_CAPABILITY");
     const refreshedProject = await getApprovedProject(this.projectId);
     if (refreshedProject.canonical_root !== this.root) throw new Error("PROJECT_ROOT_MISMATCH");
-    const result = await this.client.callTool({ name, arguments: args });
+    const result = await this.client.callTool({ name, arguments: args },{...(currentTrustSignal()?{signal:currentTrustSignal()!}:{})});
     return result;
   }
 
@@ -113,7 +114,7 @@ export class ScopedMcpAdapter {
     if (!tool) throw new Error("UNSUPPORTED_CAPABILITY");
     if (args.repo_path !== this.root || args.persistence !== false) throw new Error("ADAPTER_SCOPE_DENIED");
     await checkPathArguments(this.root, args);
-    const result = await this.client.callTool({ name: "index_repository", arguments: args }, { timeout: 600_000 });
+    const result = await this.client.callTool({ name: "index_repository", arguments: args }, { timeout: 600_000,...(currentTrustSignal()?{signal:currentTrustSignal()!}:{}) });
     await checkPathOutputs(this.root, result);
     return result;
   }

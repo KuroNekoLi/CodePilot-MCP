@@ -1,0 +1,218 @@
+<!doctype html>
+<html lang="zh-Hant">
+  <meta charset="utf-8" /><meta
+    name="viewport"
+    content="width=device-width"
+  /><title>CodePilot 統一信任管理</title>
+  <style nonce="__NONCE__">
+    :root {
+      font: 16px system-ui;
+      color: #e8eef8;
+      background: #101724;
+    }
+    body {
+      max-width: 920px;
+      margin: 40px auto;
+      padding: 0 24px;
+    }
+    h1 {
+      font-size: 28px;
+    }
+    section {
+      background: #1b2638;
+      border: 1px solid #35445c;
+      border-radius: 12px;
+      padding: 22px;
+      margin: 18px 0;
+    }
+    button {
+      font: inherit;
+      padding: 10px 18px;
+      border: 0;
+      border-radius: 7px;
+      background: #75aeff;
+      color: #101724;
+      cursor: pointer;
+      margin: 5px;
+    }
+    button.danger {
+      background: #ff9e9e;
+    }
+    button:disabled {
+      opacity: 0.45;
+      cursor: wait;
+    }
+    label {
+      display: block;
+      padding: 8px;
+    }
+    pre {
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+      background: #101724;
+      padding: 16px;
+      border-radius: 8px;
+    }
+    small {
+      color: #b6c5db;
+    }
+    #status {
+      font-weight: 600;
+    }
+    input {
+      margin-right: 10px;
+    }
+  </style>
+  <h1>CodePilot 統一信任管理</h1>
+  <p>本機使用者、此裝置、選定專案與已驗證帳戶共用同一份持久授權。</p>
+  <section>
+    <div id="status">正在載入…</div>
+    <small
+      >Full Trust / Always Allow 會覆蓋範圍內舊的唯讀、Trusted Mode
+      與逐次核准設定。持續有效，直到撤銷；不取代 macOS
+      與第三方服務的原生認證。</small
+    >
+    <pre id="current"></pre>
+    <button id="refresh">重新整理</button
+    ><button id="restricted">Restricted Mode</button
+    ><button id="revoke" class="danger">撤銷授權</button
+    ><button id="emergency" class="danger">Emergency Stop</button>
+  </section>
+  <section>
+    <h2>Full Trust 範圍</h2>
+    <h3>專案</h3>
+    <div id="projects"></div>
+    <h3>已驗證服務帳戶</h3>
+    <div id="accounts"></div>
+    <h3>已連接的 Adapter</h3>
+    <pre id="adapters"></pre>
+    <label
+      ><input id="terminal" type="checkbox" checked />允許原生 Terminal
+      指令（具目前 OS 使用者權限；工作目錄不是檔案系統沙箱）</label
+    >
+    <p>
+      選定範圍內的 Chrome、Mac Computer Use、Git、Postman、Workspace 與 Terminal
+      不再逐次核准。網頁和 App
+      內容仍是不可信資料，帳戶或連線定義變更會使不相符的授權失效。
+    </p>
+    <button id="preview">檢視授權範圍</button>
+    <pre id="scope">請先檢視範圍。</pre>
+    <button id="enable" disabled>啟用 Full Trust / Always Allow</button
+    ><small
+      >啟用時由 macOS 驗證本機使用者一次；一般工具操作不再重複驗證。</small
+    >
+  </section>
+  <p id="message" role="status"></p>
+  <script nonce="__NONCE__">
+    const token = location.hash.slice(1);
+    history.replaceState(null, "", "/");
+    let digest = "",
+      busy = false;
+    const $ = (id) => document.getElementById(id);
+    const buttons = [...document.querySelectorAll("button")];
+    function selection() {
+      return {
+        project_ids: [
+          ...document.querySelectorAll("#projects input:checked"),
+        ].map((e) => e.value),
+        postman_accounts: [
+          ...document.querySelectorAll("#accounts input:checked"),
+        ].map((e) => e.value),
+        native_terminal: $("terminal").checked,
+        ...(digest ? { scope_digest: digest } : {}),
+      };
+    }
+    async function api(path, body) {
+      const response = await fetch("/api/" + path, {
+        method: body ? "POST" : "GET",
+        headers: {
+          Authorization: "Bearer " + token,
+          ...(body ? { "Content-Type": "application/json" } : {}),
+        },
+        ...(body ? { body: JSON.stringify(body) } : {}),
+      });
+      const result = await response.json();
+      if (!response.ok || result.ok === false)
+        throw Error(result.error?.code || "TRUST_LOCAL_UI_FAILED");
+      return result;
+    }
+    function invalidate() {
+      digest = "";
+      $("enable").disabled = true;
+      $("scope").textContent = "範圍已變更，請重新檢視。";
+    }
+    function check(container, value, text) {
+      const label = document.createElement("label"),
+        input = document.createElement("input");
+      input.type = "checkbox";
+      input.value = value;
+      input.checked = true;
+      input.addEventListener("change", invalidate);
+      label.append(input, document.createTextNode(text));
+      container.append(label);
+    }
+    async function refresh() {
+      const s = await api("state");
+      $("status").textContent = s.trust.emergency_stopped
+        ? "Emergency Stop 已生效"
+        : s.trust.mode === "full" && s.trust.active
+          ? "Full Trust / Always Allow 已啟用"
+          : "Restricted Mode";
+      $("current").textContent = JSON.stringify(s.trust, null, 2);
+      $("projects").replaceChildren();
+      for (const p of s.projects)
+        check(
+          $("projects"),
+          p.project_id,
+          JSON.stringify(p.canonical_root) + " · 舊模式 " + p.access_mode,
+        );
+      $("accounts").replaceChildren();
+      for (const a of s.accounts)
+        check($("accounts"), a.account_id, a.provider + " · " + a.account_id);
+      if (!s.accounts.length)
+        $("accounts").textContent =
+          "尚無已驗證服務帳戶；未選取的帳戶不會繼承 Full Trust。";
+      $("adapters").textContent = JSON.stringify(s.adapters, null, 2);
+      invalidate();
+    }
+    async function act(fn) {
+      if (busy) return;
+      busy = true;
+      buttons.forEach((b) => (b.disabled = true));
+      document.querySelectorAll("input").forEach((i) => (i.disabled = true));
+      $("message").textContent = "處理中…";
+      try {
+        await fn();
+        $("message").textContent = "已完成。";
+      } catch (e) {
+        $("message").textContent = e.message;
+      } finally {
+        busy = false;
+        buttons.forEach((b) => (b.disabled = false));
+        document.querySelectorAll("input").forEach((i) => (i.disabled = false));
+        $("enable").disabled = !digest;
+      }
+    }
+    $("refresh").onclick = () => act(refresh);
+    $("preview").onclick = () =>
+      act(async () => {
+        digest = "";
+        const s = await api("preview", selection());
+        digest = s.scope_digest;
+        $("scope").textContent = JSON.stringify(s.scope, null, 2);
+      });
+    $("enable").onclick = () =>
+      act(async () => {
+        await api("enable", selection());
+        await refresh();
+      });
+    for (const action of ["revoke", "emergency", "restricted"])
+      $(action).onclick = () =>
+        act(async () => {
+          await api(action, {});
+          await refresh();
+        });
+    $("terminal").onchange = invalidate;
+    void act(refresh);
+  </script>
+</html>

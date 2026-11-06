@@ -1,0 +1,161 @@
+import { request as httpRequest } from "node:http";
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { mkdtemp, mkdir, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { startTrustUi } from "./local-ui.js";
+import { LocalOwnerVerifier } from "./owner.js";
+import { centralTrust } from "./manager.js";
+import {
+  approveProjectRegistration,
+  requestProjectRegistration,
+  requireProjectWriteAccess,
+} from "../workspace/registry.js";
+async function fixture(
+  run: (
+    ui: Awaited<ReturnType<typeof startTrustUi>>,
+    p: any,
+    calls: () => number,
+  ) => Promise<void>,
+) {
+  const root = await mkdtemp(join(tmpdir(), "trust-ui-")),
+    old = process.env.CODEPILOT_DATA_DIR;
+  process.env.CODEPILOT_DATA_DIR = join(root, "data");
+  let ui: Awaited<ReturnType<typeof startTrustUi>> | undefined;
+  let ownerCalls = 0;
+  try {
+    await mkdir(join(root, "project"));
+    const p = await approveProjectRegistration(
+      (await requestProjectRegistration(join(root, "project"))).request_id,
+      "read_only",
+    );
+    ui = await startTrustUi({
+      owner: new LocalOwnerVerifier(async () => {
+        ownerCalls++;
+        return true;
+      }),
+      accounts: async () => [{ provider: "postman", account_id: "123" }],
+    });
+    await run(ui, p, () => ownerCalls);
+  } finally {
+    await ui?.close();
+    if (old === undefined) delete process.env.CODEPILOT_DATA_DIR;
+    else process.env.CODEPILOT_DATA_DIR = old;
+    await rm(root, { recursive: true, force: true });
+  }
+}
+function headers(ui: Awaited<ReturnType<typeof startTrustUi>>) {
+  return {
+    Authorization: "Bearer " + ui.url.split("#")[1],
+    Origin: ui.origin,
+    "Content-Type": "application/json",
+  };
+}
+test("trusted local UI rejects missing token, foreign origins, rebinding and unreviewed expansion", () =>
+  fixture(async (ui, p, calls) => {
+    const page = await fetch(ui.origin);
+    assert.match(
+      page.headers.get("content-security-policy") ?? "",
+      /frame-ancestors 'none'/,
+    );
+    assert.equal(page.headers.get("cache-control"), "no-store");
+    assert.ok(!(await page.text()).includes(p.canonical_root));
+    assert.equal((await fetch(ui.origin + "/api/state")).status, 403);
+    assert.equal(
+      (
+        await fetch(ui.origin + "/api/state", {
+          headers: { ...headers(ui), Origin: "https://foreign.invalid" },
+        })
+      ).status,
+      403,
+    );
+    assert.equal(
+      await new Promise<number>((resolve, reject) => {
+        const r = httpRequest(
+          ui.origin + "/api/state",
+          { headers: { ...headers(ui), Host: "foreign.invalid" } },
+          (response) => {
+            response.resume();
+            resolve(response.statusCode ?? 0);
+          },
+        );
+        r.once("error", reject);
+        r.end();
+      }),
+      403,
+    );
+    const state = await fetch(ui.origin + "/api/state", {
+      headers: headers(ui),
+    });
+    assert.equal(state.status, 200);
+    const response = await fetch(ui.origin + "/api/enable", {
+      method: "POST",
+      headers: headers(ui),
+      body: JSON.stringify({
+        project_ids: [p.project_id],
+        postman_accounts: ["123"],
+        native_terminal: true,
+      }),
+    });
+    assert.equal(response.status, 400);
+    assert.match(await response.text(), /TRUST_SCOPE_REVIEW_REQUIRED/);
+    assert.equal(calls(), 0);
+    assert.equal(centralTrust.query().mode, "restricted");
+  }));
+test("local UI native-owner fixture activation creates one persistent grant and no per-tool auth prompts", () =>
+  fixture(async (ui, p, calls) => {
+    await fetch(ui.origin + "/api/state", { headers: headers(ui) });
+    const selection = {
+      project_ids: [p.project_id],
+      postman_accounts: ["123"],
+      native_terminal: true,
+    };
+    const preview = (await (
+      await fetch(ui.origin + "/api/preview", {
+        method: "POST",
+        headers: headers(ui),
+        body: JSON.stringify(selection),
+      })
+    ).json()) as any;
+    assert.ok(preview.scope_digest);
+    const enabled = await fetch(ui.origin + "/api/enable", {
+      method: "POST",
+      headers: headers(ui),
+      body: JSON.stringify({
+        ...selection,
+        scope_digest: preview.scope_digest,
+      }),
+    });
+    assert.equal(enabled.status, 200, await enabled.text());
+    assert.equal(calls(), 1);
+    assert.equal(
+      (await requireProjectWriteAccess(p.project_id)).access_mode,
+      "read_write",
+    );
+    for (const domain of [
+      "postman",
+      "git",
+      "terminal",
+      "computer_use",
+    ] as const)
+      assert.equal(
+        centralTrust.decision({
+          project: p,
+          domain,
+          operation: "fixture_write",
+          effect: "write",
+          ...(domain === "postman" ? { account_id: "123" } : {}),
+        }).decision,
+        "allow",
+      );
+    assert.equal(calls(), 1);
+    const revoked = await fetch(ui.origin + "/api/revoke", {
+      method: "POST",
+      headers: headers(ui),
+      body: "{}",
+    });
+    assert.equal(revoked.status, 200);
+    assert.equal(centralTrust.query().mode, "restricted");
+    assert.equal(calls(), 1);
+  }));

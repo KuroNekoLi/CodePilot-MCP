@@ -1,3 +1,5 @@
+import {centralTrust} from "../trust/manager.js";
+import {setWorkspacePermission} from "../trust/store.js";
 import { randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, realpath, stat, writeFile } from "node:fs/promises";
 import { basename, isAbsolute, relative, resolve, sep } from "node:path";
@@ -11,6 +13,7 @@ export type RegistrationRequest = {
   is_git_repo: boolean;
   status: "pending_approval" | "approved" | "denied";
   created_at: string;
+  permission_revision?:number;
 };
 
 export type ApprovedProject = {
@@ -63,6 +66,7 @@ export async function requestProjectRegistration(inputPath: string): Promise<Reg
   if (!info.isDirectory()) throw new Error("PROJECT_ROOT_NOT_DIRECTORY");
   const request: RegistrationRequest = {
     request_id: randomUUID(),
+    permission_revision:centralTrust.assertRunning().revision,
     requested_root: inputPath,
     canonical_root: canonicalRoot,
     root_type: "directory",
@@ -81,6 +85,7 @@ export async function approveProjectRegistration(requestId: string, accessMode: 
   const request = registry.requests.find((entry) => entry.request_id === requestId);
   if (!request) throw new Error("REGISTRATION_REQUEST_NOT_FOUND");
   if (request.status !== "pending_approval") throw new Error("REGISTRATION_REQUEST_NOT_PENDING");
+  if((request.permission_revision??0)!==centralTrust.assertRunning().revision)throw new Error("TRUST_AUTHORIZATION_CHANGED");
   const currentCanonicalRoot = await realpath(request.requested_root);
   if (currentCanonicalRoot !== request.canonical_root) throw new Error("PROJECT_ROOT_MISMATCH");
   const existingIndex = registry.projects.findIndex((project) => project.canonical_root === currentCanonicalRoot);
@@ -89,6 +94,7 @@ export async function approveProjectRegistration(requestId: string, accessMode: 
     registry.projects[existingIndex] = existing;
     request.status = "approved";
     await writeRegistry(registry);
+    setWorkspacePermission(existing);
     return existing;
   }
   const project: ApprovedProject = {
@@ -103,6 +109,7 @@ export async function approveProjectRegistration(requestId: string, accessMode: 
   registry.projects.push(project);
   request.status = "approved";
   await writeRegistry(registry);
+  setWorkspacePermission(project);
   return project;
 }
 
@@ -121,16 +128,23 @@ export async function getRegistrationRequest(requestId: string): Promise<Registr
   return request;
 }
 
+export async function listProjectMetadata(): Promise<ApprovedProject[]> {return (await readRegistry()).projects;}
 export async function listApprovedProjects(): Promise<ApprovedProject[]> {
-  return (await readRegistry()).projects;
+ const values=await listProjectMetadata(),state=centralTrust.state();
+ return values.filter(p=>state.mode!=='full'||state.grant?.scope.projects.some(g=>g.project_id===p.project_id&&g.approval_id===p.approval_id&&g.canonical_root===p.canonical_root)).map(p=>({...p,...centralTrust.effectiveWorkspace(p)}));
 }
 
-export async function getApprovedProject(projectId: string): Promise<ApprovedProject> {
+export async function getProjectMetadata(projectId: string): Promise<ApprovedProject> {
   const project = (await readRegistry()).projects.find((entry) => entry.project_id === projectId);
   if (!project) throw new Error("PROJECT_NOT_APPROVED");
   const current = await realpath(project.canonical_root);
   if (current !== project.canonical_root) throw new Error("PROJECT_ROOT_MISMATCH");
   return project;
+}
+
+export async function getApprovedProject(projectId: string): Promise<ApprovedProject> {
+  const metadata=await getProjectMetadata(projectId);
+  return {...metadata,...centralTrust.effectiveWorkspace(metadata)};
 }
 
 export async function requireProjectWriteAccess(projectId: string): Promise<ApprovedProject> {
@@ -140,14 +154,9 @@ export async function requireProjectWriteAccess(projectId: string): Promise<Appr
 }
 
 export async function setProjectTrustedMode(projectId: string, enabled: boolean): Promise<ApprovedProject> {
-  const project = await requireProjectWriteAccess(projectId);
-  const registry = await readRegistry();
-  const index = registry.projects.findIndex((item) => item.project_id === projectId && item.canonical_root === project.canonical_root);
-  if (index < 0) throw new Error("PROJECT_NOT_APPROVED");
-  const updated = { ...registry.projects[index]!, trusted_mode: enabled };
-  registry.projects[index] = updated;
-  await writeRegistry(registry);
-  return updated;
+  const project = await getProjectMetadata(projectId);
+  if(centralTrust.effectiveWorkspace(project).access_mode!=="read_write")throw new Error("PROJECT_READ_ONLY");
+  return {...project,...centralTrust.setRoutineWorkspace(project,enabled)};
 }
 
 export async function requireProjectTrustedMode(projectId: string): Promise<ApprovedProject> {

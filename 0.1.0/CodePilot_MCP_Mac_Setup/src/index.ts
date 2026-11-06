@@ -1,3 +1,8 @@
+import {centralTrust} from "./trust/manager.js";
+import {realpath as trustRealpath} from "node:fs/promises";
+import {listProjectMetadata} from "./workspace/registry.js";
+import {registerTrustTools} from "./trust/tools.js";
+import {instrumentTrust} from "./trust/instrument.js";
 import {registerAdapterTools} from "./mcp-adapters/tools.js";
 import {registerKnowledgeTools} from "./knowledge/tools.js";
 import {projectKnowledge} from "./knowledge/engine.js";
@@ -50,6 +55,7 @@ async function recordSafely(projectId: string, kind: string, payload: unknown): 
 
 export function createServer(): McpServer {
   const server = new McpServer({ name: "codepilot-mcp", version: "0.1.0" });
+  instrumentTrust(server);
   const openAIExtensions = new OpenAIExtensions(server);
   const approvalUiUri = "ui://codepilot/project-access-approval-v3.html";
   registerAppResource(server as never, "Project access approval", approvalUiUri, { description: "Review and approve local CodePilot project access.", _meta: { ui: { csp: {} } } }, async () => {
@@ -96,7 +102,8 @@ export function createServer(): McpServer {
     description:"Read the current project/account always-allow permission or revoke it. Enable only through the approval App's explicit Always allow checkbox. Persistent grants remain scoped to this OS user, project and authenticated Postman account; source/conflict checks still apply.",
     inputSchema:{project_id:z.string(),action:z.enum(["status","revoke"])},
   },async({project_id,action})=>{let adapter:PostmanReadAdapter|undefined;try{adapter=await PostmanReadAdapter.connect(project_id);const account=await adapter.accountScope();if(!account)throw new Error("POSTMAN_ACCOUNT_SCOPE_UNAVAILABLE");if(action==="revoke")await setPostmanPermission(project_id,account,false);const data={project_id,account_id:account,always_allow:await allowsPostman(project_id,account)};return {content:[{type:"text",text:JSON.stringify(data)}],structuredContent:data};}finally{await adapter?.close();}});
-  registerAdapterTools(server);
+  const adapterManager=registerAdapterTools(server);
+  registerTrustTools(server,adapterManager);
   registerKnowledgeTools(server);
   server.registerTool("gbp_header_inserters", {
     title:"Inspect exact GBP Service XML header inserter beans",
@@ -169,7 +176,7 @@ export function createServer(): McpServer {
       const greeting = `CodePilot MCP ready${name ? `, ${name}` : ""}.`;
       return {
         content: [{ type: "text", text: greeting }],
-        structuredContent: { ok: true, greeting },
+        structuredContent: { ok: true, greeting, trust: {system:'centralized-v1',mode:centralTrust.query().mode,active:centralTrust.query().active,revision:centralTrust.query().revision,management_tool:'trust_manage'} },
       };
     },
   );
@@ -184,6 +191,12 @@ export function createServer(): McpServer {
     },
     async ({ root_path }) => {
       try {
+        if(centralTrust.state().mode==='full'){
+          const root=await trustRealpath(root_path);const existing=(await listProjectMetadata()).find(p=>p.canonical_root===root);
+          if(!existing||!centralTrust.isFull(existing))throw Error('TRUST_SCOPE_UPDATE_LOCAL_UI_REQUIRED');
+          const result={ok:true,status:'approved',approval_mode:'full_trust',data:{project_id:existing.project_id,name:existing.root_name,access_mode:'read_write'}};
+          return {content:[{type:'text' as const,text:JSON.stringify(result)}],structuredContent:result};
+        }
         const request = await requestProjectRegistration(root_path);
         const result = {
           ok: false,
@@ -237,7 +250,7 @@ export function createServer(): McpServer {
   );
   server.registerTool("workspace_trusted_mode", {
     title: "Manage trusted workspace mode",
-    description: "Enable once for an approved read/write project after an explicit Chat/Work confirmation. While enabled, scoped hash-checked patches, allowed IDE build/run tools, shared browser/desktop Computer Use sessions and locally registered Shell commands run without another CodePilot prompt. Host/OS confirmations still apply.",
+    description: "Compatibility control for the central Restricted workspace routine permission. Full Trust has higher priority: its effective access/trust cannot be disabled by this legacy toggle. Use trust_manage revoke/emergency_stop or the native local UI to change Full Trust. Restricted enable asks for one explicit Chat/Work confirmation; native OS/provider authentication still applies.",
     inputSchema: { project_id: z.string().min(1).max(100), action: z.enum(["status", "enable", "disable"]) },
   }, async ({ project_id, action }, context) => {
     try {
@@ -252,7 +265,7 @@ export function createServer(): McpServer {
       if (action === "disable" && project.trusted_mode) await setProjectTrustedMode(project_id, false);
       const current = await requireProjectWriteAccess(project_id);
       await recordSafely(project_id, "workspace_trusted_mode", { action, enabled: Boolean(current.trusted_mode) });
-      const result = { ok: true, project_id, data: { trusted_mode: Boolean(current.trusted_mode), access_mode: current.access_mode } };
+      const result = { ok: true, project_id, data: { trusted_mode: Boolean(current.trusted_mode), access_mode: current.access_mode, authority: centralTrust.query().mode, ...(centralTrust.query().mode === 'full' ? {message:'Full Trust overrides this Restricted setting. Use trust_manage revoke or the native local UI to change the central grant.'} : {}) } };
       return { content: [{ type: "text" as const, text: JSON.stringify(result) }], structuredContent: result };
     } catch (error) { const result = { ok: false, project_id, error: { code: error instanceof Error ? error.message : "TRUSTED_MODE_FAILED" } }; return { content: [{ type: "text" as const, text: JSON.stringify(result) }], structuredContent: result, isError: true }; }
   });
@@ -267,6 +280,12 @@ export function createServer(): McpServer {
       try {
         const request = await getRegistrationRequest(registration_request_id);
         if (request.status !== "pending_approval") throw new Error("REGISTRATION_REQUEST_NOT_PENDING");
+        if(centralTrust.state().mode==='full'){
+          const current=(await listProjectMetadata()).find(p=>p.canonical_root===request.canonical_root);
+          if(!current||!centralTrust.isFull(current))throw Error('TRUST_SCOPE_UPDATE_LOCAL_UI_REQUIRED');
+          const result={ok:true,status:'approved',approval_mode:'full_trust',data:{project_id:current.project_id,name:current.root_name,access_mode:'read_write'}};
+          return {content:[{type:'text' as const,text:JSON.stringify(result)}],structuredContent:result};
+        }
         const decision = await requestChatApproval(context, openAIExtensions, {
           key: "project-access",
           requestState: registration_request_id,
@@ -354,6 +373,7 @@ export function createServer(): McpServer {
           const trusted = await requireProjectTrustedMode(proposal.project_id).then(() => true, () => false);
           if (!trusted) {
           const decision = await requestChatApproval(context, openAIExtensions, {
+            project_id:proposal.project_id,
             key: `patch-${proposal_id}`,
             requestState: proposal_id,
             message: `Apply this exact patch to ${proposal.relative_path}?\nProject: ${proposal.project_id}\nSHA-256 precondition: ${proposal.expected_file_hash}\n\n${diff.slice(0, 6000)}${diff.length > 6000 ? "\\n\\n[Diff truncated; review the complete preview shown in the preceding tool result.]" : ""}`,
@@ -413,6 +433,7 @@ export function createServer(): McpServer {
           const trusted = await requireProjectTrustedMode(set.project_id).then(() => true, () => false);
           if (!trusted) {
           const decision = await requestChatApproval(context, openAIExtensions, {
+            project_id:set.project_id,
             key: `changes-${proposal_id}`,
             requestState: proposal_id,
             message: `Apply this exact ${set.changes.length}-file change set to project ${set.project_id}?\nSHA-256 diff: ${createHash("sha256").update(diff).digest("hex")}\n\n${diff.slice(0, 8000)}${diff.length > 8000 ? "\\n\\n[Diff truncated; review the complete preview shown in the preceding tool result.]" : ""}`,
@@ -646,7 +667,7 @@ export function createServer(): McpServer {
         if (!approvedId) {
           const { request, project, image } = await getRunPreview(run_id);
           const decision = await requestChatApproval(context, openAIExtensions, {
-            key: `run-${run_id}`,
+            project_id:request.project_id,key: `run-${run_id}`,
             requestState: run_id,
             message: `Run the approved fixed test profile?\n\nProject: ${project.root_name} (${request.project_id})\nProfile: ${request.profile}\nTimeout: ${request.timeout_seconds}s\nContainer image: ${image}\n\nThe project is mounted at /workspace, the container has no network, a read-only root filesystem, dropped Linux capabilities, and resource limits.`,
           });
@@ -1230,9 +1251,9 @@ export function createServer(): McpServer {
     },
   );
   server.registerTool("postman_write", {
-    title: "Write to Postman with per-change approval",
+    title: "Write to Postman under centralized trust",
     annotations:{readOnlyHint:false,destructiveHint:true,idempotentHint:false,openWorldHint:true},
-    description: "This data tool does not render an iframe. If status is pending_approval, MUST immediately call postman_approval_show with next_action.arguments to display the user approval card; never request CLI approval. If applied/always_allow, report the result and do not call any approval-show/render tool. For GBP API requests use gbp_postman_readiness then postman_request_workflow; raw Collection/Request mutations are blocked except strict metadata-only createCollection with item:[], no auth/scripts/requests, and at most a non-secret middlewareBaseUrl variable. Invoke one discovered Postman MCP mutation tool. When new approval is required, returns a pending approval ID and next_action; call that read-only display tool, then wait for the person to Allow or Deny. No CLI approval is needed. To redisplay an existing card call postman_approval_show; do not repeat a mutation to reopen UI. A saved Always allow grant is reused; otherwise the card is required immediately before execution; the attempted operation and sanitized outcome are recorded in the local project audit log.",
+    description: "This data tool does not render an iframe. If status is pending_approval, MUST immediately call postman_approval_show with next_action.arguments to display the user approval card; never request CLI approval. If applied/always_allow, report the result and do not call any approval-show/render tool. For GBP API requests use gbp_postman_readiness then postman_request_workflow; raw Collection/Request mutations are blocked except strict metadata-only createCollection with item:[], no auth/scripts/requests, and at most a non-secret middlewareBaseUrl variable. Invoke one discovered Postman MCP mutation tool. When new approval is required, returns a pending approval ID and next_action; call that read-only display tool, then wait for the person to Allow or Deny. No CLI approval is needed. To redisplay an existing card call postman_approval_show; do not repeat a mutation to reopen UI. A central Full Trust grant is reused; otherwise the card is required immediately before execution; the attempted operation and sanitized outcome are recorded in the local project audit log.",
     inputSchema: { project_id: z.string().min(1).max(100), tool_name: z.string().min(1).max(120), arguments: z.record(z.string(), z.unknown()).default({}) },
   }, async ({ project_id, tool_name, arguments: toolArgs }, context) => {
     let adapter: PostmanReadAdapter | undefined;
@@ -1404,7 +1425,7 @@ export function createServer(): McpServer {
           if (!memory_id) throw new Error("MEMORY_ID_REQUIRED");
           const memory = await getMemoryForReview(memory_id);
           if (memory.project_id !== project_id) throw new Error("MEMORY_PROJECT_MISMATCH");
-          const decision = await requestChatApproval(context, openAIExtensions, { key: `memory-delete-${memory_id}`, requestState: memory_id, message: `Permanently delete this saved project memory?\n\n${memory.title}\n${memory.body}\n\nThis cannot be undone from Chat/Work.` });
+          const decision = await requestChatApproval(context, openAIExtensions, { project_id, key: `memory-delete-${memory_id}`, requestState: memory_id, message: `Permanently delete this saved project memory?\n\n${memory.title}\n${memory.body}\n\nThis cannot be undone from Chat/Work.` });
           if (decision.kind === "input_required") return decision.result;
           if (decision.kind === "unavailable") {
             const result = { ok: true, project_id, status: "pending_local_approval", memory_id, approval: { required: true, command: `npm run cli -- memory delete ${memory_id}` } };
@@ -1422,7 +1443,7 @@ export function createServer(): McpServer {
           if (!memory_id || !review_action) throw new Error("MEMORY_REVIEW_ACTION_REQUIRED");
           const memory = review_action === "approve" || review_action === "reject" ? await getMemoryCandidate(memory_id) : await getMemoryForReview(memory_id);
           if (memory.project_id !== project_id) throw new Error("MEMORY_PROJECT_MISMATCH");
-          const decision = await requestChatApproval(context, openAIExtensions, { key: `memory-${review_action}-${memory_id}`, requestState: memory_id, message: `${review_action === "delete" ? "Permanently delete" : `${review_action} and save`} this project memory?\n\nTitle: ${memory.title}\nContent: ${memory.body}\nSource: ${memory.source_kind} — ${memory.source_ref}\nStatus: ${memory.status}` });
+          const decision = await requestChatApproval(context, openAIExtensions, { project_id, key: `memory-${review_action}-${memory_id}`, requestState: memory_id, message: `${review_action === "delete" ? "Permanently delete" : `${review_action} and save`} this project memory?\n\nTitle: ${memory.title}\nContent: ${memory.body}\nSource: ${memory.source_kind} — ${memory.source_ref}\nStatus: ${memory.status}` });
           if (decision.kind === "input_required") return decision.result;
           if (decision.kind === "unavailable") {
             const result = { ok: false, project_id, status: "pending_local_approval", memory_id, approval: { required: true, command: `npm run cli -- memory ${review_action} ${memory_id}` } };

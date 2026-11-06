@@ -1,0 +1,241 @@
+import {
+  createServer,
+  type IncomingMessage,
+  type ServerResponse,
+} from "node:http";
+import { randomBytes, timingSafeEqual, createHash } from "node:crypto";
+import { readFile } from "node:fs/promises";
+import { LocalOwnerVerifier } from "./owner.js";
+import { CentralTrustManager, centralTrust } from "./manager.js";
+import { loadRegistry, adapterTrustDigest } from "../mcp-adapters/config.js";
+import {
+  listProjectMetadata,
+  getProjectMetadata,
+} from "../workspace/registry.js";
+import { fullTrustScope, type FullTrustScope } from "./schema.js";
+import { z } from "zod";
+const selection = z.strictObject({
+  project_ids: z
+    .array(z.string().regex(/^[\w-]{1,100}$/))
+    .min(1)
+    .max(100),
+  postman_accounts: z.array(z.string().regex(/^\d+$/)).max(20),
+  native_terminal: z.boolean(),
+  scope_digest: z
+    .string()
+    .regex(/^[a-f0-9]{64}$/)
+    .optional(),
+});
+const hash = (v: unknown) =>
+  createHash("sha256").update(JSON.stringify(v)).digest("hex");
+/** Local UI only. Test injection is confined to a locally constructed controller;
+ * no configuration/env/MCP option can replace the production native verifier. */
+export async function startTrustUi(
+  options: {
+    manager?: CentralTrustManager;
+    owner?: LocalOwnerVerifier;
+    accounts?: () => Promise<
+      Array<{ provider: "postman"; account_id: string }>
+    >;
+    onEmergency?: () => Promise<unknown>;
+  } = {},
+) {
+  const manager = options.manager ?? centralTrust,
+    owner = options.owner ?? new LocalOwnerVerifier(),
+    token = randomBytes(32).toString("hex"),
+    nonce = randomBytes(18).toString("base64");
+  let origin = "",
+    busy = false;
+  let verifiedAccounts: Array<{ provider: "postman"; account_id: string }> = [];
+  const safeError = (e: unknown) =>
+    e instanceof Error &&
+    /^(TRUST|PROJECT|MCP|POSTMAN)_[A-Z_]+$/.test(e.message)
+      ? e.message
+      : "TRUST_LOCAL_UI_FAILED";
+  const response = (res: ServerResponse, status: number, value: unknown) => {
+    res.writeHead(status, {
+      "Content-Type": "application/json",
+      "Cache-Control": "no-store",
+      "X-Content-Type-Options": "nosniff",
+    });
+    res.end(JSON.stringify(value));
+  };
+  async function snapshot(
+    input: z.infer<typeof selection>,
+  ): Promise<FullTrustScope> {
+    const registered = await loadRegistry();
+    const projects = [];
+    for (const id of [...new Set(input.project_ids)]) {
+      const p = await getProjectMetadata(id);
+      projects.push({
+        project_id: p.project_id,
+        canonical_root: p.canonical_root,
+        approval_id: p.approval_id,
+      });
+    }
+    if (
+      input.postman_accounts.some(
+        (id) => !verifiedAccounts.some((a) => a.account_id === id),
+      )
+    )
+      throw Error("TRUST_SERVICE_ACCOUNT_UNVERIFIED");
+    return fullTrustScope.parse({
+      projects,
+      postman_accounts: input.postman_accounts,
+      adapters: registered.adapters
+        .filter((a) => a.enabled)
+        .map((a) => ({ id: a.id, digest: adapterTrustDigest(a) })),
+      terminal: input.native_terminal
+        ? "native_commands"
+        : "registered_commands",
+      browser_origins: "*",
+      desktop_apps: "*",
+    });
+  }
+  const server = createServer(async (req, res) => {
+    try {
+      if (
+        req.headers.host !== new URL(origin).host ||
+        !["127.0.0.1", "::ffff:127.0.0.1"].includes(
+          req.socket.remoteAddress ?? "",
+        )
+      ) {
+        response(res, 403, { error: { code: "TRUST_LOCAL_ORIGIN_REQUIRED" } });
+        return;
+      }
+      const url = new URL(req.url ?? "/", origin);
+      if (req.method === "GET" && url.pathname === "/") {
+        const html = (
+          await readFile(new URL("./local-ui.html", import.meta.url), "utf8")
+        ).replaceAll("__NONCE__", nonce);
+        res.writeHead(200, {
+          "Content-Type": "text/html; charset=utf-8",
+          "Cache-Control": "no-store",
+          "X-Content-Type-Options": "nosniff",
+          "Referrer-Policy": "no-referrer",
+          "Content-Security-Policy": `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'nonce-${nonce}'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'`,
+        });
+        res.end(html);
+        return;
+      }
+      const supplied = req.headers.authorization?.replace(/^Bearer /, "") ?? "";
+      const authorized =
+        Buffer.byteLength(supplied) === Buffer.byteLength(token) &&
+        timingSafeEqual(Buffer.from(supplied), Buffer.from(token));
+      if (
+        !authorized ||
+        (req.headers.origin && req.headers.origin !== origin) ||
+        req.headers["sec-fetch-site"] === "cross-site"
+      ) {
+        response(res, 403, { error: { code: "TRUST_LOCAL_SESSION_REQUIRED" } });
+        return;
+      }
+      if (req.method === "GET" && url.pathname === "/api/state") {
+        verifiedAccounts = options.accounts
+          ? await options.accounts().catch(() => [])
+          : [];
+        const registry = await loadRegistry();
+        response(res, 200, {
+          ok: true,
+          trust: manager.query(),
+          projects: await listProjectMetadata(),
+          accounts: verifiedAccounts,
+          adapters: registry.adapters.map((a) => ({
+            id: a.id,
+            label: a.label,
+            enabled: a.enabled,
+          })),
+          activation: "native_local_owner_authentication",
+          terminal_notice:
+            "Native commands have OS-user rights. Cwd is not a filesystem sandbox.",
+        });
+        return;
+      }
+      if (
+        req.method !== "POST" ||
+        req.headers.origin !== origin ||
+        !String(req.headers["content-type"]).startsWith("application/json")
+      ) {
+        response(res, 403, { error: { code: "TRUST_LOCAL_ORIGIN_REQUIRED" } });
+        return;
+      }
+      if (busy) {
+        response(res, 409, { error: { code: "TRUST_LOCAL_OPERATION_BUSY" } });
+        return;
+      }
+      let body = "";
+      for await (const chunk of req) {
+        body += String(chunk);
+        if (Buffer.byteLength(body) > 32768) throw Error("TRUST_REQUEST_LIMIT");
+      }
+      const input = JSON.parse(body || "{}");
+      busy = true;
+      try {
+        if (url.pathname === "/api/preview") {
+          const selected = selection.parse(input),
+            scope = await snapshot(selected);
+          response(res, 200, { ok: true, scope, scope_digest: hash(scope) });
+          return;
+        }
+        if (url.pathname === "/api/enable") {
+          const selected = selection.parse(input);
+          if (!selected.scope_digest)
+            throw Error("TRUST_SCOPE_REVIEW_REQUIRED");
+          const scope = await snapshot(selected);
+          if (hash(scope) !== selected.scope_digest)
+            throw Error("TRUST_SCOPE_CHANGED");
+          const proof = await owner.verify();
+          const fresh = await snapshot(selected);
+          if (hash(fresh) !== selected.scope_digest)
+            throw Error("TRUST_SCOPE_CHANGED");
+          await manager.enableFull(fresh, proof);
+          response(res, 200, { ok: true, trust: manager.query() });
+          return;
+        }
+        if (url.pathname === "/api/revoke") {
+          manager.revoke();
+          await options.onEmergency?.();
+          response(res, 200, { ok: true, trust: manager.query() });
+          return;
+        }
+        if (url.pathname === "/api/emergency") {
+          manager.emergencyStop();
+          await options.onEmergency?.();
+          response(res, 200, { ok: true, trust: manager.query() });
+          return;
+        }
+        if (url.pathname === "/api/restricted") {
+          manager.restricted(await owner.verify());
+          await options.onEmergency?.();
+          response(res, 200, { ok: true, trust: manager.query() });
+          return;
+        }
+        response(res, 404, { error: { code: "TRUST_LOCAL_ROUTE_NOT_FOUND" } });
+      } finally {
+        busy = false;
+      }
+    } catch (e) {
+      response(res, 400, { ok: false, error: { code: safeError(e) } });
+    }
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address();
+  if (!address || typeof address === "string")
+    throw Error("TRUST_LOCAL_LISTEN_FAILED");
+  origin = "http://127.0.0.1:" + address.port;
+  const timer = setTimeout(
+    () => {
+      server.close();
+    },
+    15 * 60 * 1000,
+  ).unref();
+  return {
+    url: origin + "/#" + token,
+    origin,
+    close: () =>
+      new Promise<void>((resolve) => {
+        clearTimeout(timer);
+        server.close(() => resolve());
+      }),
+  };
+}

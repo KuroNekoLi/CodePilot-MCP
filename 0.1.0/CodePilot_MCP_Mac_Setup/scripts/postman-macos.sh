@@ -11,4 +11,4 @@ if [[ -z "${POSTMAN_API_KEY:-}" ]]; then
   export POSTMAN_API_KEY
 fi
 export POSTMAN_MCP_TELEMETRY=false
-exec node "$INSTALL_ROOT/tools/postman-mcp/node_modules/@postman/postman-mcp-server/dist/src/index.js" --quiet --region "${CODEPILOT_POSTMAN_REGION:-us}"
+exec node "$INSTALL_ROOT/tools/postman-mcp/node_modules/@postman/postman-mcp-server/dist/src/index.js" --quiet --region "${CODEPILOT_POSTMAN_REGION:-us}" "$@"

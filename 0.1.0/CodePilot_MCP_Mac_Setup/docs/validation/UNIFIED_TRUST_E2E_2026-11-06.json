@@ -1,0 +1,349 @@
+{
+  "observed_at": "2026-11-06T04:39:09.913Z",
+  "owner_presence": "REAL_MACOS_NATIVE_AUTH",
+  "old_workspace_mode": "read_only",
+  "legacy_trusted_mode": false,
+  "one_grant_shared": true,
+  "persistent_across_gateway_processes": true,
+  "postman_real_create_read_rename_delete": true,
+  "terminal_real_native_command": true,
+  "git_real_stage_commit": true,
+  "chrome_real_fill_click_network_console_image": true,
+  "mac_real_click_type_scroll_image": true,
+  "legacy_approval_prompts": 0,
+  "emergency_stops_active_terminal": true,
+  "stop_persists_across_restart": true,
+  "revoke_command": true,
+  "remote_fixture_cleaned": true,
+  "secure_tunnel_chatgpt_full_trust": "NOT_VERIFIED",
+  "observations": [
+    {
+      "stage": "gateway_1",
+      "tool": "trust_manage",
+      "types": [
+        "text"
+      ]
+    },
+    {
+      "stage": "workspace_override",
+      "tool": "workspace_list",
+      "types": [
+        "text"
+      ]
+    },
+    {
+      "stage": "session_1",
+      "tool": "computer_session",
+      "types": [
+        "text"
+      ]
+    },
+    {
+      "stage": "terminal",
+      "tool": "computer_shell",
+      "types": [
+        "text"
+      ]
+    },
+    {
+      "stage": "git",
+      "tool": "git_manage",
+      "types": [
+        "text"
+      ]
+    },
+    {
+      "stage": "git",
+      "tool": "git_manage",
+      "types": [
+        "text"
+      ]
+    },
+    {
+      "stage": "git",
+      "tool": "git_manage",
+      "types": [
+        "text"
+      ]
+    },
+    {
+      "stage": "git",
+      "tool": "git_manage",
+      "types": [
+        "text"
+      ]
+    },
+    {
+      "stage": "postman_create",
+      "tool": "postman_write",
+      "types": [
+        "text"
+      ]
+    },
+    {
+      "stage": "postman_create",
+      "tool": "postman_lookup",
+      "types": [
+        "text"
+      ]
+    },
+    {
+      "stage": "chrome",
+      "tool": "mcp_adapter_call",
+      "types": [
+        "text"
+      ]
+    },
+    {
+      "stage": "chrome",
+      "tool": "mcp_adapter_call",
+      "types": [
+        "text"
+      ]
+    },
+    {
+      "stage": "chrome",
+      "tool": "mcp_adapter_call",
+      "types": [
+        "text"
+      ]
+    },
+    {
+      "stage": "chrome",
+      "tool": "mcp_adapter_call",
+      "types": [
+        "text"
+      ]
+    },
+    {
+      "stage": "chrome",
+      "tool": "mcp_adapter_call",
+      "types": [
+        "text"
+      ]
+    },
+    {
+      "stage": "gateway_1",
+      "tool": "trust_manage",
+      "types": [
+        "text"
+      ]
+    },
+    {
+      "stage": "workspace_override",
+      "tool": "workspace_list",
+      "types": [
+        "text"
+      ]
+    },
+    {
+      "stage": "session_1",
+      "tool": "computer_session",
+      "types": [
+        "text"
+      ]
+    },
+    {
+      "stage": "terminal",
+      "tool": "computer_shell",
+      "types": [
+        "text"
+      ]
+    },
+    {
+      "stage": "postman_resume_readback",
+      "tool": "postman_lookup",
+      "types": [
+        "text"
+      ]
+    },
+    {
+      "stage": "chrome",
+      "tool": "mcp_adapter_call",
+      "types": [
+        "text"
+      ]
+    },
+    {
+      "stage": "chrome",
+      "tool": "mcp_adapter_call",
+      "types": [
+        "text"
+      ]
+    },
+    {
+      "stage": "chrome",
+      "tool": "mcp_adapter_call",
+      "types": [
+        "text"
+      ]
+    },
+    {
+      "stage": "chrome",
+      "tool": "mcp_adapter_call",
+      "types": [
+        "text"
+      ]
+    },
+    {
+      "stage": "chrome",
+      "tool": "mcp_adapter_call",
+      "types": [
+        "text"
+      ]
+    },
+    {
+      "stage": "chrome",
+      "tool": "mcp_adapter_call",
+      "types": [
+        "text"
+      ]
+    },
+    {
+      "stage": "chrome",
+      "tool": "mcp_adapter_call",
+      "types": [
+        "text"
+      ]
+    },
+    {
+      "stage": "chrome",
+      "tool": "mcp_adapter_call",
+      "types": [
+        "text",
+        "image",
+        "text"
+      ]
+    },
+    {
+      "stage": "mac",
+      "tool": "mcp_adapter_call",
+      "types": [
+        "text"
+      ]
+    },
+    {
+      "stage": "mac",
+      "tool": "mcp_adapter_call",
+      "types": [
+        "text"
+      ]
+    },
+    {
+      "stage": "mac",
+      "tool": "mcp_adapter_call",
+      "types": [
+        "text"
+      ]
+    },
+    {
+      "stage": "mac",
+      "tool": "mcp_adapter_call",
+      "types": [
+        "text"
+      ]
+    },
+    {
+      "stage": "mac",
+      "tool": "mcp_adapter_call",
+      "types": [
+        "text"
+      ]
+    },
+    {
+      "stage": "mac",
+      "tool": "mcp_adapter_call",
+      "types": [
+        "image",
+        "text"
+      ]
+    },
+    {
+      "stage": "restart",
+      "tool": "trust_manage",
+      "types": [
+        "text"
+      ]
+    },
+    {
+      "stage": "restart",
+      "tool": "computer_session",
+      "types": [
+        "text"
+      ]
+    },
+    {
+      "stage": "postman_after_restart",
+      "tool": "postman_write",
+      "types": [
+        "text"
+      ]
+    },
+    {
+      "stage": "postman_after_restart",
+      "tool": "postman_lookup",
+      "types": [
+        "text"
+      ]
+    },
+    {
+      "stage": "terminal_after_restart",
+      "tool": "computer_shell",
+      "types": [
+        "text"
+      ]
+    },
+    {
+      "stage": "postman_cleanup",
+      "tool": "postman_write",
+      "types": [
+        "text"
+      ]
+    },
+    {
+      "stage": "emergency",
+      "tool": "trust_manage",
+      "types": [
+        "text"
+      ]
+    },
+    {
+      "stage": "emergency",
+      "tool": "trust_manage",
+      "types": [
+        "text"
+      ]
+    },
+    {
+      "stage": "emergency",
+      "tool": "trust_manage",
+      "types": [
+        "text"
+      ]
+    }
+  ],
+  "cleanup_verification": {
+    "fixture_deleted_readback": true,
+    "provider_is_error": true,
+    "verification": "independent authenticated read; no write; original Gateway grant already revoked"
+  },
+  "central_full_trust_activation_count": 1,
+  "harness_recovery_notes": [
+    "Git preview contains pending_approval as a proposal-state label; approval_request_id identifies a real consent gate. The harness was corrected without changing the grant.",
+    "Fixture inline event quoting was corrected. Existing Postman collection was reused and read back; no duplicate create was retried."
+  ],
+  "automated_validation": {
+    "all_tests": 96,
+    "all_passed": 96,
+    "launcher_tests": 11,
+    "launcher_passed": 11,
+    "git_tests_after_card_metadata_change": 6
+  },
+  "secure_tunnel_new_gateway_hello": {
+    "verified": true,
+    "system": "centralized-v1",
+    "production_mode": "restricted",
+    "production_revision": 0,
+    "full_trust_two_chatgpt_chats": "NOT_VERIFIED"
+  }
+}

@@ -1,7 +1,14 @@
+import {before,after} from 'node:test';
+import {mkdtemp as trustMkdtemp,rm as trustRm} from 'node:fs/promises';
+import {tmpdir as trustTmpdir} from 'node:os';
+import {join as trustJoin} from 'node:path';
+let trustFixtureDirectory='',trustPreviousDirectory:string|undefined;
+before(async()=>{trustPreviousDirectory=process.env.CODEPILOT_DATA_DIR;trustFixtureDirectory=await trustMkdtemp(trustJoin(trustTmpdir(),'codepilot-permission-tests-'));process.env.CODEPILOT_DATA_DIR=trustFixtureDirectory;});
+after(async()=>{if(trustPreviousDirectory===undefined)delete process.env.CODEPILOT_DATA_DIR;else process.env.CODEPILOT_DATA_DIR=trustPreviousDirectory;await trustRm(trustFixtureDirectory,{recursive:true,force:true});});
 import assert from 'node:assert/strict';import {test} from 'node:test';
 import {mkdtemp,mkdir,symlink,rm,realpath} from 'node:fs/promises';import {tmpdir} from 'node:os';import {join} from 'node:path';
 import {guardCall,filterResult} from './guards.js';import type {Session} from './sessions.js';import {builtinRegistry} from './config.js';import type {RawCall} from './manager.js';
-const makeSession=():Session=>({id:'fixture',project:'p',approval:'a',root:'/tmp/approved',mode:'interactive',scope:{origins:['https://fixture.invalid'],desktop:[{app:'FixtureApp',window_title:'Fixture window'}],full_screen:false,allow_existing_browser:false},expires:Date.now()+60000,abort:new AbortController(),revoked:false});
+const makeSession=():Session=>({id:'fixture',project:'p',approval:'a',root:'/tmp/approved',mode:'interactive',scope:{origins:['https://fixture.invalid'],desktop:[{app:'FixtureApp',window_title:'Fixture window'}],full_screen:false,allow_existing_browser:false},expires:Date.now()+60000,abort:new AbortController(),revoked:false,trust_revision:0});
 const result=(data:unknown)=>({content:[{type:'text' as const,text:JSON.stringify(data)}]});
 const browser=builtinRegistry().adapters[0]!,desktop=builtinRegistry().adapters[1]!;
 test('project paths reject symlink escapes, including nonexistent descendants',async()=>{

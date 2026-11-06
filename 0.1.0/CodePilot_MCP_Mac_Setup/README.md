@@ -120,3 +120,9 @@ For long-term decisions, call `memory_manage` with `action: "propose"` and inclu
 - ChatGPT Secure MCP Tunnel, Streamable HTTP, and production authorization are not yet verified or available.
 
 See the [work package DAG](docs/WORK_PACKAGES.md), [vendor evidence](docs/VENDOR_EVIDENCE.md), and [milestone report](docs/MILESTONE_P0_P1.md).
+
+## Unified Trust / Always Allow
+
+Workspace、Postman、Git、Terminal、Chrome、Mac Computer Use 與 MCP Adapter 共用一份中央授權。Full Trust 優先覆蓋範圍內舊的唯讀及逐次核准設定，跨 Gateway/Chat 對話持久化，直到撤銷。
+
+在此套件目錄執行 `npm run trust:ui`，檢視範圍並透過 macOS 本機驗證啟用。`trust_manage` 可查詢、查看稽核、撤銷與 Emergency Stop；遠端工具不能啟用 Full Trust。詳見 [Unified Trust 操作與架構](docs/UNIFIED_TRUST.md) 與 [任務進度](docs/UNIFIED_TRUST_PROGRESS.md)。

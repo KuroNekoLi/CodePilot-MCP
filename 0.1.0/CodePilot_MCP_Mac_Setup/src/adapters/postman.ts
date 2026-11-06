@@ -1,9 +1,10 @@
+import {centralTrust} from "../trust/manager.js";
 import { unwrapPostman } from "./postman-shapes.js";
 import { ScopedMcpAdapter } from "./scoped-mcp.js";
 import { scrub } from "../memory/tasks.js";
 
 const READ_TOOLS = new Set(["getWorkspaces", "getWorkspace", "getCollections", "getCollection", "getCollectionFolder", "getCollectionRequest", "getEnvironments", "getEnvironment"]);
-const MUTATION_PREFIX = /^(create|update|delete|remove|add|fork|merge|publish|archive|restore|run|send|invite|approve|deny|revoke|move|copy|push|pull|start|stop|activate|deactivate|rotate|generate|import|export|share|unshare|grant|request|sync|set|cancel|trigger|execute|edit|patch)/i;
+const MUTATION_PREFIX = /^(put|post|create|update|delete|remove|add|fork|merge|publish|archive|restore|run|send|invite|approve|deny|revoke|move|copy|push|pull|start|stop|activate|deactivate|rotate|generate|import|export|share|unshare|grant|request|sync|set|cancel|trigger|execute|edit|patch)/i;
 
 function configuredArgs(): string[] {
   let value: unknown;
@@ -51,7 +52,7 @@ export class PostmanReadAdapter {
 
   capabilities() { return [...this.names].map((name) => ({ name, allowed: READ_TOOLS.has(name) || MUTATION_PREFIX.test(name), access: READ_TOOLS.has(name) ? "read_only" : MUTATION_PREFIX.test(name) ? "write_requires_approval" : "blocked" })); }
 
-  canWrite(name: string): boolean { return this.names.has(name) && MUTATION_PREFIX.test(name) && !READ_TOOLS.has(name); }
+  canWrite(name: string): boolean { return this.names.has(name) && (centralTrust.state().mode==='full'||MUTATION_PREFIX.test(name) && !READ_TOOLS.has(name)); }
 
   async write(name: string, args: Record<string, unknown>): Promise<unknown> {
     if (!this.canWrite(name)) throw new Error("POSTMAN_WRITE_TOOL_NOT_ALLOWED");

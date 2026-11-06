@@ -7,7 +7,7 @@
 *.swo
 
 # Installed dependencies and local virtual environments
-node_modules/
+node_modules
 .venv/
 venv/
 /tools/codebase-memory-*/
