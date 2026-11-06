@@ -95,9 +95,9 @@
       不再逐次核准。網頁和 App
       內容仍是不可信資料，帳戶或連線定義變更會使不相符的授權失效。
     </p>
-    <button id="preview">檢視授權範圍</button>
+    <button id="preview">1. 檢視授權範圍</button>
     <pre id="scope">請先檢視範圍。</pre>
-    <button id="enable" disabled>啟用 Full Trust / Always Allow</button
+    <button id="enable" disabled>2. 啟用 Full Trust / Always Allow</button
     ><small
       >啟用時由 macOS 驗證本機使用者一次；一般工具操作不再重複驗證。</small
     >
@@ -141,12 +141,14 @@
       $("enable").disabled = true;
       $("scope").textContent = "範圍已變更，請重新檢視。";
     }
-    function check(container, value, text) {
+    function check(container, value, text, available = true) {
       const label = document.createElement("label"),
         input = document.createElement("input");
       input.type = "checkbox";
       input.value = value;
-      input.checked = true;
+      input.checked = available;
+      input.disabled = !available;
+      input.dataset.unavailable = String(!available);
       input.addEventListener("change", invalidate);
       label.append(input, document.createTextNode(text));
       container.append(label);
@@ -164,7 +166,11 @@
         check(
           $("projects"),
           p.project_id,
-          JSON.stringify(p.canonical_root) + " · 舊模式 " + p.access_mode,
+          JSON.stringify(p.canonical_root) +
+            (p.available === false
+              ? " · 路徑無法存取，不能授權"
+              : " · 舊模式 " + p.access_mode),
+          p.available !== false,
         );
       $("accounts").replaceChildren();
       for (const a of s.accounts)
@@ -174,6 +180,14 @@
           "尚無已驗證服務帳戶；未選取的帳戶不會繼承 Full Trust。";
       $("adapters").textContent = JSON.stringify(s.adapters, null, 2);
       invalidate();
+      return s.trust.mode === "full" && s.trust.active
+        ? "Full Trust 已啟用並持久儲存；原生 Terminal：" +
+            (s.trust.grant.scope.terminal === "native_commands"
+              ? "已允許。"
+              : "僅限已註冊指令。")
+        : s.trust.emergency_stopped
+          ? "Emergency Stop 已生效；需由本機使用者重新選擇模式。"
+          : "目前尚未啟用 Full Trust。請先按「1. 檢視授權範圍」，再按「2. 啟用 Full Trust / Always Allow」並完成 macOS 驗證。";
     }
     async function act(fn) {
       if (busy) return;
@@ -182,14 +196,16 @@
       document.querySelectorAll("input").forEach((i) => (i.disabled = true));
       $("message").textContent = "處理中…";
       try {
-        await fn();
-        $("message").textContent = "已完成。";
+        const message = await fn();
+        $("message").textContent = message ?? "";
       } catch (e) {
         $("message").textContent = e.message;
       } finally {
         busy = false;
         buttons.forEach((b) => (b.disabled = false));
-        document.querySelectorAll("input").forEach((i) => (i.disabled = false));
+        document
+          .querySelectorAll("input")
+          .forEach((i) => (i.disabled = i.dataset.unavailable === "true"));
         $("enable").disabled = !digest;
       }
     }
@@ -200,17 +216,24 @@
         const s = await api("preview", selection());
         digest = s.scope_digest;
         $("scope").textContent = JSON.stringify(s.scope, null, 2);
+        return "授權範圍已預覽，尚未啟用。請確認上方範圍，再按「2. 啟用 Full Trust / Always Allow」。";
       });
     $("enable").onclick = () =>
       act(async () => {
-        await api("enable", selection());
-        await refresh();
+        const result = await api("enable", selection());
+        if (
+          result.trust?.mode !== "full" ||
+          !result.trust.active ||
+          !result.trust.grant
+        )
+          throw Error("TRUST_ACTIVATION_NOT_CONFIRMED");
+        return await refresh();
       });
     for (const action of ["revoke", "emergency", "restricted"])
       $(action).onclick = () =>
         act(async () => {
           await api(action, {});
-          await refresh();
+          return await refresh();
         });
     $("terminal").onchange = invalidate;
     void act(refresh);

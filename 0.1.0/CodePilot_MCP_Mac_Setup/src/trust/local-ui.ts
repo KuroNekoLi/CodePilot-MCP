@@ -66,7 +66,9 @@ export async function startTrustUi(
     const registered = await loadRegistry();
     const projects = [];
     for (const id of [...new Set(input.project_ids)]) {
-      const p = await getProjectMetadata(id);
+      const p = await getProjectMetadata(id).catch(() => {
+        throw Error("TRUST_PROJECT_UNAVAILABLE");
+      });
       projects.push({
         project_id: p.project_id,
         canonical_root: p.canonical_root,
@@ -135,10 +137,19 @@ export async function startTrustUi(
           ? await options.accounts().catch(() => [])
           : [];
         const registry = await loadRegistry();
+        const projects = await Promise.all(
+          (await listProjectMetadata()).map(async (p) => ({
+            ...p,
+            available: await getProjectMetadata(p.project_id).then(
+              () => true,
+              () => false,
+            ),
+          })),
+        );
         response(res, 200, {
           ok: true,
           trust: manager.query(),
-          projects: await listProjectMetadata(),
+          projects,
           accounts: verifiedAccounts,
           adapters: registry.adapters.map((a) => ({
             id: a.id,

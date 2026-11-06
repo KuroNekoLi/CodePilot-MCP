@@ -159,3 +159,28 @@ test("local UI native-owner fixture activation creates one persistent grant and 
     assert.equal(centralTrust.query().mode, "restricted");
     assert.equal(calls(), 1);
   }));
+
+test("stale registered roots are visibly unavailable and cannot be included in a grant", () =>
+  fixture(async (ui, p, calls) => {
+    await rm(p.canonical_root, { recursive: true, force: true });
+    const state = (await (
+      await fetch(ui.origin + "/api/state", { headers: headers(ui) })
+    ).json()) as any;
+    assert.equal(
+      state.projects.find((v: any) => v.project_id === p.project_id).available,
+      false,
+    );
+    const response = await fetch(ui.origin + "/api/preview", {
+      method: "POST",
+      headers: headers(ui),
+      body: JSON.stringify({
+        project_ids: [p.project_id],
+        postman_accounts: [],
+        native_terminal: true,
+      }),
+    });
+    assert.equal(response.status, 400);
+    assert.match(await response.text(), /TRUST_PROJECT_UNAVAILABLE/);
+    assert.equal(calls(), 0);
+    assert.equal(centralTrust.query().mode, "restricted");
+  }));
