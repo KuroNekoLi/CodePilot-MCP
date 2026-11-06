@@ -46,7 +46,7 @@ import { OpenAIExtensions } from "@openai/mcp-extensions/server";
 import { approveProjectRegistration, getRegistrationRequest } from "./workspace/registry.js";
 import { approvePatch, getPatchPreview } from "./patch/proposals.js";
 import { requestChatApproval } from "./approvals.js";
-import { approveChangeSet, applyApprovedChangeSet, denyChangeSet, getChangeSetPreview, previewChangeSet, type FileChangeInput } from "./patch/change-sets.js";
+import { approveChangeSet, applyApprovedChangeSet, denyChangeSet, getChangeSetPreview, previewChangeSet, ChangePathConflictError, type FileChangeInput } from "./patch/change-sets.js";
 
 async function recordSafely(projectId: string, kind: string, payload: unknown): Promise<void> {
   try { await recordProjectEvent(projectId, kind, payload); }
@@ -406,7 +406,7 @@ export function createServer(): McpServer {
     "code_change_set",
     {
       title: "Preview or apply a multi-file change set",
-      description: "Create, update, move, or delete up to 50 project files as one hash-checked proposal. After preview, stop and wait for the person to approve/apply or deny in the CodePilot review app; do not call apply automatically. Paths stay inside the approved project; local CLI approval remains available if the app cannot be displayed.",
+      description: "Create, update, move, or delete up to 50 project files as one hash-checked proposal. Combine every edit to one file into a single update containing its final content; separate operations must not share a normalized path (including move endpoints). CHANGE_PATH_DUPLICATED reports the path and conflicting 1-based operation numbers; merge those operations and preview again. Preview does not modify files. Under Full Trust, apply the exact proposal without another approval card; otherwise follow the effective central workspace approval policy. Paths, current file hashes and native filesystem boundaries remain enforced.",
       _meta: { ui: { resourceUri: changeApprovalUiUri }, "ui/resourceUri": changeApprovalUiUri },
       inputSchema: {
         action: z.enum(["preview", "apply"]),
@@ -450,8 +450,8 @@ export function createServer(): McpServer {
         return { content: [{ type: "text", text: JSON.stringify(result) }], structuredContent: result };
       } catch (error) {
         const code = error instanceof Error ? error.message : "CHANGE_SET_FAILED";
-        const message = code === "LOCAL_APPROVAL_REQUIRED" ? `Chat/Work forms are unavailable. Approve locally with: npm run cli -- changes approve ${proposal_id ?? "<proposal_id>"}, then use its approval ID to apply.` : code === "APPROVAL_DENIED" ? "The change set was declined and no files were changed." : code === "PROJECT_READ_ONLY" ? "This project is registered read-only. Request access to the same root again and explicitly choose read/write before applying changes." : "The multi-file change set was rejected or could not be applied safely.";
-        const result = { ok: false, status: "rejected", project_id, error: { code, message } };
+        const message = code === "CHANGE_PATH_DUPLICATED" ? "Two separate operations use the same normalized path. Combine all edits to that file into one update with the final content and its current hash, or split dependent operations into sequential proposals and re-read between them. No files were changed by this preview." : code === "LOCAL_APPROVAL_REQUIRED" ? `Chat/Work forms are unavailable. Approve locally with: npm run cli -- changes approve ${proposal_id ?? "<proposal_id>"}, then use its approval ID to apply.` : code === "APPROVAL_DENIED" ? "The change set was declined and no files were changed." : code === "PROJECT_READ_ONLY" ? "This project is registered read-only. Request access to the same root again and explicitly choose read/write before applying changes." : "The multi-file change set was rejected or could not be applied safely.";
+        const result = { ok: false, status: "rejected", project_id, error: { code, message, ...(error instanceof ChangePathConflictError ? { details: error.details } : {}) } };
         return { content: [{ type: "text", text: JSON.stringify(result) }], structuredContent: result, isError: true };
       }
     },

@@ -1,0 +1,29 @@
+{
+  "observed_at_utc": "2026-11-06T09:31:20.366Z",
+  "connection": "CodePilot MCP - Mac / Secure Tunnel",
+  "before_fix": {
+    "single_update": "CHANGE_PATH_DUPLICATED",
+    "regression_tests_pass": 2,
+    "regression_tests_fail": 4
+  },
+  "after_fix": {
+    "full_suite_pass": 104,
+    "full_suite_fail": 0,
+    "valid_update_and_delete_preview": true,
+    "preview_writes_files": false,
+    "applied_proposal": "changes_199cfd387de64bcd907b62c80f68b447",
+    "apply_status": "applied",
+    "updated_file_readback": "after",
+    "deleted_file_readback": "PATH_NOT_FOUND",
+    "temporary_stage_or_backup_files_remain": false,
+    "real_duplicate_rejected": true,
+    "conflict_details": {
+      "path": "update.txt (inside disposable fixture)",
+      "first_operation": 1,
+      "conflicting_operation": 2
+    },
+    "full_trust_retained": true,
+    "production_trust_revision": 1
+  },
+  "scope": "Only disposable artifacts/change-set-regression fixtures were modified. Recording/Skill WIP remains paused."
+}

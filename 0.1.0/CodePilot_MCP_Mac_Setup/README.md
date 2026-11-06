@@ -126,3 +126,5 @@ See the [work package DAG](docs/WORK_PACKAGES.md), [vendor evidence](docs/VENDOR
 Workspace、Postman、Git、Terminal、Chrome、Mac Computer Use 與 MCP Adapter 共用一份中央授權。Full Trust 優先覆蓋範圍內舊的唯讀及逐次核准設定，跨 Gateway/Chat 對話持久化，直到撤銷。
 
 在此套件目錄執行 `npm run trust:ui`，檢視範圍並透過 macOS 本機驗證啟用。`trust_manage` 可查詢、查看稽核、撤銷與 Emergency Stop；遠端工具不能啟用 Full Trust。詳見 [Unified Trust 操作與架構](docs/UNIFIED_TRUST.md) 與 [任務進度](docs/UNIFIED_TRUST_PROGRESS.md)。
+
+多檔修改請將同一檔案的所有編輯合成一筆 final-content update；路徑衝突會回傳具體檔案與操作序號。詳見 [多檔變更與衝突復原](docs/MULTI_FILE_CHANGES.md)。
