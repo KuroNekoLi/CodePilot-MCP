@@ -6,7 +6,7 @@
   "shell": true,
   "image_content_preserved": true,
   "emergency_stop": true,
-  "secure_tunnel_chatgpt_e2e": "NOT_VERIFIED",
+  "secure_tunnel_chatgpt_e2e": true,
   "upstreams": {
     "chrome": "1.12.0",
     "mac": "1.1.1"
@@ -20,6 +20,34 @@
   },
   "tunnel_runtime_ready": true,
   "secure_tunnel_hello": true,
-  "chat_proxy_metadata": "REFRESH_REQUIRED",
-  "live_external_integrations": "NOT_VERIFIED"
+  "chat_proxy_metadata": "REFRESHED_REMOTE_SCREENSHOT_REPORTED",
+  "live_external_integrations": "NOT_VERIFIED",
+  "remote_evidence": {
+    "source": "user_supplied_separate_chat_acceptance_report",
+    "reported_on": "2026-11-06",
+    "timezone": "Asia/Taipei",
+    "independently_replayed_in_this_chat": false,
+    "raw_image_or_transcript_attached_here": false,
+    "adapter": "mac",
+    "tool": "screenshot",
+    "target_app": "Google Chrome",
+    "target_window": "Bridge Base Online",
+    "mode": "observe",
+    "mime_type": "image/jpeg",
+    "width": 116,
+    "height": 136,
+    "chatgpt_decode_reported": true,
+    "session_ended_reported": true,
+    "expected_denials_reported": [
+      "MCP_APP_SCOPE_UNVERIFIED",
+      "MCP_FOCUSED_INPUT_NOT_VERIFIED"
+    ],
+    "readable_ide_error_analysis": "NOT_VERIFIED",
+    "remote_interactive_loop": "NOT_VERIFIED",
+    "live_jetbrains_search": {
+      "status": "FAILED_REPORTED",
+      "error_code": "JETBRAINS_UPSTREAM_ERROR",
+      "cause": "NOT_DIAGNOSED"
+    }
+  }
 }
