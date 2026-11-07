@@ -52,6 +52,7 @@ const scope = (p: any): FullTrustScope => ({
     },
   ],
   postman_accounts: ["123"],
+  oracle_connections: [],
   adapters: [{ id: "fixture", digest: "a".repeat(64) }],
   terminal: "native_commands",
   browser_origins: "*",

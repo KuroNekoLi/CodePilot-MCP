@@ -9,6 +9,7 @@ import { consumeOwnerProof, type OwnerProof } from "./owner.js";
 import {
   fullTrustScope,
   type FullTrustScope,
+  type FullTrustScopeInput,
   type TrustRequest,
   type WorkspacePermission,
 } from "./schema.js";
@@ -104,6 +105,14 @@ export class CentralTrustManager {
     if (state.mode === "full") {
       if (!this.scopedProject(state, request.project))
         throw Error("TRUST_SCOPE_DENIED");
+      if (request.domain === "oracle") {
+        const grant = state.grant?.scope.oracle_connections.find(
+          (p) => p.profile_digest === request.oracle?.profile_digest,
+        );
+        if (!grant) throw Error("TRUST_ORACLE_PROFILE_NOT_GRANTED");
+        if (request.oracle?.requires_database && !grant.identity)
+          throw Error("TRUST_ORACLE_IDENTITY_UNVERIFIED");
+      }
       if (
         request.domain === "postman" &&
         (!request.account_id ||
@@ -125,13 +134,20 @@ export class CentralTrustManager {
       if (request.effect === "write" && workspace.access_mode !== "read_write")
         throw Error("PROJECT_READ_ONLY");
       decision =
-        request.effect === "observe" ||
-        (["workspace", "ide", "terminal", "computer_use", "adapter"].includes(
-          request.domain,
-        ) &&
-          workspace.trusted_mode)
-          ? "allow"
-          : "approval_required";
+        request.domain === "oracle" &&
+        (request.oracle?.requires_database || request.effect === "write")
+          ? "approval_required"
+          : request.effect === "observe" ||
+              ([
+                "workspace",
+                "ide",
+                "terminal",
+                "computer_use",
+                "adapter",
+              ].includes(request.domain) &&
+                workspace.trusted_mode)
+            ? "allow"
+            : "approval_required";
     }
     appendTrustAudit({
       event: "permission_decision",
@@ -160,7 +176,7 @@ export class CentralTrustManager {
     updateTrustState((s) => s, "restricted_workspace_changed");
     return value;
   }
-  async enableFull(scopeInput: FullTrustScope, proof: OwnerProof) {
+  async enableFull(scopeInput: FullTrustScopeInput, proof: OwnerProof) {
     consumeOwnerProof(proof);
     const scope = fullTrustScope.parse(scopeInput);
     // The local controller supplies current canonical metadata, never caller-

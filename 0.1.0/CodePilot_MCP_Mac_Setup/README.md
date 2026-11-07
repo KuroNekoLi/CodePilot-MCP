@@ -80,7 +80,7 @@ For JetBrains IDE MCP, enable the bundled IDE MCP Server and copy its local HTTP
 
 ### Code change approvals
 
-`code_patch` and `code_change_set` attach a CodePilot MCP App to the preview response. It shows the proposed file list and complete diff; choosing **Approve and apply** records the decision and applies the exact hash-checked proposal, while **Deny** records the rejection without changing files. The model must wait for the person's choice after preview. If the host cannot display or call the MCP App, the existing Chat/Work approval form and local CLI approval remain fallback paths. Git commits, database writes, and remote service changes use their own approval flows.
+`code_patch`, `code_change_set` and `workspace_register` are data-only tools. Full Trust previews return `previewed`, `ui.required:false` and an apply next_action; no approval iframe is opened. Only when `ui.required:true` should the assistant call the explicit show next_action and wait for a decision. See [approval routing](docs/APPROVAL_CARDS.md).
 
 For the official Postman MCP, install/configure Postman's local stdio package and provide `CODEPILOT_POSTMAN_COMMAND` plus `CODEPILOT_POSTMAN_ARGS_JSON` (JSON string array). Keep `POSTMAN_API_KEY` in the process environment or secret store; CodePilot passes it only to the configured child process and never logs it. The adapter lists the live tool set and exposes only configured read operations. Postman collection lookups require the collection ID; remote mutations remain unavailable in this build.
 
@@ -128,3 +128,7 @@ Workspace、Postman、Git、Terminal、Chrome、Mac Computer Use 與 MCP Adapter
 在此套件目錄執行 `npm run trust:ui`，檢視範圍並透過 macOS 本機驗證啟用。`trust_manage` 可查詢、查看稽核、撤銷與 Emergency Stop；遠端工具不能啟用 Full Trust。詳見 [Unified Trust 操作與架構](docs/UNIFIED_TRUST.md) 與 [任務進度](docs/UNIFIED_TRUST_PROGRESS.md)。
 
 多檔修改請將同一檔案的所有編輯合成一筆 final-content update；路徑衝突會回傳具體檔案與操作序號。詳見 [多檔變更與衝突復原](docs/MULTI_FILE_CHANGES.md)。
+
+## Oracle SQLcl
+
+CodePilot now exposes the existing Oracle query/catalog capabilities through `oracle_*` tools: parsed SELECT, saved aliases, immutable query versions, audit/history and private large-result paging. Run `npm run oracle:setup`, then review the Oracle profile in `npm run trust:ui`. Existing SQLcl native credentials/catalog stay in place; new database accounts do not inherit old grants automatically. See [Oracle integration](docs/ORACLE_SQLCL.md) and [progress/validation gaps](docs/ORACLE_INTEGRATION_PROGRESS.md).

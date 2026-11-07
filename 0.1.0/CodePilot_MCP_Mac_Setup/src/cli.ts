@@ -1,3 +1,4 @@
+import { discoverOracleProfile } from "./oracle/profile.js";
 import {startTrustUi} from "./trust/local-ui.js";
 import {discoverTrustAccounts} from "./trust/connected-accounts.js";
 import {centralTrust} from "./trust/manager.js";
@@ -19,7 +20,7 @@ async function main(args: string[]): Promise<void> {
    if(command==="revoke"){centralTrust.revoke();process.stdout.write("Central authorization revoked.\n");return;}
    if(command==="stop"){centralTrust.emergencyStop();process.stdout.write("Emergency Stop persisted.\n");return;}
    if(command!=="ui")throw Error("Usage: npm run cli -- trust ui|status|revoke|stop");
-   const ui=await startTrustUi({accounts:discoverTrustAccounts});
+   const ui=await startTrustUi({accounts:discoverTrustAccounts,oracleProfiles:async()=>[await discoverOracleProfile()]});
    if(process.platform==="darwin")spawn('/usr/bin/open',[ui.url],{stdio:'ignore'}).unref();
    process.stdout.write("Local CodePilot trust UI opened. It expires after 15 minutes; Full Trust itself persists until revoked.\n");
    process.once('SIGINT',()=>{void ui.close();});process.once('SIGTERM',()=>{void ui.close();});return;

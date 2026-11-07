@@ -10,6 +10,7 @@ export function runOwnedProcess(
     timeout: number;
     maxBytes?: number;
     env?: Record<string, string>;
+    input?: string;
   },
 ) {
   return new Promise<{ stdout: string; stderr: string; exit_code: number }>(
@@ -21,12 +22,19 @@ export function runOwnedProcess(
       const child = spawn(command, args, {
         cwd: options.cwd,
         env: { ...getDefaultEnvironment(), ...options.env },
-        stdio: ["ignore", "pipe", "pipe"],
+        stdio: [
+          options.input === undefined ? "ignore" : "pipe",
+          "pipe",
+          "pipe",
+        ],
         windowsHide: true,
         detached: process.platform !== "win32",
       });
-      let output = Buffer.alloc(0),
-        errors = Buffer.alloc(0),
+      child.stdin?.on("error", () => {});
+      if (options.input !== undefined) child.stdin?.end(options.input);
+      const output: Buffer[] = [],
+        errors: Buffer[] = [];
+      let totalBytes = 0,
         failure: Error | undefined,
         killTimer: NodeJS.Timeout | undefined;
       const kill = (reason: Error) => {
@@ -49,18 +57,15 @@ export function runOwnedProcess(
         options.timeout,
       ).unref();
       const collect = (which: "stdout" | "stderr", data: Buffer) => {
-        if (
-          output.length + errors.length + data.length >
-          (options.maxBytes ?? 128000)
-        ) {
+        if (totalBytes + data.length > (options.maxBytes ?? 128000)) {
           kill(Error("TRUST_PROCESS_OUTPUT_LIMIT"));
           return;
         }
-        if (which === "stdout") output = Buffer.concat([output, data]);
-        else errors = Buffer.concat([errors, data]);
+        totalBytes += data.length;
+        (which === "stdout" ? output : errors).push(data);
       };
-      child.stdout.on("data", (b) => collect("stdout", b));
-      child.stderr.on("data", (b) => collect("stderr", b));
+      child.stdout!.on("data", (b) => collect("stdout", b));
+      child.stderr!.on("data", (b) => collect("stderr", b));
       const cleanup = () => {
         clearTimeout(timeout);
         clearTimeout(killTimer);
@@ -75,8 +80,8 @@ export function runOwnedProcess(
         if (failure) reject(failure);
         else
           resolve({
-            stdout: output.toString("utf8"),
-            stderr: errors.toString("utf8"),
+            stdout: Buffer.concat(output).toString("utf8"),
+            stderr: Buffer.concat(errors).toString("utf8"),
             exit_code: code ?? 1,
           });
       });

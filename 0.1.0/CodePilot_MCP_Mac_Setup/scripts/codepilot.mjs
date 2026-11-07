@@ -14,6 +14,7 @@ const allowedEnv = new Set([
   'CODEPILOT_GRAPH_COMMAND', 'CODEPILOT_GRAPH_ARGS_JSON',
   'CODEPILOT_GRAPH_WORKERS', 'CODEPILOT_GRAPH_MEMORY_MB',
   'CODEPILOT_JETBRAINS_URL', 'CODEPILOT_JETBRAINS_ALLOWED_RUN_CONFIGS', 'CODEPILOT_JETBRAINS_RUN_PERMISSIONS_JSON', 'CODEPILOT_POSTMAN_COMMAND', 'CODEPILOT_POSTMAN_ARGS_JSON',
+  'CODEPILOT_ORACLE_PYTHON', 'CODEPILOT_ORACLE_SQLCL_BIN', 'CODEPILOT_ORACLE_CONNECTION_NAME', 'CODEPILOT_ORACLE_CATALOG_FILE', 'CODEPILOT_ORACLE_JAVA_HOME', 'CODEPILOT_ORACLE_ALLOW_LOCAL_REVIEW',
   'CODEPILOT_CONTAINER_RUNTIME', 'CODEPILOT_SANDBOX_IMAGE', 'CODEPILOT_MCP_ADAPTERS_FILE',
 ]);
 
@@ -45,6 +46,8 @@ export function validateConfig(config, requireTunnel = true) {
     if (!config.env || typeof config.env !== 'object' || Array.isArray(config.env)) throw new Error('env must be an object.');
     for (const [key, value] of Object.entries(config.env)) {
       if (!allowedEnv.has(key) || typeof value !== 'string' || /[\r\n\0]/.test(value)) throw new Error(`Invalid adapter setting: ${key}. Secret values belong in the OS secret store or process environment.`);
+      if (key === 'CODEPILOT_ORACLE_CONNECTION_NAME' && !/^[\p{L}\p{N}_ .-]{1,100}$/u.test(value)) throw new Error('Invalid Oracle named connection; credentials belong in SQLcl native storage.');
+      if (['CODEPILOT_ORACLE_PYTHON','CODEPILOT_ORACLE_SQLCL_BIN','CODEPILOT_ORACLE_CATALOG_FILE','CODEPILOT_ORACLE_JAVA_HOME'].includes(key) && !isAbsolute(value)) throw new Error('Oracle runtime settings require absolute local paths.');
       if (key.endsWith('_ARGS_JSON')) {
         let args;
         try { args = JSON.parse(value); } catch { throw new Error(`${key} must be a JSON string array.`); }

@@ -84,6 +84,8 @@
     <div id="projects"></div>
     <h3>已驗證服務帳戶</h3>
     <div id="accounts"></div>
+    <h3>Oracle SQLcl 連線</h3>
+    <div id="oracle"></div>
     <h3>已連接的 Adapter</h3>
     <pre id="adapters"></pre>
     <label
@@ -91,8 +93,8 @@
       指令（具目前 OS 使用者權限；工作目錄不是檔案系統沙箱）</label
     >
     <p>
-      選定範圍內的 Chrome、Mac Computer Use、Git、Postman、Workspace 與 Terminal
-      不再逐次核准。網頁和 App
+      選定範圍內的 Chrome、Mac Computer Use、Git、Postman、Oracle、Workspace 與
+      Terminal 不再逐次核准。網頁和 App
       內容仍是不可信資料，帳戶或連線定義變更會使不相符的授權失效。
     </p>
     <button id="preview">1. 檢視授權範圍</button>
@@ -118,6 +120,9 @@
         postman_accounts: [
           ...document.querySelectorAll("#accounts input:checked"),
         ].map((e) => e.value),
+        oracle_profiles: [
+          ...document.querySelectorAll("#oracle input:checked"),
+        ].map((e) => e.value),
         native_terminal: $("terminal").checked,
         ...(digest ? { scope_digest: digest } : {}),
       };
@@ -141,12 +146,12 @@
       $("enable").disabled = true;
       $("scope").textContent = "範圍已變更，請重新檢視。";
     }
-    function check(container, value, text, available = true) {
+    function check(container, value, text, available = true, selected = available) {
       const label = document.createElement("label"),
         input = document.createElement("input");
       input.type = "checkbox";
       input.value = value;
-      input.checked = available;
+      input.checked = available && selected;
       input.disabled = !available;
       input.dataset.unavailable = String(!available);
       input.addEventListener("change", invalidate);
@@ -178,6 +183,21 @@
       if (!s.accounts.length)
         $("accounts").textContent =
           "尚無已驗證服務帳戶；未選取的帳戶不會繼承 Full Trust。";
+      $("oracle").replaceChildren();
+      for (const p of s.oracle_profiles ?? [])
+        check(
+          $("oracle"),
+          p.profile_digest,
+          p.connection_name +
+            " · " +
+            (p.identity
+              ? `${p.identity.user} @ ${p.identity.database} / ${p.identity.service}`
+              : `僅本機查詢目錄；資料庫未驗證 (${p.error_code ?? "offline"})`),
+          p.available,
+          Boolean(s.trust.grant?.scope.oracle_connections?.some(c=>c.profile_digest===p.profile_digest&&JSON.stringify(c.identity)===JSON.stringify(p.identity))),
+        );
+      if (!s.oracle_profiles?.length)
+        $("oracle").textContent = "尚未設定 Oracle SQLcl。";
       $("adapters").textContent = JSON.stringify(s.adapters, null, 2);
       invalidate();
       return s.trust.mode === "full" && s.trust.active

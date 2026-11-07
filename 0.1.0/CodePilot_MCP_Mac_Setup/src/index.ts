@@ -1,3 +1,4 @@
+import { registerOracleTools } from "./oracle/tools.js";
 import { fileChangePreviewResult } from "./approval-routing.js";
 import {centralTrust} from "./trust/manager.js";
 import {realpath as trustRealpath} from "node:fs/promises";
@@ -58,6 +59,7 @@ export function createServer(): McpServer {
   const server = new McpServer({ name: "codepilot-mcp", version: "0.1.0" });
   instrumentTrust(server);
   const openAIExtensions = new OpenAIExtensions(server);
+  registerOracleTools(server, openAIExtensions);
   const approvalUiUri = "ui://codepilot/project-access-approval-v3.html";
   registerAppResource(server as never, "Project access approval", approvalUiUri, { description: "Review and approve local CodePilot project access.", _meta: { ui: { csp: {} } } }, async () => {
     const htmlPath = new URL("./project-approval.html", import.meta.url);

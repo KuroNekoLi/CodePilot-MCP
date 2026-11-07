@@ -18,6 +18,9 @@ async function fixture(
     p: any,
     calls: () => number,
   ) => Promise<void>,
+  oracleProfiles?: NonNullable<
+    Parameters<typeof startTrustUi>[0]
+  >["oracleProfiles"],
 ) {
   const root = await mkdtemp(join(tmpdir(), "trust-ui-")),
     old = process.env.CODEPILOT_DATA_DIR;
@@ -36,6 +39,7 @@ async function fixture(
         return true;
       }),
       accounts: async () => [{ provider: "postman", account_id: "123" }],
+      ...(oracleProfiles ? { oracleProfiles } : {}),
     });
     await run(ui, p, () => ownerCalls);
   } finally {
@@ -184,3 +188,98 @@ test("stale registered roots are visibly unavailable and cannot be included in a
     assert.equal(calls(), 0);
     assert.equal(centralTrust.query().mode, "restricted");
   }));
+
+const oracleIdentity = {
+  user: "FIXTURE_USER",
+  database: "FIXTURE_DB",
+  service: "FIXTURE_SERVICE",
+};
+const oracleInventory = (identity: typeof oracleIdentity | null) => [
+  {
+    profile_digest: "a".repeat(64),
+    connection_name: "OracleFixture",
+    identity,
+    available: true,
+    connection_ready: identity !== null,
+    error_code: identity ? null : "ORACLE_SQLCL_ERROR",
+  },
+];
+test("local owner review persists an exact Oracle profile and account in the shared grant", () =>
+  fixture(
+    async (ui, p, calls) => {
+      await fetch(ui.origin + "/api/state", { headers: headers(ui) });
+      const selection = {
+        project_ids: [p.project_id],
+        postman_accounts: [],
+        oracle_profiles: ["a".repeat(64)],
+        native_terminal: false,
+      };
+      const preview = (await (
+        await fetch(ui.origin + "/api/preview", {
+          method: "POST",
+          headers: headers(ui),
+          body: JSON.stringify(selection),
+        })
+      ).json()) as any;
+      assert.deepEqual(
+        preview.scope.oracle_connections[0].identity,
+        oracleIdentity,
+      );
+      const enabled = await fetch(ui.origin + "/api/enable", {
+        method: "POST",
+        headers: headers(ui),
+        body: JSON.stringify({
+          ...selection,
+          scope_digest: preview.scope_digest,
+        }),
+      });
+      assert.equal(enabled.status, 200, await enabled.text());
+      assert.equal(calls(), 1);
+      assert.equal(
+        centralTrust.decision({
+          project: p,
+          domain: "oracle",
+          operation: "run_readonly_query",
+          effect: "observe",
+          oracle: { profile_digest: "a".repeat(64), requires_database: true },
+        }).decision,
+        "allow",
+      );
+    },
+    async () => oracleInventory(oracleIdentity),
+  ));
+test("Oracle identity changes after review cannot silently expand a Full Trust scope", () => {
+  let identity = oracleIdentity;
+  return fixture(
+    async (ui, p, calls) => {
+      await fetch(ui.origin + "/api/state", { headers: headers(ui) });
+      const selection = {
+        project_ids: [p.project_id],
+        postman_accounts: [],
+        oracle_profiles: ["a".repeat(64)],
+        native_terminal: false,
+      };
+      const preview = (await (
+        await fetch(ui.origin + "/api/preview", {
+          method: "POST",
+          headers: headers(ui),
+          body: JSON.stringify(selection),
+        })
+      ).json()) as any;
+      identity = { ...oracleIdentity, user: "OTHER_USER" };
+      const enabled = await fetch(ui.origin + "/api/enable", {
+        method: "POST",
+        headers: headers(ui),
+        body: JSON.stringify({
+          ...selection,
+          scope_digest: preview.scope_digest,
+        }),
+      });
+      assert.equal(enabled.status, 400);
+      assert.match(await enabled.text(), /TRUST_SCOPE_CHANGED/);
+      assert.equal(calls(), 0);
+      assert.equal(centralTrust.query().mode, "restricted");
+    },
+    async () => oracleInventory(identity),
+  );
+});

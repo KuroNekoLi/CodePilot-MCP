@@ -20,6 +20,10 @@ const selection = z.strictObject({
     .min(1)
     .max(100),
   postman_accounts: z.array(z.string().regex(/^\d+$/)).max(20),
+  oracle_profiles: z
+    .array(z.string().regex(/^[a-f0-9]{64}$/))
+    .max(10)
+    .default([]),
   native_terminal: z.boolean(),
   scope_digest: z
     .string()
@@ -36,6 +40,16 @@ export async function startTrustUi(
     owner?: LocalOwnerVerifier;
     accounts?: () => Promise<
       Array<{ provider: "postman"; account_id: string }>
+    >;
+    oracleProfiles?: () => Promise<
+      Array<{
+        profile_digest: string;
+        connection_name: string;
+        identity: { user: string; database: string; service: string } | null;
+        available: boolean;
+        connection_ready: boolean;
+        error_code?: string | null;
+      }>
     >;
     onEmergency?: () => Promise<unknown>;
   } = {},
@@ -81,8 +95,24 @@ export async function startTrustUi(
       )
     )
       throw Error("TRUST_SERVICE_ACCOUNT_UNVERIFIED");
+    const oracleProfiles =
+      input.oracle_profiles.length && options.oracleProfiles
+        ? await options.oracleProfiles()
+        : [];
+    const oracle_connections = input.oracle_profiles.map((digest) => {
+      const p = oracleProfiles.find(
+        (p) => p.profile_digest === digest && p.available,
+      );
+      if (!p) throw Error("TRUST_ORACLE_PROFILE_UNAVAILABLE");
+      return {
+        profile_digest: p.profile_digest,
+        connection_name: p.connection_name,
+        identity: p.identity,
+      };
+    });
     return fullTrustScope.parse({
       projects,
+      oracle_connections,
       postman_accounts: input.postman_accounts,
       adapters: registered.adapters
         .filter((a) => a.enabled)
@@ -151,6 +181,9 @@ export async function startTrustUi(
           trust: manager.query(),
           projects,
           accounts: verifiedAccounts,
+          oracle_profiles: options.oracleProfiles
+            ? await options.oracleProfiles()
+            : [],
           adapters: registry.adapters.map((a) => ({
             id: a.id,
             label: a.label,

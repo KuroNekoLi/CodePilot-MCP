@@ -1,0 +1,63 @@
+{
+  "observed_at_utc": "2026-11-07T02:39:24.804Z",
+  "transport": "fresh local SDK / actual CodePilot Gateway",
+  "project_mode": "isolated Restricted read-only fixture; production grant not changed",
+  "oracle_tools": [
+    "oracle_status",
+    "oracle_result_read",
+    "oracle_list_commands",
+    "oracle_find_query",
+    "oracle_run_readonly_query",
+    "oracle_execute_saved_query",
+    "oracle_save_query",
+    "oracle_update_query",
+    "oracle_deprecate_query",
+    "oracle_query_history",
+    "oracle_approve_team_query"
+  ],
+  "no_iframe_descriptors": true,
+  "existing_catalog_commands": [
+    {
+      "name": "query_dropdown_uri_mapping",
+      "version": 1
+    },
+    {
+      "name": "query_system_codes",
+      "version": 2
+    },
+    {
+      "name": "rehosting_boa_uris",
+      "version": 1
+    }
+  ],
+  "qualified_rehosting": true,
+  "catalog_success": true,
+  "business_database_queries": 0,
+  "regression": {
+    "all_pass": 124,
+    "final_focused_pass": 24,
+    "launcher_pass": 12,
+    "failed": 0
+  },
+  "native_sqlcl_nolog": {
+    "exit_code": 0,
+    "json_format_accepted": true,
+    "client_errors": []
+  },
+  "actual_database": {
+    "status": "UNAVAILABLE",
+    "oracle_codes": [
+      "ORA-17820"
+    ],
+    "live_select": "NOT_VERIFIED",
+    "user_requested_offline_integration_first": true
+  },
+  "deployment": {
+    "mac_gateway_ready": true,
+    "secure_tunnel_status_ok": true,
+    "existing_full_trust_retained": true,
+    "trust_revision": 1,
+    "oracle_granted_profiles": 0,
+    "new_chat_tool_refresh_pending": true
+  }
+}
