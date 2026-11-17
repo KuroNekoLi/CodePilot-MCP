@@ -1,3 +1,4 @@
+import {centralTrust} from "../trust/manager.js";
 import { randomUUID, createHash } from "node:crypto";
 import { lstat, mkdir, readFile, rename, stat, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
@@ -14,6 +15,7 @@ type PatchProposal = {
   replacement_text: string;
   state: "pending_approval" | "approved" | "applied" | "rejected";
   approval_id?: string;
+  permission_revision?:number;
   created_at: string;
 };
 
@@ -142,7 +144,7 @@ export async function approvePatch(proposalId: string): Promise<{ approval_id: s
   const { content } = await getCurrent(proposal);
   updatedContent(content, proposal);
   const approvalId = `approval_${randomUUID().replaceAll("-", "")}`;
-  proposals[index] = { ...proposal, state: "approved", approval_id: approvalId };
+  proposals[index] = { ...proposal, state: "approved", approval_id: approvalId,permission_revision:centralTrust.assertRunning().revision };
   await saveAll(proposals);
   return { approval_id: approvalId };
 }
@@ -164,6 +166,7 @@ export async function applyApprovedPatch(proposalId: string, approvalId: string)
   if (!proposal || proposal.state !== "approved" || proposal.approval_id !== approvalId) {
     throw new Error("APPROVAL_REQUIRED");
   }
+  if((proposal.permission_revision??0)!==centralTrust.assertRunning().revision)throw Error("TRUST_AUTHORIZATION_CHANGED");
   await requireProjectWriteAccess(proposal.project_id);
   assertNotExpired(proposal);
   const { target, content } = await getCurrent(proposal);

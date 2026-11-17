@@ -1,3 +1,4 @@
+import {centralTrust} from '../trust/manager.js';
 import assert from 'node:assert/strict';import {test} from 'node:test';import {mkdtemp,mkdir,writeFile,rm} from 'node:fs/promises';import {tmpdir} from 'node:os';import {join} from 'node:path';
 import {requestProjectRegistration,approveProjectRegistration,setProjectTrustedMode} from '../workspace/registry.js';
 import {AdapterManager} from './manager.js';import {forwardResult} from './forward.js';import {runShell} from './shell.js';import {builtinRegistry} from './config.js';
@@ -15,7 +16,7 @@ test('registry initialization, discovery, schema enforcement and multi-adapter i
 }));
 test('shared Trusted session respects observe mode, revocation and lost trust',()=>fixture(async(m,p)=>{
  await setProjectTrustedMode(p,true);const s=await m.sessions.start(p,'observe',scope);await assert.rejects(m.call(p,'one','act',{text:'x'},s.session_id),/MCP_OBSERVE_MODE/);await m.emergency(p,s.session_id);await assert.rejects(m.call(p,'one','observe',{},s.session_id),/REVOKED_OR_EXPIRED/);
- const interactive=await m.sessions.start(p,'interactive',scope);await m.call(p,'one','act',{text:'fixture'},interactive.session_id);await setProjectTrustedMode(p,false);await assert.rejects(m.call(p,'one','act',{text:'x'},interactive.session_id),/TRUSTED_WORKSPACE/);
+ const interactive=await m.sessions.start(p,'interactive',scope);await m.call(p,'one','act',{text:'fixture'},interactive.session_id);await setProjectTrustedMode(p,false);await assert.rejects(m.call(p,'one','act',{text:'x'},interactive.session_id),/TRUSTED_WORKSPACE|TRUST_AUTHORIZATION_CHANGED|REVOKED_OR_EXPIRED/);
 }));
 test('actual MCP image blocks, structured content, multiple blocks and isError survive forwarding',()=>fixture(async(m,p)=>{
  await setProjectTrustedMode(p,true);const s=await m.sessions.start(p,'observe',scope),result=await m.call(p,'one','image',{},s.session_id);assert.deepEqual(result.content.map(c=>c.type),['text','image','text']);assert.equal(result.content[1]?.type,'image');assert.equal(result.isError,false);assert.equal((result.structuredContent as Record<string,unknown>)?.width,16);assert.ok(!result.content.filter(c=>c.type==='text').some(c=>c.type==='text'&&c.text.includes('data:image')));
@@ -33,3 +34,9 @@ test('invalid images and unbounded content are denied; secrets are redacted recu
  await assert.rejects(forwardResult({content:[{type:'image',mimeType:'image/png',data:'not-base64'}]}));await assert.rejects(forwardResult({content:Array(21).fill({type:'text',text:'x'})}),/MCP_RESULT_LIMIT/);
  const result=await forwardResult({content:[{type:'text',text:JSON.stringify({Authorization:'Bearer secret',nested:{password:'sensitive'}})}],structuredContent:{cookie:'private'}});assert.ok(!JSON.stringify(result).includes('sensitive'));assert.ok(!JSON.stringify(result).includes('Bearer secret'));
 });
+
+test('central revoke closes an idle upstream transport across authority instances',()=>fixture(async(m,p)=>{
+ await setProjectTrustedMode(p,true); const h=await m.connection(p,'one');
+ centralTrust.revoke(); await new Promise(r=>setTimeout(r,450));
+ assert.equal(h.transport.pid,null);
+}));

@@ -8,7 +8,7 @@
     "node": ">=22"
   },
   "scripts": {
-    "build": "tsc -p tsconfig.json && esbuild src/project-approval-ui.ts --bundle --format=iife --target=es2022 --outfile=dist/project-approval-ui.js && esbuild src/change-approval-ui.ts --bundle --format=iife --target=es2022 --outfile=dist/change-approval-ui.js && esbuild src/postman-approval-ui.ts --bundle --format=iife --target=es2022 --outfile=dist/postman-approval-ui.js && esbuild src/git-approval-ui.ts --bundle --format=iife --target=es2022 --outfile=dist/git-approval-ui.js && node scripts/build-approval-ui.mjs",
+    "build": "tsc -p tsconfig.json && esbuild src/project-approval-ui.ts --bundle --format=iife --target=es2022 --outfile=dist/project-approval-ui.js && esbuild src/change-approval-ui.ts --bundle --format=iife --target=es2022 --outfile=dist/change-approval-ui.js && esbuild src/postman-approval-ui.ts --bundle --format=iife --target=es2022 --outfile=dist/postman-approval-ui.js && esbuild src/git-approval-ui.ts --bundle --format=iife --target=es2022 --outfile=dist/git-approval-ui.js && node scripts/build-approval-ui.mjs && node scripts/build-trust-auth.mjs",
     "start": "node scripts/codepilot.mjs start",
     "cli": "node scripts/codepilot.mjs cli",
     "doctor": "node scripts/codepilot.mjs cli doctor",
@@ -32,7 +32,12 @@
     "test:cards": "npm run build && node --test --test-concurrency=1 dist/approval-ui-stability.test.js dist/postman-approvals.test.js dist/index.test.js",
     "test:adapters": "npm run build && node --test --test-concurrency=1 dist/mcp-adapters/adapters.test.js dist/mcp-adapters/guards.test.js",
     "computer-use:setup": "npm run build && node scripts/setup-computer-use.mjs",
-    "computer-use:accept": "npm run build && node scripts/accept-computer-use.mjs"
+    "computer-use:accept": "npm run build && node scripts/accept-computer-use.mjs",
+    "test:trust": "npm run build && node --test --test-concurrency=1 dist/trust/trust.test.js dist/trust/local-ui.test.js dist/postman-approvals.test.js dist/mcp-adapters/adapters.test.js",
+    "trust:ui": "node scripts/codepilot.mjs cli trust ui",
+    "trust:accept": "npm run build && node scripts/accept-unified-trust.mjs",
+    "oracle:setup": "node scripts/setup-oracle.mjs",
+    "test:oracle": "npm run build && node --test --test-concurrency=1 dist/oracle/oracle.test.js"
   },
   "keywords": [],
   "author": "",

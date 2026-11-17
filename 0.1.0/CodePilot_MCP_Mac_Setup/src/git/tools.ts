@@ -1,50 +1,391 @@
-import {McpServer} from '@modelcontextprotocol/server';
-import {registerAppResource,registerAppTool,RESOURCE_MIME_TYPE} from '@modelcontextprotocol/ext-apps/server';
-import {readFile} from 'node:fs/promises';
-import {z} from 'zod';
-import {gitStatus,gitDiff,previewGitStage,getGitStagePreview,applyGitStage,previewGitCommit,getGitCommitPreview,applyGitCommit} from './workflow.js';
-import {gitLog,gitShow,gitCompare,gitFile,gitOverview,gitBlame} from './inspect.js';
-import {previewGitOperation,readGitOperation,applyGitOperation} from './operations.js';
-import {GitApprovalQueue} from './approval.js';
-import {requireProjectWriteAccess} from '../workspace/registry.js';
-export function registerGitTools(server:McpServer,record:(project:string,event:string,data:unknown)=>Promise<void>){
- const queue=new GitApprovalQueue();const uri='ui://codepilot/git-approval-v2.html';
- registerAppResource(server as never,'Git operation approval',uri,{_meta:{ui:{csp:{}}}},async()=>({contents:[{uri,mimeType:RESOURCE_MIME_TYPE,text:await readFile(new URL('../git-approval.html',import.meta.url),'utf8'),_meta:{ui:{csp:{}}}}]}));
- server.registerTool('git_approval_show',{title:'Show an existing Git approval card',description:'Read-only redisplay of an existing pending card. Never approves, renews, creates a proposal or executes Git.',annotations:{readOnlyHint:true,destructiveHint:false,idempotentHint:true,openWorldHint:false},_meta:{ui:{resourceUri:uri},'ui/resourceUri':uri},inputSchema:{project_id:z.string(),approval_request_id:z.string().uuid()}},async({project_id,approval_request_id})=>{try{const data=queue.show(project_id,approval_request_id);return {content:[{type:'text',text:JSON.stringify(data)}],structuredContent:data};}catch(e){const data={ok:false,error:{code:e instanceof Error?e.message:'GIT_APPROVAL_SHOW_FAILED'}};return {content:[{type:'text',text:JSON.stringify(data)}],structuredContent:data,isError:true};}});
- registerAppTool(server as never,'git_approval_decide',{title:'Approve or deny Git operation',description:'App-only, single-use approval; expires in ten minutes.',inputSchema:{approval_request_id:z.string().uuid(),decision:z.enum(['approve','deny'])},_meta:{ui:{visibility:['app']}}},async({approval_request_id,decision})=>{
- try{const data=await queue.decide(approval_request_id,decision,record);return {content:[{type:'text',text:JSON.stringify(data)}],structuredContent:data};}catch(e){const code=e instanceof Error&&/^GIT_[A-Z_]+$/.test(e.message)?e.message:'GIT_OPERATION_FAILED';const data={ok:false,error:{code,message:'Inspect Git status before retrying. No approval can be reused.'}};return {content:[{type:'text',text:JSON.stringify(data)}],structuredContent:data,isError:true};}
- });
- server.registerTool('git_manage',{
- title:'Read Git history, compare commits and manage changes',
- description:'READ: status, diff, log (paginated), show (full message/author/dates/parents + files + paginated full binary diff), commit_files, file_diff (path required), compare (base_ref to ref), file_show, blame, branches, tags, remotes (names only), reflog, stash_list. Merge show defaults to parent=1; root commits compare to the empty tree. Follow next_offset until null; output over 2 MiB is rejected explicitly, never silently truncated. WRITE: stage_preview/stage_apply, commit_preview/commit_apply; operation_preview/operation_apply for unstage, branch_create/switch/delete, tag_create/delete, stash_push/apply/drop, fetch, pull_ff, push. For reopening a pending card use git_approval_show instead of repeating apply. Every write requires project read/write access plus the Git MCP App Allow/Deny card; no CLI required. Use explicit remote and branch name for remote operations. No force push, hard reset, rebase, arbitrary commands or automatic conflict resolution. Hooks/signing disabled; restore operations with custom filters require local review. Read-only calls do not change repository state.',
- _meta:{ui:{resourceUri:uri},'ui/resourceUri':uri},
- inputSchema:{project_id:z.string().min(1).max(100),action:z.enum(['status','diff','log','show','commit_files','file_diff','compare','file_show','blame','branches','tags','remotes','reflog','stash_list','stage_preview','stage_apply','commit_preview','commit_apply','operation_preview','operation_apply']),ref:z.string().max(300).optional(),base_ref:z.string().max(300).optional(),path:z.string().max(4096).optional(),parent:z.number().int().min(1).optional(),limit:z.number().int().min(1).max(100).optional(),skip:z.number().int().min(0).optional(),offset:z.number().int().min(0).optional(),max_chars:z.number().int().min(1).max(200000).optional(),start_line:z.number().int().min(1).optional(),end_line:z.number().int().min(1).optional(),paths:z.array(z.string().min(1).max(4096)).max(100).optional(),proposal_id:z.string().max(100).optional(),message:z.string().max(500).optional(),operation:z.enum(['unstage','branch_create','branch_switch','branch_delete','tag_create','tag_delete','stash_push','stash_apply','stash_drop','fetch','pull_ff','push']).optional(),name:z.string().max(200).optional(),remote:z.string().max(200).optional()},
- },async(input)=>{
- const {project_id:project,action}=input;try{
- let data:unknown;
- switch(action){
- case 'status':data=await gitStatus(project);break;
- case 'diff':data=await gitDiff(project);break;
- case 'log':data=await gitLog(project,{...(input.ref?{ref:input.ref}:{}),...(input.path?{path:input.path}:{}),...(input.limit?{limit:input.limit}:{}),...(input.skip!==undefined?{skip:input.skip}:{})});break;
- case 'show':case 'commit_files':case 'file_diff':{
- if(action==='file_diff'&&!input.path)throw new Error('GIT_PATH_REQUIRED');
- data=await gitShow(project,{...(input.ref?{ref:input.ref}:{}),...(input.path?{path:input.path}:{}),...(input.parent?{parent:input.parent}:{}),...(input.offset!==undefined?{offset:input.offset}:{}),...(input.max_chars?{max_chars:input.max_chars}:{}),include_diff:action!=='commit_files'});break;}
- case 'compare':if(!input.base_ref||!input.ref)throw new Error('GIT_COMPARE_REFS_REQUIRED');data=await gitCompare(project,input.base_ref,input.ref,input.path,input.offset,input.max_chars);break;
- case 'file_show':if(!input.path)throw new Error('GIT_PATH_REQUIRED');data=await gitFile(project,input.ref??'HEAD',input.path);break;
- case 'blame':if(!input.path)throw new Error('GIT_PATH_REQUIRED');data=await gitBlame(project,input.path,input.ref,input.start_line,input.end_line);break;
- case 'branches':case 'tags':case 'remotes':case 'stash_list':case 'reflog':data=await gitOverview(project,action);break;
- case 'stage_preview':if(!input.paths)throw new Error('GIT_PATHS_REQUIRED');await requireProjectWriteAccess(project);data=await previewGitStage(project,input.paths);break;
- case 'commit_preview':if(!input.message)throw new Error('GIT_COMMIT_MESSAGE_REQUIRED');await requireProjectWriteAccess(project);data=await previewGitCommit(project,input.message);break;
- case 'stage_apply':case 'commit_apply':{
- if(!input.proposal_id)throw new Error('GIT_PROPOSAL_REQUIRED');const id=input.proposal_id;
- const proposal=action==='stage_apply'?await getGitStagePreview(id):await getGitCommitPreview(id);if(proposal.project_id!==project)throw new Error('GIT_PROJECT_MISMATCH');await requireProjectWriteAccess(project);
- data=queue.request(project,proposal,async()=>{if(action==='stage_apply')return applyGitStage(id);return applyGitCommit(id);});break;}
- case 'operation_preview':if(!input.operation)throw new Error('GIT_OPERATION_REQUIRED');data=await previewGitOperation(project,{operation:input.operation,name:input.name,ref:input.ref,remote:input.remote,paths:input.paths,message:input.message});break;
- case 'operation_apply':{if(!input.proposal_id)throw new Error('GIT_PROPOSAL_REQUIRED');const id=input.proposal_id;const plan=await readGitOperation(id,project);await requireProjectWriteAccess(project);data=queue.request(project,plan.summary,()=>applyGitOperation(id,project));break;}
- }
- await record(project,'git_'+action,{action,proposal_id:input.proposal_id??null,ref:input.ref??null,path:input.path??null});
- if(data&&typeof data==='object'&&'status' in data&&data.status==='pending_approval')return {content:[{type:'text',text:JSON.stringify(data)}],structuredContent:data as Record<string,unknown>};
- const result={ok:true,project_id:project,data};return {content:[{type:'text',text:JSON.stringify(result)}],structuredContent:result};
- }catch(e){const code=e instanceof Error&&/^(GIT_|PROJECT_|NOT_A_GIT|SENSITIVE_|INVALID_|SYMLINK_|PATH_)[A-Z_]+$/.test(e.message)?e.message:'GIT_OPERATION_FAILED';await record(project,'git_operation_rejected',{action,code});const result={ok:false,project_id:project,error:{code,message:code==='PROJECT_READ_ONLY'?'Request read/write access to this project through its project access App.':'Git operation failed; inspect status before retrying a write.'}};return {content:[{type:'text',text:JSON.stringify(result)}],structuredContent:result,isError:true};}
- });
+import { executeGitMutation } from "./execute.js";
+import { McpServer } from "@modelcontextprotocol/server";
+import {
+  registerAppResource,
+  registerAppTool,
+  RESOURCE_MIME_TYPE,
+} from "@modelcontextprotocol/ext-apps/server";
+import { readFile } from "node:fs/promises";
+import { z } from "zod";
+import {
+  gitStatus,
+  gitDiff,
+  previewGitStage,
+  getGitStagePreview,
+  applyGitStage,
+  previewGitCommit,
+  getGitCommitPreview,
+  applyGitCommit,
+} from "./workflow.js";
+import {
+  gitLog,
+  gitShow,
+  gitCompare,
+  gitFile,
+  gitOverview,
+  gitBlame,
+} from "./inspect.js";
+import {
+  previewGitOperation,
+  readGitOperation,
+  applyGitOperation,
+} from "./operations.js";
+import { GitApprovalQueue } from "./approval.js";
+import { requireProjectWriteAccess } from "../workspace/registry.js";
+export function registerGitTools(
+  server: McpServer,
+  record: (project: string, event: string, data: unknown) => Promise<void>,
+) {
+  const queue = new GitApprovalQueue();
+  const uri = "ui://codepilot/git-approval-v2.html";
+  registerAppResource(
+    server as never,
+    "Git operation approval",
+    uri,
+    { _meta: { ui: { csp: {} } } },
+    async () => ({
+      contents: [
+        {
+          uri,
+          mimeType: RESOURCE_MIME_TYPE,
+          text: await readFile(
+            new URL("../git-approval.html", import.meta.url),
+            "utf8",
+          ),
+          _meta: { ui: { csp: {} } },
+        },
+      ],
+    }),
+  );
+  server.registerTool(
+    "git_approval_show",
+    {
+      title: "Show an existing Git approval card",
+      description:
+        "Read-only redisplay of an existing pending card. Never approves, renews, creates a proposal or executes Git.",
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+      _meta: { ui: { resourceUri: uri }, "ui/resourceUri": uri },
+      inputSchema: {
+        project_id: z.string(),
+        approval_request_id: z.string().uuid(),
+      },
+    },
+    async ({ project_id, approval_request_id }) => {
+      try {
+        const data = queue.show(project_id, approval_request_id);
+        return {
+          content: [{ type: "text", text: JSON.stringify(data) }],
+          structuredContent: data,
+        };
+      } catch (e) {
+        const data = {
+          ok: false,
+          error: {
+            code: e instanceof Error ? e.message : "GIT_APPROVAL_SHOW_FAILED",
+          },
+        };
+        return {
+          content: [{ type: "text", text: JSON.stringify(data) }],
+          structuredContent: data,
+          isError: true,
+        };
+      }
+    },
+  );
+  registerAppTool(
+    server as never,
+    "git_approval_decide",
+    {
+      title: "Approve or deny Git operation",
+      description: "App-only, single-use approval; expires in ten minutes.",
+      inputSchema: {
+        approval_request_id: z.string().uuid(),
+        decision: z.enum(["approve", "deny"]),
+      },
+      _meta: { ui: { visibility: ["app"] } },
+    },
+    async ({ approval_request_id, decision }) => {
+      try {
+        const data = await queue.decide(approval_request_id, decision, record);
+        return {
+          content: [{ type: "text", text: JSON.stringify(data) }],
+          structuredContent: data,
+        };
+      } catch (e) {
+        const code =
+          e instanceof Error && /^GIT_[A-Z_]+$/.test(e.message)
+            ? e.message
+            : "GIT_OPERATION_FAILED";
+        const data = {
+          ok: false,
+          error: {
+            code,
+            message:
+              "Inspect Git status before retrying. No approval can be reused.",
+          },
+        };
+        return {
+          content: [{ type: "text", text: JSON.stringify(data) }],
+          structuredContent: data,
+          isError: true,
+        };
+      }
+    },
+  );
+  server.registerTool(
+    "git_manage",
+    {
+      title: "Read Git history, compare commits and manage changes",
+      description:
+        "READ: status, diff, log (paginated), show (full message/author/dates/parents + files + paginated full binary diff), commit_files, file_diff (path required), compare (base_ref to ref), file_show, blame, branches, tags, remotes (names only), reflog, stash_list. Merge show defaults to parent=1; root commits compare to the empty tree. Follow next_offset until null; output over 2 MiB is rejected explicitly, never silently truncated. WRITE: stage_preview/stage_apply, commit_preview/commit_apply; operation_preview/operation_apply for unstage, branch_create/switch/delete, tag_create/delete, stash_push/apply/drop, fetch, pull_ff, push. For reopening a pending card use git_approval_show instead of repeating apply. Full Trust authorizes scoped writes without approval cards. Restricted writes require effective project write access plus the Git MCP App Allow/Deny card; no CLI required. Use explicit remote and branch name for remote operations. No force push, hard reset, rebase, arbitrary commands or automatic conflict resolution. Hooks/signing disabled; restore operations with custom filters require local review. Read-only calls do not change repository state.",
+      inputSchema: {
+        project_id: z.string().min(1).max(100),
+        action: z.enum([
+          "status",
+          "diff",
+          "log",
+          "show",
+          "commit_files",
+          "file_diff",
+          "compare",
+          "file_show",
+          "blame",
+          "branches",
+          "tags",
+          "remotes",
+          "reflog",
+          "stash_list",
+          "stage_preview",
+          "stage_apply",
+          "commit_preview",
+          "commit_apply",
+          "operation_preview",
+          "operation_apply",
+        ]),
+        ref: z.string().max(300).optional(),
+        base_ref: z.string().max(300).optional(),
+        path: z.string().max(4096).optional(),
+        parent: z.number().int().min(1).optional(),
+        limit: z.number().int().min(1).max(100).optional(),
+        skip: z.number().int().min(0).optional(),
+        offset: z.number().int().min(0).optional(),
+        max_chars: z.number().int().min(1).max(200000).optional(),
+        start_line: z.number().int().min(1).optional(),
+        end_line: z.number().int().min(1).optional(),
+        paths: z.array(z.string().min(1).max(4096)).max(100).optional(),
+        proposal_id: z.string().max(100).optional(),
+        message: z.string().max(500).optional(),
+        operation: z
+          .enum([
+            "unstage",
+            "branch_create",
+            "branch_switch",
+            "branch_delete",
+            "tag_create",
+            "tag_delete",
+            "stash_push",
+            "stash_apply",
+            "stash_drop",
+            "fetch",
+            "pull_ff",
+            "push",
+          ])
+          .optional(),
+        name: z.string().max(200).optional(),
+        remote: z.string().max(200).optional(),
+      },
+    },
+    async (input) => {
+      const { project_id: project, action } = input;
+      try {
+        let data: unknown;
+        switch (action) {
+          case "status":
+            data = await gitStatus(project);
+            break;
+          case "diff":
+            data = await gitDiff(project);
+            break;
+          case "log":
+            data = await gitLog(project, {
+              ...(input.ref ? { ref: input.ref } : {}),
+              ...(input.path ? { path: input.path } : {}),
+              ...(input.limit ? { limit: input.limit } : {}),
+              ...(input.skip !== undefined ? { skip: input.skip } : {}),
+            });
+            break;
+          case "show":
+          case "commit_files":
+          case "file_diff": {
+            if (action === "file_diff" && !input.path)
+              throw new Error("GIT_PATH_REQUIRED");
+            data = await gitShow(project, {
+              ...(input.ref ? { ref: input.ref } : {}),
+              ...(input.path ? { path: input.path } : {}),
+              ...(input.parent ? { parent: input.parent } : {}),
+              ...(input.offset !== undefined ? { offset: input.offset } : {}),
+              ...(input.max_chars ? { max_chars: input.max_chars } : {}),
+              include_diff: action !== "commit_files",
+            });
+            break;
+          }
+          case "compare":
+            if (!input.base_ref || !input.ref)
+              throw new Error("GIT_COMPARE_REFS_REQUIRED");
+            data = await gitCompare(
+              project,
+              input.base_ref,
+              input.ref,
+              input.path,
+              input.offset,
+              input.max_chars,
+            );
+            break;
+          case "file_show":
+            if (!input.path) throw new Error("GIT_PATH_REQUIRED");
+            data = await gitFile(project, input.ref ?? "HEAD", input.path);
+            break;
+          case "blame":
+            if (!input.path) throw new Error("GIT_PATH_REQUIRED");
+            data = await gitBlame(
+              project,
+              input.path,
+              input.ref,
+              input.start_line,
+              input.end_line,
+            );
+            break;
+          case "branches":
+          case "tags":
+          case "remotes":
+          case "stash_list":
+          case "reflog":
+            data = await gitOverview(project, action);
+            break;
+          case "stage_preview":
+            if (!input.paths) throw new Error("GIT_PATHS_REQUIRED");
+            await requireProjectWriteAccess(project);
+            data = await previewGitStage(project, input.paths);
+            break;
+          case "commit_preview":
+            if (!input.message) throw new Error("GIT_COMMIT_MESSAGE_REQUIRED");
+            await requireProjectWriteAccess(project);
+            data = await previewGitCommit(project, input.message);
+            break;
+          case "stage_apply":
+          case "commit_apply": {
+            if (!input.proposal_id) throw new Error("GIT_PROPOSAL_REQUIRED");
+            const id = input.proposal_id;
+            const proposal =
+              action === "stage_apply"
+                ? await getGitStagePreview(id)
+                : await getGitCommitPreview(id);
+            if (proposal.project_id !== project)
+              throw new Error("GIT_PROJECT_MISMATCH");
+            await requireProjectWriteAccess(project);
+            data = await queue.requestWithPolicy(
+              project,
+              proposal,
+              () =>
+                executeGitMutation(
+                  project,
+                  action === "stage_apply" ? "stage" : "commit",
+                  id,
+                ),
+              record,
+            );
+            break;
+          }
+          case "operation_preview":
+            if (!input.operation) throw new Error("GIT_OPERATION_REQUIRED");
+            data = await previewGitOperation(project, {
+              operation: input.operation,
+              name: input.name,
+              ref: input.ref,
+              remote: input.remote,
+              paths: input.paths,
+              message: input.message,
+            });
+            break;
+          case "operation_apply": {
+            if (!input.proposal_id) throw new Error("GIT_PROPOSAL_REQUIRED");
+            const id = input.proposal_id;
+            const plan = await readGitOperation(id, project);
+            await requireProjectWriteAccess(project);
+            data = await queue.requestWithPolicy(
+              project,
+              plan.summary,
+              () => executeGitMutation(project, "operation", id),
+              record,
+            );
+            break;
+          }
+        }
+        await record(project, "git_" + action, {
+          action,
+          proposal_id: input.proposal_id ?? null,
+          ref: input.ref ?? null,
+          path: input.path ?? null,
+        });
+        if (
+          data &&
+          typeof data === "object" &&
+          "status" in data &&
+          data.status === "pending_approval"
+        ) {
+          const pending = {
+            ...data,
+            ...("data" in data &&
+            data.data &&
+            typeof data.data === "object" &&
+            "approval_request_id" in data.data
+              ? {
+                  next_action:
+                    "Use git_approval_show with this approval_request_id to open the Restricted approval card.",
+                }
+              : {}),
+          };
+          return {
+            content: [{ type: "text", text: JSON.stringify(pending) }],
+            structuredContent: pending as Record<string, unknown>,
+          };
+        }
+        const result = { ok: true, project_id: project, data };
+        return {
+          content: [{ type: "text", text: JSON.stringify(result) }],
+          structuredContent: result,
+        };
+      } catch (e) {
+        const code =
+          e instanceof Error &&
+          /^(TRUST_|GIT_|PROJECT_|NOT_A_GIT|SENSITIVE_|INVALID_|SYMLINK_|PATH_)[A-Z_]+$/.test(
+            e.message,
+          )
+            ? e.message
+            : "GIT_OPERATION_FAILED";
+        await record(project, "git_operation_rejected", { action, code });
+        const result = {
+          ok: false,
+          project_id: project,
+          error: {
+            code,
+            message:
+              code === "PROJECT_READ_ONLY"
+                ? "Request read/write access to this project through its project access App."
+                : "Git operation failed; inspect status before retrying a write.",
+          },
+        };
+        return {
+          content: [{ type: "text", text: JSON.stringify(result) }],
+          structuredContent: result,
+          isError: true,
+        };
+      }
+    },
+  );
 }

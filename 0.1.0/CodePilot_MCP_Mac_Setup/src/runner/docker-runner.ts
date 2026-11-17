@@ -1,3 +1,4 @@
+import {centralTrust,currentTrustSignal} from "../trust/manager.js";
 import { randomUUID } from "node:crypto";
 import { spawn, spawnSync } from "node:child_process";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
@@ -17,6 +18,7 @@ type RunRequest = {
   timeout_seconds: number;
   state: RunState;
   approval_id?: string;
+  permission_revision?:number;
   executor_pid?: number;
   created_at: string;
 };
@@ -167,7 +169,7 @@ export async function approveRun(runId: string): Promise<{ approval_id: string }
   const result = spawnSync(preview.runtime, ["image", "inspect", preview.image], { encoding: "utf8", timeout: 10_000, windowsHide: true, stdio: "ignore" });
   if (result.error || result.status !== 0) throw new Error("SANDBOX_IMAGE_UNAVAILABLE");
   const approvalId = `run_approval_${randomUUID().replaceAll("-", "")}`;
-  requests[index] = { ...request, state: "approved", approval_id: approvalId };
+  requests[index] = { ...request, state: "approved", approval_id: approvalId,permission_revision:centralTrust.assertRunning().revision };
   await saveRequests(requests);
   return { approval_id: approvalId };
 }
@@ -184,6 +186,7 @@ export async function executeApprovedRun(runId: string, approvalId: string) {
   const index = requests.findIndex((item) => item.run_id === runId);
   const request = requests[index];
   if (!request || request.state !== "approved" || request.approval_id !== approvalId) throw new Error("APPROVAL_REQUIRED");
+  if((request.permission_revision??0)!==centralTrust.assertRunning().revision)throw Error("TRUST_AUTHORIZATION_CHANGED");
   if (Date.now() - Date.parse(request.created_at) > 10 * 60 * 1000) throw new Error("RUN_REQUEST_EXPIRED");
   const preview = await getApprovedRunPreview(request);
   const name = `codepilot-${request.run_id.slice(-16)}`;
@@ -193,6 +196,7 @@ export async function executeApprovedRun(runId: string, approvalId: string) {
   const child = spawn(preview.runtime, preview.args, { cwd: preview.project.canonical_root, windowsHide: true, shell: false, stdio: ["ignore", "pipe", "pipe"] });
   let output = "";
   let timedOut = false;
+  const signal=currentTrustSignal();const abort=()=>{child.kill('SIGTERM');};signal?.addEventListener('abort',abort,{once:true});if(signal?.aborted)abort();
   const append = (part: string) => { output = (output + part).slice(-2 * 1024 * 1024); };
   child.stdout.setEncoding("utf8").on("data", (part: string) => append(part));
   child.stderr.setEncoding("utf8").on("data", (part: string) => append(part));
@@ -200,8 +204,8 @@ export async function executeApprovedRun(runId: string, approvalId: string) {
   const exitCode = await new Promise<number | null>((resolvePromise) => {
     child.on("error", () => resolvePromise(null));
     child.on("close", (code) => resolvePromise(code));
-  }).finally(() => clearTimeout(timeout));
-  if (timedOut) {
+  }).finally(() => {clearTimeout(timeout);signal?.removeEventListener('abort',abort);});
+  if (timedOut||signal?.aborted) {
     spawnSync(preview.runtime, ["stop", "--time", "1", name], { encoding: "utf8", timeout: 5000, windowsHide: true, stdio: "ignore" });
     spawnSync(preview.runtime, ["rm", "--force", name], { encoding: "utf8", timeout: 5000, windowsHide: true, stdio: "ignore" });
   }

@@ -1,0 +1,54 @@
+{
+  "observed_at": "2026-11-06",
+  "reported_failure": "Full Trust data tool opened an approval iframe before/without useful proposal data",
+  "root_cause": [
+    "static resource metadata on code_patch, code_change_set and workspace_register",
+    "authorized previews outwardly labelled pending approval"
+  ],
+  "automated_validation": {
+    "focused_pass": 16,
+    "full_suite_pass": 108,
+    "full_suite_fail": 0,
+    "full_preview_status": "previewed",
+    "full_ui_required": false,
+    "full_next_action": "apply through same data tool",
+    "restricted_approval_card_approve_and_deny": true,
+    "legacy_card_authorized_controls_hidden": true
+  },
+  "gateway_descriptors": {
+    "rendering_tools": [
+      "change_approval_show",
+      "git_approval_show",
+      "postman_approval_show",
+      "workspace_approval_show"
+    ],
+    "data_tools": {
+      "code_patch": {
+        "ui_resource": null,
+        "legacy_ui_resource": null
+      },
+      "code_change_set": {
+        "ui_resource": null,
+        "legacy_ui_resource": null
+      },
+      "workspace_register": {
+        "ui_resource": null,
+        "legacy_ui_resource": null
+      },
+      "git_manage": {
+        "ui_resource": null,
+        "legacy_ui_resource": null
+      },
+      "postman_write": {
+        "ui_resource": null,
+        "legacy_ui_resource": null
+      }
+    }
+  },
+  "deployment": {
+    "mac_gateway_healthy": true,
+    "mac_gateway_ready": true
+  },
+  "actual_chatgpt_after_refresh": "PENDING_USER_REFRESH_AND_HOST_CONFIRMATION",
+  "existing_full_trust_reactivation_required": false
+}

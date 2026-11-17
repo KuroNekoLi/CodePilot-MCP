@@ -1,3 +1,4 @@
+import {centralTrust} from "../trust/manager.js";
 import { randomUUID, createHash } from "node:crypto";
 import { link, lstat, mkdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
@@ -10,6 +11,16 @@ export type FileChangeInput =
   | { kind: "update"; path: string; expected_file_hash: string; content: string }
   | { kind: "delete"; path: string; expected_file_hash: string }
   | { kind: "move"; from: string; to: string; expected_file_hash: string };
+
+export class ChangePathConflictError extends Error {
+  readonly details: { path: string; first_operation: number; conflicting_operation: number };
+  constructor(path: string, firstOperation: number, conflictingOperation: number) {
+    super("CHANGE_PATH_DUPLICATED");
+    this.name = "ChangePathConflictError";
+    // Human-readable operation numbers, in the order supplied by the caller.
+    this.details = { path, first_operation: firstOperation + 1, conflicting_operation: conflictingOperation + 1 };
+  }
+}
 
 type PreparedChange = {
   kind: FileChangeInput["kind"];
@@ -27,6 +38,7 @@ type ChangeSet = {
   created_at: string;
   changes: PreparedChange[];
   approval_id?: string;
+  permission_revision?:number;
 };
 
 const MAX_FILES = 50;
@@ -126,10 +138,10 @@ function renderDiff(change: PreparedChange): string {
 
 export async function previewChangeSet(projectId: string, inputs: FileChangeInput[]) {
   if (!inputs.length || inputs.length > MAX_FILES) throw new Error("CHANGE_SET_FILE_COUNT_INVALID");
-  const touched = new Set<string>();
+  const touched = new Map<string, number>();
   const changes: PreparedChange[] = [];
   let totalBytes = 0;
-  for (const input of inputs) {
+  for (const [operationIndex, input] of inputs.entries()) {
     if (input.kind === "create") {
       const to = await validateNewPath(projectId, input.path);
       checkText(input.content);
@@ -151,10 +163,13 @@ export async function previewChangeSet(projectId: string, inputs: FileChangeInpu
       changes.push({ kind: input.kind, from: existing.path, to, expected_hash: input.expected_file_hash, old_content: existing.content, new_content: existing.content });
     }
     const change = changes.at(-1)!;
-    const keys = [change.from, change.to].filter((item): item is string => item !== undefined).map((item) => process.platform === "win32" ? item.toLowerCase() : item);
+    // Updates/deletes intentionally use the same source and destination. Only
+    // sharing a path BETWEEN operations is a conflict, not within one operation.
+    const keys = new Set([change.from, change.to].filter((item): item is string => item !== undefined).map((item) => process.platform === "win32" ? item.toLowerCase() : item));
     for (const key of keys) {
-      if (touched.has(key)) throw new Error("CHANGE_PATH_DUPLICATED");
-      touched.add(key);
+      const firstOperation = touched.get(key);
+      if (firstOperation !== undefined) throw new ChangePathConflictError(key, firstOperation, operationIndex);
+      touched.set(key, operationIndex);
     }
   }
   if (totalBytes > MAX_TOTAL_BYTES) throw new Error("CHANGE_SET_TOO_LARGE");
@@ -188,7 +203,7 @@ export async function approveChangeSet(proposalId: string): Promise<{ approval_i
   if (!set || set.state !== "pending_approval") throw new Error("CHANGE_SET_NOT_PENDING");
   await getChangeSetPreview(proposalId);
   const approvalId = `changes_approval_${randomUUID().replaceAll("-", "")}`;
-  all[index] = { ...set, state: "approved", approval_id: approvalId };
+  all[index] = { ...set, state: "approved", approval_id: approvalId,permission_revision:centralTrust.assertRunning().revision };
   await saveAll(all);
   return { approval_id: approvalId };
 }
@@ -208,6 +223,7 @@ export async function applyApprovedChangeSet(proposalId: string, approvalId: str
   const index = all.findIndex((item) => item.proposal_id === proposalId);
   const set = all[index];
   if (!set || set.state !== "approved" || set.approval_id !== approvalId) throw new Error("APPROVAL_REQUIRED");
+  if((set.permission_revision??0)!==centralTrust.assertRunning().revision)throw Error("TRUST_AUTHORIZATION_CHANGED");
   assertFresh(set);
   const project = await requireProjectWriteAccess(set.project_id);
   const backups: Array<{ original: string; backup: string; expected_hash: string }> = [];

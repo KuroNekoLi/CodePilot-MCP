@@ -1,3 +1,8 @@
+import { discoverOracleProfile } from "./oracle/profile.js";
+import {startTrustUi} from "./trust/local-ui.js";
+import {discoverTrustAccounts} from "./trust/connected-accounts.js";
+import {centralTrust} from "./trust/manager.js";
+import {spawn} from "node:child_process";
 import { createInterface } from "node:readline/promises";
 import { stdin, stdout } from "node:process";
 import { approveProjectRegistration, denyProjectRegistration, getRegistrationRequest, listApprovedProjects } from "./workspace/registry.js";
@@ -10,6 +15,17 @@ import { applyGitCommit, applyGitStage, getGitCommitPreview, getGitStagePreview 
 
 async function main(args: string[]): Promise<void> {
   const [group, command, value] = args;
+  if(group==="trust"){
+   if(command==="status"){process.stdout.write(JSON.stringify(centralTrust.query(),null,2)+"\n");return;}
+   if(command==="revoke"){centralTrust.revoke();process.stdout.write("Central authorization revoked.\n");return;}
+   if(command==="stop"){centralTrust.emergencyStop();process.stdout.write("Emergency Stop persisted.\n");return;}
+   if(command!=="ui")throw Error("Usage: npm run cli -- trust ui|status|revoke|stop");
+   const ui=await startTrustUi({accounts:discoverTrustAccounts,oracleProfiles:async()=>[await discoverOracleProfile()]});
+   if(process.platform==="darwin")spawn('/usr/bin/open',[ui.url],{stdio:'ignore'}).unref();
+   process.stdout.write("Local CodePilot trust UI opened. It expires after 15 minutes; Full Trust itself persists until revoked.\n");
+   process.once('SIGINT',()=>{void ui.close();});process.once('SIGTERM',()=>{void ui.close();});return;
+  }
+
   if (group === "doctor" && !command) {
     process.stdout.write(`${JSON.stringify(await getHealth(), null, 2)}\n`);
     return;

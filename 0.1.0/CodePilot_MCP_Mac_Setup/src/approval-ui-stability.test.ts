@@ -1,3 +1,10 @@
+import {before,after} from 'node:test';
+import {mkdtemp as trustMkdtemp,rm as trustRm} from 'node:fs/promises';
+import {tmpdir as trustTmpdir} from 'node:os';
+import {join as trustJoin} from 'node:path';
+let trustFixtureDirectory='',trustPreviousDirectory:string|undefined;
+before(async()=>{trustPreviousDirectory=process.env.CODEPILOT_DATA_DIR;trustFixtureDirectory=await trustMkdtemp(trustJoin(trustTmpdir(),'codepilot-permission-tests-'));process.env.CODEPILOT_DATA_DIR=trustFixtureDirectory;});
+after(async()=>{if(trustPreviousDirectory===undefined)delete process.env.CODEPILOT_DATA_DIR;else process.env.CODEPILOT_DATA_DIR=trustPreviousDirectory;await trustRm(trustFixtureDirectory,{recursive:true,force:true});});
 import {test} from 'node:test';import assert from 'node:assert/strict';import {readFile} from 'node:fs/promises';
 import {distinctResult,connectApprovalCard} from './approval-ui-stability.js';import {PostmanApprovalQueue} from './postman-approvals.js';import {GitApprovalQueue} from './git/approval.js';
 test('duplicate/reordered results do not reset the card and size is reported once',async()=>{

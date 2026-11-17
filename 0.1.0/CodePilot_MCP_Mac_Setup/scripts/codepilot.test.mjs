@@ -119,3 +119,9 @@ test('scoped IDE run grants survive launcher validation and keep exact project/c
  const grant=JSON.stringify({p_demo:['build:esbuild']});const input={...config,env:{CODEPILOT_JETBRAINS_RUN_PERMISSIONS_JSON:grant}};validateConfig(input);assert.equal(runtimeEnvironment(input,{}).CODEPILOT_JETBRAINS_RUN_PERMISSIONS_JSON,grant);
  for(const value of ['[]','not-json','{"p_demo":["*"]}','{"p_demo":"build:esbuild"}'])assert.throws(()=>validateConfig({...config,env:{CODEPILOT_JETBRAINS_RUN_PERMISSIONS_JSON:value}}));
 });
+
+test('Oracle profile settings accept native names and reject embedded credentials or relative catalog paths',()=>{
+ assert.doesNotThrow(()=>validateConfig({version:1,env:{CODEPILOT_ORACLE_CONNECTION_NAME:'OracleChatGPT'}},false));
+ assert.throws(()=>validateConfig({version:1,env:{CODEPILOT_ORACLE_CONNECTION_NAME:'user/password@service'}},false),/Invalid Oracle named connection/);
+ assert.throws(()=>validateConfig({version:1,env:{CODEPILOT_ORACLE_CATALOG_FILE:'relative.sqlite3'}},false),/absolute local paths/);
+});

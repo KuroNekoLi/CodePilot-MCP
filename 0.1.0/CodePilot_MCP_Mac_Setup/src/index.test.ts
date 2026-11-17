@@ -51,8 +51,8 @@ test("MCP stdio scopes files, approves patches, and resumes persisted tasks", as
     for (const required of ["workspace_register", "workspace_approval_decide", "workspace_list", "workspace_trusted_mode", "file_read", "code_change_set", "workspace_health", "fullstack_trace", "java_dependency_inspect", "jetbrains_get_run_configurations", "jetbrains_build_project", "jetbrains_execute_run_configuration", "ide_execution_list", "ide_console_read", "ide_error_summary"]) assert.ok(toolNames.includes(required), `missing tool ${required}`);
     for(const name of ["postman_approval_show","git_approval_show","change_approval_show","workspace_approval_show"]){const tool=tools.find(t=>t.name===name);assert.ok(tool);assert.equal(tool.annotations?.readOnlyHint,true);assert.equal(tool.annotations?.destructiveHint,false);}
     const registerTool = tools.find((tool) => tool.name === "workspace_register");
-    assert.equal((registerTool?._meta?.ui as { resourceUri?: string } | undefined)?.resourceUri, "ui://codepilot/project-access-approval-v3.html");
-    assert.equal(registerTool?._meta?.["ui/resourceUri"], "ui://codepilot/project-access-approval-v3.html");
+    assert.equal((registerTool?._meta?.ui as { resourceUri?: string } | undefined)?.resourceUri, undefined);
+    assert.equal(registerTool?._meta?.["ui/resourceUri"], undefined);
     const decisionTool = tools.find((tool) => tool.name === "workspace_approval_decide");
     assert.deepEqual((decisionTool?._meta?.ui as { visibility?: string[] } | undefined)?.visibility, ["app"]);
     assert.equal(decisionTool?._meta?.["ui/resourceUri"], undefined, "app action tools must not render a second widget");
