@@ -1,4 +1,5 @@
 import { registerOracleTools } from "./oracle/tools.js";
+import { registerRecordingTools } from "./recordings/tools.js";
 import {
   fileChangePreviewResult,
   nativeFileWriteAlternative,
@@ -113,6 +114,7 @@ export function createServer(): McpServer {
   },async({project_id,action})=>{let adapter:PostmanReadAdapter|undefined;try{adapter=await PostmanReadAdapter.connect(project_id);const account=await adapter.accountScope();if(!account)throw new Error("POSTMAN_ACCOUNT_SCOPE_UNAVAILABLE");if(action==="revoke")await setPostmanPermission(project_id,account,false);const data={project_id,account_id:account,always_allow:await allowsPostman(project_id,account)};return {content:[{type:"text",text:JSON.stringify(data)}],structuredContent:data};}finally{await adapter?.close();}});
   const adapterManager=registerAdapterTools(server);
   registerTrustTools(server,adapterManager);
+  registerRecordingTools(server,adapterManager,openAIExtensions);
   registerKnowledgeTools(server);
   server.registerTool("gbp_header_inserters", {
     title:"Inspect exact GBP Service XML header inserter beans",
