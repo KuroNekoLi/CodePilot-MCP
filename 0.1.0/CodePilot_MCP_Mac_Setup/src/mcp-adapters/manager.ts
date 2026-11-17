@@ -39,6 +39,15 @@ export type RawCall = (
   tool: string,
   args: Record<string, unknown>,
 ) => Promise<CallToolResult>;
+export type AdapterObservation = {
+  project_id: string;
+  session_id: string;
+  adapter_id: string;
+  tool: string;
+  arguments: Record<string, unknown>;
+  is_error: boolean;
+  at: number;
+};
 const schema7 = new Ajv({ strict: false, useDefaults: true }),
   schema2020 = new Ajv2020({ strict: false, useDefaults: true });
 export function validateArgs(
@@ -57,6 +66,15 @@ export function validateArgs(
   }
 }
 export class AdapterManager {
+  private shutdownHooks = new Set<() => Promise<unknown>>();
+  onClose(hook: () => Promise<unknown>) {
+    this.shutdownHooks.add(hook);
+  }
+  private observers = new Set<(event: AdapterObservation) => void>();
+  observe(listener: (event: AdapterObservation) => void) {
+    this.observers.add(listener);
+    return () => this.observers.delete(listener);
+  }
   readonly sessions = new Sessions();
   private handles = new Map<string, Handle>();
   private pending = new Map<string, Promise<Handle>>();
@@ -372,6 +390,22 @@ export class AdapterManager {
       );
       await this.sessions.require(project, sessionId, effect);
       const forwarded = await forwardResult(filtered);
+      const observation: AdapterObservation = {
+        project_id: project,
+        session_id: sessionId,
+        adapter_id: id,
+        tool,
+        arguments: args,
+        is_error: forwarded.isError ?? false,
+        at: Date.now(),
+      };
+      for (const observer of this.observers) {
+        try {
+          observer(observation);
+        } catch {
+          /* Observers cannot fail a completed adapter call. */
+        }
+      }
       await this.audit(project, "mcp_adapter_call", {
         adapter: id,
         tool,
@@ -462,6 +496,8 @@ export class AdapterManager {
     clearInterval(this.idle);
     clearInterval(this.trustWatch);
     this.sessions.close();
+    await Promise.allSettled([...this.shutdownHooks].map((hook) => hook()));
+    this.shutdownHooks.clear();
     const projects = new Set(
       [...this.handles.keys(), ...this.pending.keys()].map(
         (k) => k.split(":")[0]!,

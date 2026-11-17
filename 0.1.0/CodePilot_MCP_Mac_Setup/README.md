@@ -6,6 +6,10 @@ CodePilot is being built in independently verifiable packets. This local MCP gat
 
 [Computer Use and pluggable MCP adapters](docs/COMPUTER_USE.md) adds the stable `mcp_adapters`, `computer_session`, `mcp_adapter_call` and `computer_shell` tools. Trusted Workspace grants one scoped browser/desktop/Shell session; Observe stays read-only. See the guide for pinned installation, owner configuration, live acceptance and connection refresh.
 
+## Screen recording
+
+[Local recording and analysis](docs/RECORDING.md) adds `screen_recording` and `recording_analysis`: explicitly approved bounded capture, local media, timestamped events and selected JPEG frames. See [2.0 milestone progress](docs/CODEPILOT_2_PROGRESS.md).
+
 ## Requirements
 
 - Node.js 22 or later

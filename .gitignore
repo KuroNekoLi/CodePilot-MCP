@@ -53,3 +53,6 @@ review-backups/
 *.pfx
 credentials.json
 secrets.json
+
+# Pinned recording upstream source/builds (installed by setup)
+/tools/recording-upstreams/
