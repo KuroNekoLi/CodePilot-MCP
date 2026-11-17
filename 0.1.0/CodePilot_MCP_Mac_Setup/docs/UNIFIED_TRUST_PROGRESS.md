@@ -76,3 +76,11 @@ Changed: `src/approval-routing.ts`, `src/index.ts`, `src/change-approval-ui.ts`,
 ## Oracle SQLcl integration — 2026-11-07
 
 Existing Oracle query/catalog core is reused through CodePilot and bound to the same Centralized Trust Manager. Existing Full Trust remains active; Oracle profile/account must be added deliberately in the local UI. See `ORACLE_INTEGRATION_PROGRESS.md` for source, design, files, verified deployment and offline DB acceptance gap.
+
+## Cross-folder writes in new chats — 2026-11-10
+
+Full Trust with native Terminal grants uses OS-user filesystem access. Route a user-requested write outside a project through a Terminal-only session with `scope: {}` and an absolute destination. A granted project supplies the working directory. Project registration and hash-checked changes retain their project scope.
+
+Updated discovery and scope error guidance in `src/index.ts`, `src/approval-routing.ts`, `src/mcp-adapters/tools.ts`, and `src/trust/tools.ts`. Regression coverage in `src/approval-routing.test.ts` verifies actual cross-folder writes with native Terminal, the Restricted approval flow, and absence of a native write route for grants limited to registered commands.
+
+Full regression passed 126/126 and launcher passed 12/12. Deployed to the Mac Gateway and confirmed the existing production grant at revision 2. Through the actual Secure Tunnel, project registration for `/private/tmp` returned the Terminal route. The resulting Terminal-only session wrote, read back, and removed a disposable file outside all granted roots, then stopped. Refresh the ChatGPT connector catalog to load the updated descriptions. Agent tool selection in a fresh ChatGPT chat remains to be verified.

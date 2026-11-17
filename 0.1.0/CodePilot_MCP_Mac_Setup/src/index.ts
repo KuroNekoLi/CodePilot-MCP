@@ -1,5 +1,11 @@
 import { registerOracleTools } from "./oracle/tools.js";
-import { fileChangePreviewResult } from "./approval-routing.js";
+import {
+  fileChangePreviewResult,
+  nativeFileWriteAlternative,
+  nativeFileWriteInstructions,
+  workspaceRegistrationRejection,
+} from "./approval-routing.js";
+import { isAbsolute } from "node:path";
 import {centralTrust} from "./trust/manager.js";
 import {realpath as trustRealpath} from "node:fs/promises";
 import {listProjectMetadata} from "./workspace/registry.js";
@@ -172,7 +178,7 @@ export function createServer(): McpServer {
     "hello",
     {
       title: "CodePilot hello",
-      description: "Check this connected Gateway and its central trust mode. Native Terminal uses computer_shell with an interactive computer_session; dev_run is only fixed container tests. Query trust_manage for persistent Full Trust status and local owner activation instructions.",
+      description: "Check this connected Gateway and its persistent central trust mode. dev_run runs fixed container tests. " + nativeFileWriteInstructions,
       inputSchema: { name: z.string().trim().min(1).max(80).optional() },
     },
     async ({ name }) => {
@@ -187,7 +193,7 @@ export function createServer(): McpServer {
     "workspace_register",
     {
       title: "Request local project access",
-      description: "Data-only project registration; never renders an iframe. A matching Full Trust scope is reused immediately with ui.required=false. Otherwise create a pending request without reading project files and return ui.required=true plus next_action=workspace_approval_show; call it to display the exact root and human access choice. Do not display an approval card for already authorized results.",
+      description: "Data-only project registration. Register a root only when the user needs CodePilot project features. A matching Full Trust scope is reused with ui.required=false. Adding a root to Full Trust requires the local Trust UI. In Restricted mode, call workspace_approval_show only when ui.required=true. " + nativeFileWriteInstructions,
       inputSchema: { root_path: z.string().min(1).max(4096) },
     },
     async ({ root_path }) => {
@@ -209,7 +215,8 @@ export function createServer(): McpServer {
         };
         return { content: [{ type: "text", text: JSON.stringify(result) }], structuredContent: result };
       } catch (error) {
-        const result = { ok: false, status: "rejected", error: { code: error instanceof Error ? error.message : "REGISTRATION_FAILED", message: "The path could not be registered." } };
+        const code = error instanceof Error ? error.message : "REGISTRATION_FAILED";
+        const result = { ok: false, status: "rejected", ...workspaceRegistrationRejection(code, "The path could not be registered.") };
         return { content: [{ type: "text", text: JSON.stringify(result) }], structuredContent: result, isError: true };
       }
     },
@@ -312,7 +319,7 @@ export function createServer(): McpServer {
         return { content: [{ type: "text", text: JSON.stringify(result) }], structuredContent: result };
       } catch (error) {
         const code = error instanceof Error ? error.message : "PROJECT_APPROVAL_FAILED";
-        const result = { ok: false, status: "rejected", error: { code, message: "The project approval request could not be completed." } };
+        const result = { ok: false, status: "rejected", ...workspaceRegistrationRejection(code, "The project approval request could not be completed.") };
         return { content: [{ type: "text", text: JSON.stringify(result) }], structuredContent: result, isError: true };
       }
     },
@@ -346,7 +353,7 @@ export function createServer(): McpServer {
     "code_patch",
     {
       title: "Preview or apply a scoped patch",
-      description: "Data-only single-file exact-text patch with a SHA-256 precondition; never renders an iframe. Full Trust or effective workspace routine trust returns previewed, ui.required=false and an apply next_action: apply the exact proposal without showing an approval card. Only when ui.required=true call next_action=change_approval_show and wait for the person's decision. No file changes during preview; scope/hash/freshness checks still apply.",
+      description: "Data-only single-file exact-text patch with a SHA-256 precondition; never renders an iframe. Full Trust or effective workspace routine trust returns previewed, ui.required=false and an apply next_action: apply the exact proposal without showing an approval card. Only when ui.required=true call next_action=change_approval_show and wait for the person's decision. No file changes during preview; scope/hash/freshness checks still apply. " + nativeFileWriteInstructions,
       inputSchema: {
         action: z.enum(["preview", "apply"]),
         project_id: z.string().min(1).max(100).optional(),
@@ -393,7 +400,12 @@ export function createServer(): McpServer {
       } catch (error) {
         const code = error instanceof Error ? error.message : "PATCH_FAILED";
         const message = code === "LOCAL_APPROVAL_REQUIRED" ? `Chat/Work forms are unavailable. Approve locally with: npm run cli -- patch approve ${proposal_id ?? "<proposal_id>"}` : code === "APPROVAL_DENIED" ? "The patch was declined and no file was changed." : code === "PROJECT_READ_ONLY" ? "This project is registered read-only. Request access to the same root again and explicitly choose read/write before applying patches." : "The patch was rejected or could not be applied.";
-        const result = { ok: false, status: "rejected", ui: { required: false }, error: { code, message } };
+        const file_write_alternative = action === "preview" &&
+          (code === "TRUST_SCOPE_DENIED" || code === "PATH_ESCAPE_DENIED" ||
+            (code === "INVALID_FILE_RANGE" && path && isAbsolute(path)))
+          ? nativeFileWriteAlternative() : undefined;
+        const result = { ok: false, status: "rejected", ui: { required: false }, error: { code, message },
+          ...(file_write_alternative ? { file_write_alternative } : {}) };
         return { content: [{ type: "text", text: JSON.stringify(result) }], structuredContent: result, isError: true };
       }
     },
@@ -408,7 +420,7 @@ export function createServer(): McpServer {
     "code_change_set",
     {
       title: "Preview or apply a multi-file change set",
-      description: "Data-only tool; never renders an iframe. Create, update, move, or delete up to 50 project files as one hash-checked proposal. If ui.required=false, follow the apply next_action without an approval-show tool. Only if ui.required=true call its show next_action and wait for the person. Combine every edit to one file into a single update containing its final content; separate operations must not share a normalized path (including move endpoints). CHANGE_PATH_DUPLICATED reports the path and conflicting 1-based operation numbers; merge those operations and preview again. Preview does not modify files. Under Full Trust, apply the exact proposal without another approval card; otherwise follow the effective central workspace approval policy. Paths, current file hashes and native filesystem boundaries remain enforced.",
+      description: "Data-only tool; never renders an iframe. Create, update, move, or delete up to 50 project files as one hash-checked proposal. If ui.required=false, follow the apply next_action without an approval-show tool. Only if ui.required=true call its show next_action and wait for the person. Combine every edit to one file into a single update containing its final content; separate operations must not share a normalized path (including move endpoints). CHANGE_PATH_DUPLICATED reports the path and conflicting 1-based operation numbers; merge those operations and preview again. Preview does not modify files. Under Full Trust, apply the exact proposal without another approval card; otherwise follow the effective central workspace approval policy. Paths, current file hashes and native filesystem boundaries remain enforced. " + nativeFileWriteInstructions,
       inputSchema: {
         action: z.enum(["preview", "apply"]),
         project_id: z.string().min(1).max(100),
@@ -452,7 +464,14 @@ export function createServer(): McpServer {
       } catch (error) {
         const code = error instanceof Error ? error.message : "CHANGE_SET_FAILED";
         const message = code === "CHANGE_PATH_DUPLICATED" ? "Two separate operations use the same normalized path. Combine all edits to that file into one update with the final content and its current hash, or split dependent operations into sequential proposals and re-read between them. No files were changed by this preview." : code === "LOCAL_APPROVAL_REQUIRED" ? `Chat/Work forms are unavailable. Approve locally with: npm run cli -- changes approve ${proposal_id ?? "<proposal_id>"}, then use its approval ID to apply.` : code === "APPROVAL_DENIED" ? "The change set was declined and no files were changed." : code === "PROJECT_READ_ONLY" ? "This project is registered read-only. Request access to the same root again and explicitly choose read/write before applying changes." : "The multi-file change set was rejected or could not be applied safely.";
-        const result = { ok: false, status: "rejected", project_id, ui: { required: false }, error: { code, message, ...(error instanceof ChangePathConflictError ? { details: error.details } : {}) } };
+        const file_write_alternative = action === "preview" &&
+          (code === "TRUST_SCOPE_DENIED" || code === "PATH_ESCAPE_DENIED" ||
+            (code === "INVALID_CHANGE_PATH" && operations?.some(op =>
+              op.kind === "move" ? isAbsolute(op.from) || isAbsolute(op.to) : isAbsolute(op.path))))
+          ? nativeFileWriteAlternative() : undefined;
+        const result = { ok: false, status: "rejected", project_id, ui: { required: false },
+          error: { code, message, ...(error instanceof ChangePathConflictError ? { details: error.details } : {}) },
+          ...(file_write_alternative ? { file_write_alternative } : {}) };
         return { content: [{ type: "text", text: JSON.stringify(result) }], structuredContent: result, isError: true };
       }
     },

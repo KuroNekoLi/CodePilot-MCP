@@ -30,6 +30,7 @@ const hash = (s: string) => createHash("sha256").update(s).digest("hex");
 async function fixture(
   mode: "full" | "restricted" | "routine",
   run: (client: Client, p: any, root: string) => Promise<void>,
+  terminal: "registered_commands" | "native_commands" = "registered_commands",
 ) {
   const temp = await mkdtemp(join(tmpdir(), "codepilot-ui-routing-")),
     old = process.env.CODEPILOT_DATA_DIR;
@@ -57,7 +58,7 @@ async function fixture(
           ],
           postman_accounts: [],
           adapters: [],
-          terminal: "registered_commands",
+          terminal,
           browser_origins: "*",
           desktop_apps: "*",
         },
@@ -206,6 +207,73 @@ test("Full Trust advertises no data-tool iframe and routes preview directly to a
     assert.equal((rejected.structuredContent as any).ui.required, false);
     assert.equal((rejected.structuredContent as any).next_action, undefined);
   }));
+test("Full Trust routes user-requested writes outside project roots to the existing native Terminal grant", () =>
+  fixture("full", async (c, p, root) => {
+    const outside = join(root, "..", "outside project");
+    await mkdir(outside);
+    const destination = join(outside, "sample.txt");
+    const registration = await c.callTool({
+      name: "workspace_register",
+      arguments: { root_path: outside },
+    });
+    assert.equal(registration.isError, true);
+    const rejected = registration.structuredContent as any;
+    assert.equal(rejected.error.code, "TRUST_SCOPE_UPDATE_LOCAL_UI_REQUIRED");
+    const alternative = rejected.file_write_alternative;
+    assert.deepEqual(alternative.next_action, {
+      tool: "trust_manage",
+      arguments: { action: "status" },
+    });
+    assert.match(alternative.message, /scope=\{\}.*computer_shell.*absolute path/);
+    const trust = await call(c, alternative.next_action.tool, alternative.next_action.arguments);
+    assert.equal(trust.data.grant.scope.terminal, "native_commands");
+
+    const preview = await c.callTool({
+      name: "code_change_set",
+      arguments: {
+        project_id: p.project_id,
+        action: "preview",
+        operations: [{ kind: "create", path: destination, content: "fixture\n" }],
+      },
+    });
+    assert.equal(preview.isError, true);
+    assert.deepEqual((preview.structuredContent as any).file_write_alternative, alternative);
+    await assert.rejects(readFile(destination), { code: "ENOENT" });
+
+    const session = await call(c, "computer_session", {
+      action: "start", project_id: p.project_id, mode: "interactive", scope: {},
+    });
+    assert.equal(session.authorization, "central_full_trust");
+    assert.deepEqual(session.scope.origins, []);
+    assert.deepEqual(session.scope.desktop, []);
+    try {
+      const result = await call(c, "computer_shell", {
+        project_id: p.project_id,
+        session_id: session.session_id,
+        command: process.execPath,
+        args: ["-e", "require('node:fs').writeFileSync(process.argv[1], 'fixture\\n')", destination],
+      });
+      assert.equal(result.exit_code, 0);
+      assert.equal(await readFile(destination, "utf8"), "fixture\n");
+    } finally {
+      await call(c, "computer_session", {
+        action: "stop", project_id: p.project_id, session_id: session.session_id,
+      });
+    }
+  }, "native_commands"));
+
+test("Full Trust with registered commands does not offer native Terminal file writes", () =>
+  fixture("full", async (c, _p, root) => {
+    const outside = join(root, "..", "outside");
+    await mkdir(outside);
+    const registration = await c.callTool({
+      name: "workspace_register",
+      arguments: { root_path: outside },
+    });
+    assert.equal(registration.isError, true);
+    assert.equal((registration.structuredContent as any).file_write_alternative, undefined);
+  }));
+
 test("Restricted preview explicitly routes to a show-only card and App decisions remain functional", () =>
   fixture("restricted", async (c, p, root) => {
     const { tools } = await c.listTools();
@@ -218,6 +286,7 @@ test("Restricted preview explicitly routes to a show-only card and App decisions
     });
     assert.equal(registration.ui.required, true);
     assert.equal(registration.next_action.tool, "workspace_approval_show");
+    assert.equal(registration.file_write_alternative, undefined);
     const workspaceCard = await call(
       c,
       registration.next_action.tool,

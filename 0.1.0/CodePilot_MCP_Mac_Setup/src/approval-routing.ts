@@ -1,6 +1,38 @@
 import { centralTrust } from "./trust/manager.js";
 import { getApprovedProject } from "./workspace/registry.js";
 
+export const nativeFileWriteInstructions =
+  "For a user-requested file write outside a granted project, use the existing Full Trust grant with scope.terminal=native_commands. Read trust_manage status, start an interactive computer_session with scope={} for any project in that grant, and call computer_shell with the destination's absolute path. The session project supplies the working directory only. Do not register the destination or ask for another CodePilot approval. OS permissions still apply.";
+
+export function nativeFileWriteAlternative() {
+  const { mode, active, grant } = centralTrust.query();
+  if (
+    mode !== "full" ||
+    !active ||
+    grant?.scope.terminal !== "native_commands" ||
+    !grant.scope.projects.length
+  ) return undefined;
+  return {
+    message: nativeFileWriteInstructions,
+    next_action: { tool: "trust_manage", arguments: { action: "status" } },
+  };
+}
+
+export function workspaceRegistrationRejection(code: string, defaultMessage: string) {
+  if (code !== "TRUST_SCOPE_UPDATE_LOCAL_UI_REQUIRED" && code !== "TRUST_SCOPE_DENIED")
+    return { error: { code, message: defaultMessage } };
+  const file_write_alternative = nativeFileWriteAlternative();
+  return {
+    error: {
+      code,
+      message: file_write_alternative
+        ? "The local Trust UI is required only to add this root as a CodePilot project. For the requested file write, use the existing native Terminal grant as described in file_write_alternative."
+        : "The local Trust UI is required to add this root as a CodePilot project.",
+    },
+    ...(file_write_alternative ? { file_write_alternative } : {}),
+  };
+}
+
 /** Data-only previews never render an App. Only an explicit show tool can. */
 export async function fileChangePreviewResult<
   T extends { proposal_id: string; status: string },

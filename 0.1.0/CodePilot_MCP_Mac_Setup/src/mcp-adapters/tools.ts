@@ -1,3 +1,4 @@
+import { nativeFileWriteInstructions } from "../approval-routing.js";
 import { centralTrust } from "../trust/manager.js";
 import { listProjectMetadata } from "../workspace/registry.js";
 import type { McpServer } from "@modelcontextprotocol/server";
@@ -106,7 +107,7 @@ export function registerAdapterTools(server: McpServer) {
     {
       title: "Shared browser, desktop and Shell session",
       description:
-        "Create an ephemeral working session under the persistent central permission; session start is not a new human approval. Full Trust overrides legacy workspace approvals inside its scope and can authorize native Terminal commands, Chrome and Mac interaction together. In Restricted mode, central workspace routine trust and registered-command limits apply. Query trust_manage status first. Use interactive mode for Terminal or input; observe mode is read-only. Browser/App scopes and expiry still apply. stop closes this session/upstreams; emergency_stop activates the persistent global Emergency Stop. Native OS/provider authentication remains required.",
+        "Create an ephemeral working session under the persistent central permission; session start is not a new human approval. Full Trust overrides legacy workspace approvals inside its scope and can authorize native Terminal commands, Chrome and Mac interaction together. In Restricted mode, central workspace routine trust and registered-command limits apply. Query trust_manage status first. Use mode=interactive and scope={} for a Terminal-only session. Specify origins or desktop targets only for browser or desktop tasks. Observe mode is read-only. Browser/App scopes and expiry still apply. stop closes this session/upstreams; emergency_stop activates the persistent global Emergency Stop. Native OS/provider authentication remains required.",
       inputSchema: z.strictObject({
         project_id: project,
         action: z.enum(["start", "status", "stop", "emergency_stop"]),
@@ -149,7 +150,18 @@ export function registerAdapterTools(server: McpServer) {
             )),
           });
         }
-        if (!input.scope) throw new Error("MCP_SCOPE_REQUIRED");
+        if (!input.scope) {
+          return {
+            ...data({
+              ok: false,
+              error: {
+                code: "MCP_SCOPE_REQUIRED",
+                message: "Pass scope={} for a Terminal-only session. Specify the intended browser origins or desktop targets for Computer Use.",
+              },
+            }),
+            isError: true,
+          };
+        }
         return data({
           ok: true,
           ...(await manager.sessions.start(
@@ -192,7 +204,7 @@ export function registerAdapterTools(server: McpServer) {
     {
       title: "Run Terminal commands under central trust",
       description:
-        "The native Terminal tool. With Full Trust and scope.terminal=native_commands, pass command (executable path/name) plus args to run npm, git, ls, find or an explicit shell interpreter without per-command approval or registration. Query trust_manage status and start an interactive computer_session for a granted project first. This differs from dev_run, which runs fixed container test profiles. In Restricted mode or a registered_commands-only grant, use command_id from the local registry instead; arbitrary executables are then denied. Supply exactly one of command or command_id. Full Trust activation requires the trusted local UI once and persists across chats; agents cannot enable it themselves. Cwd is the approved workspace; native commands have OS-user rights, not a filesystem sandbox. Cancellation/revocation stops owned processes and suppresses stale output. Outputs are bounded/redacted; raw arguments/output are not audited.",
+        "The native Terminal tool. With Full Trust and scope.terminal=native_commands, pass command (executable path/name) plus args to run npm, git, ls, find or an explicit shell interpreter without per-command approval or registration. Query trust_manage status and start an interactive computer_session for a granted project first. This differs from dev_run, which runs fixed container test profiles. In Restricted mode or a registered_commands-only grant, use command_id from the local registry instead; arbitrary executables are then denied. Supply exactly one of command or command_id. Full Trust activation requires the trusted local UI once and persists across chats; agents cannot enable it themselves. Cancellation/revocation stops owned processes and suppresses stale output. Outputs are bounded/redacted; raw arguments/output are not audited. " + nativeFileWriteInstructions,
       inputSchema: z.strictObject({
         project_id: project,
         session_id: z.string().uuid(),
