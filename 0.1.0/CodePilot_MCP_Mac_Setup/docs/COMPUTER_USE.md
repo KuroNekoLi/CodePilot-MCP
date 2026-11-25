@@ -170,3 +170,23 @@ The four new proxy names require updating/restarting the installed CodePilot run
 Remote image-transport acceptance is recorded as passed from the user-supplied separate-chat report: a real 116 × 136 JPEG block from `mac.screenshot` reached ChatGPT and was decoded. This conversation did not independently replay that call or receive the raw image. See `COMPUTER_USE_PROGRESS.md` for the source, completed checklist and remaining readable-image / full-scenario checks. Existing IDE, Postman and code intelligence live availability depends on their local configuration/services; automated regression does not establish every external service's live readiness.
 
 Official upstream sources: [Chrome DevTools MCP](https://github.com/ChromeDevTools/chrome-devtools-mcp), [mac-use-mcp](https://github.com/antbotlab/mac-use-mcp). Runtime capability names and schemas are checked against the pinned installed packages, not inferred from mutable README examples.
+
+## VPS SSH from macOS
+
+Call `vps_connect` with an approved `project_id` and the VPS `host`. Optionally
+supply `user`, `port`, or an absolute local `identity_file`. The tool requires
+Full Trust with native Terminal access and uses the Mac's OpenSSH configuration,
+so `host` can also be an existing SSH alias.
+
+If the Mac can already log in without prompting, the tool returns `existing_ssh`.
+For a new host, compare the fingerprint in the local dialog with the fingerprint
+from a trusted source such as the VPS provider's console. If the server offers
+password authentication and existing keys fail, enter the VPS password only in
+the masked Mac dialog. OpenSSH receives the password directly from the dialog
+helper. CodePilot installs a dedicated public key for the VPS account and checks
+that the new key works. The private key stays in a private subdirectory of
+`~/.ssh/codepilot-vps`.
+
+A successful response includes the target and, when needed, an
+`identity_file` to pass with `ssh -i` in `computer_shell`. Commands run with
+the VPS user's permissions. Administrative actions follow the VPS's sudo rules.

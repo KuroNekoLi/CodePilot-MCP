@@ -1,3 +1,4 @@
+import { registerVpsTool } from "../vps/tools.js";
 import { nativeFileWriteInstructions } from "../approval-routing.js";
 import { centralTrust } from "../trust/manager.js";
 import { listProjectMetadata } from "../workspace/registry.js";
@@ -32,6 +33,7 @@ async function safe(action: () => Promise<any>) {
 }
 export function registerAdapterTools(server: McpServer) {
   const manager = new AdapterManager();
+  registerVpsTool(server);
   server.registerTool(
     "mcp_adapters",
     {
