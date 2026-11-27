@@ -134,6 +134,81 @@ function elementsAt(tree: any, x: number, y: number) {
     );
   });
 }
+function rect(element: any) {
+  const p = element?.position,
+    s = element?.size,
+    width = Number(s?.width ?? s?.w ?? element?.width),
+    height = Number(s?.height ?? s?.h ?? element?.height);
+  return p &&
+    [p.x, p.y, width, height].every(Number.isFinite) &&
+    width > 0 &&
+    height > 0
+    ? { x: p.x, y: p.y, width, height }
+    : null;
+}
+function overlaps(a: any, b: any) {
+  return (
+    a.x < b.x + b.width &&
+    a.x + a.width > b.x &&
+    a.y < b.y + b.height &&
+    a.y + a.height > b.y
+  );
+}
+function scopedAX(data: any, window: any) {
+  const bounds = {
+    ...window.position,
+    width: window.size.w,
+    height: window.size.h,
+  };
+  const elements = Array.isArray(data.elements) ? data.elements : [];
+  const roots = elements.filter((e: any) => e.role === "AXWindow");
+  const own = roots.filter((e: any) => {
+    const r = rect(e);
+    return (
+      e.title === window.title &&
+      r &&
+      Math.abs(r.x - bounds.x) <= 2 &&
+      Math.abs(r.y - bounds.y) <= 2 &&
+      Math.abs(r.width - bounds.width) <= 2 &&
+      Math.abs(r.height - bounds.height) <= 2
+    );
+  });
+  if (own.length !== 1) throw new Error("MCP_AX_WINDOW_SCOPE_UNVERIFIED");
+  const excluded = roots.filter((e: any) => e !== own[0]).map(rect);
+  if (excluded.some((r: any) => !r))
+    throw new Error("MCP_AX_WINDOW_SCOPE_UNVERIFIED");
+  const privacy = elements
+    .filter((e: any) => /AXTextField|AXSearchField|AXSecureTextField/.test(e.role))
+    .map(rect)
+    .filter(Boolean);
+  const scoped = elements.filter((element: any) => {
+    const r = rect(element);
+    return (
+      r &&
+      r.x >= bounds.x &&
+      r.y >= bounds.y &&
+      r.x + r.width <= bounds.x + bounds.width &&
+      r.y + r.height <= bounds.y + bounds.height &&
+      !excluded.some((other: any) => overlaps(r, other))
+    );
+  });
+  return {
+    ...data,
+    elements: scoped,
+    count: scoped.length,
+    privacy_masks: [...privacy, ...excluded].filter((r: any) => overlaps(r, bounds)),
+    excluded_regions: excluded,
+  };
+}
+function pointExcluded(x: unknown, y: unknown, regions: any[] = []) {
+  return (
+    typeof x === "number" &&
+    typeof y === "number" &&
+    regions.some(
+      (r) => x >= r.x && y >= r.y && x < r.x + r.width && y < r.y + r.height,
+    )
+  );
+}
 export async function guardCall(
   config: AdapterConfig,
   session: Session,
@@ -300,33 +375,19 @@ export async function guardCall(
     await raw("get_ui_elements", { app: target.app, max_depth: 8 }),
   );
   const uiData = resultJson(ui);
-  const axWindows = (uiData.elements ?? []).filter(
-    (e: any) => e.role === "AXWindow",
-  );
-  if (
-    tool !== "screenshot" &&
-    axWindows.some((w: any) => w.title !== window.title)
-  )
-    throw new Error("MCP_AX_WINDOW_SCOPE_UNVERIFIED");
   if (
     /AXSecureTextField|secure.?text|password|one.?time.?code|密碼/i.test(
       text(ui),
     )
   )
     throw new Error("MCP_SENSITIVE_WINDOW_DENIED");
+  const scoped = scopedAX(uiData, window);
   if (tool === "screenshot") {
     const all = resultJson(check(await raw("list_windows", {})))
       .windows as any[];
     if (all.filter((w) => w.title === window.title).length !== 1)
       throw new Error("MCP_SCREENSHOT_WINDOW_AMBIGUOUS");
-    state.desktopMasks = (uiData.elements ?? [])
-      .filter((e: any) => /AXTextField|AXSearchField/.test(e.role))
-      .map((e: any) => ({
-        x: e.position?.x,
-        y: e.position?.y,
-        width: e.size?.width,
-        height: e.size?.height,
-      }));
+    state.desktopMasks = scoped.privacy_masks;
     const mode = String(args.mode ?? "window");
     if (mode === "region") {
       if (all[0]?.id !== window.id)
@@ -376,7 +437,8 @@ export async function guardCall(
     x >= window.position.x &&
     y >= window.position.y &&
     x < window.position.x + window.size.w &&
-    y < window.position.y + window.size.h;
+    y < window.position.y + window.size.h &&
+    !pointExcluded(x, y, scoped.excluded_regions);
   if (
     ["click", "move_mouse", "scroll"].includes(tool) &&
     !inside(args.x, args.y)
@@ -384,7 +446,19 @@ export async function guardCall(
     throw new Error("MCP_COORDINATE_SCOPE_DENIED");
   if (
     tool === "drag" &&
-    (!inside(args.start_x, args.start_y) || !inside(args.end_x, args.end_y))
+    (!inside(args.start_x, args.start_y) ||
+      !inside(args.end_x, args.end_y) ||
+      scoped.excluded_regions.some((region: any) =>
+        overlaps(
+          {
+            x: Math.min(Number(args.start_x), Number(args.end_x)),
+            y: Math.min(Number(args.start_y), Number(args.end_y)),
+            width: Math.abs(Number(args.end_x) - Number(args.start_x)) || 1,
+            height: Math.abs(Number(args.end_y) - Number(args.start_y)) || 1,
+          },
+          region,
+        ),
+      ))
   )
     throw new Error("MCP_COORDINATE_SCOPE_DENIED");
   if (tool === "press_key" && !full && !safeKey.test(String(args.key)))
@@ -393,7 +467,7 @@ export async function guardCall(
     if (!full) safeText(args.text);
     if (!state.textPoint) throw new Error("MCP_FOCUSED_INPUT_NOT_VERIFIED");
     const candidates = elementsAt(
-      resultJson(ui),
+      scoped,
       state.textPoint.x,
       state.textPoint.y,
     );
@@ -407,7 +481,7 @@ export async function guardCall(
     check(await raw("click", { ...state.textPoint }));
   }
   if (tool === "click") {
-    const tree = resultJson(ui),
+    const tree = scoped,
       elements: any[] = [];
     const visit = (v: any) => {
       if (!v || typeof v !== "object") return;
@@ -476,31 +550,11 @@ export async function filterResult(
     };
   }
   if (config.kind === "desktop" && tool === "get_ui_elements") {
-    const data = resultJson(result),
+    const rawData = resultJson(result),
       window = states.get(session)?.window;
-    if (!window || !Array.isArray(data.elements))
+    if (!window || !Array.isArray(rawData.elements))
       throw new Error("MCP_AX_WINDOW_SCOPE_UNVERIFIED");
-    if (
-      data.elements.some(
-        (e: any) => e.role === "AXWindow" && e.title !== window.title,
-      )
-    )
-      throw new Error("MCP_AX_WINDOW_SCOPE_UNVERIFIED");
-    data.elements = data.elements.filter((e: any) => {
-      const p = e.position,
-        s = e.size;
-      return (
-        p &&
-        s &&
-        s.width > 0 &&
-        s.height > 0 &&
-        p.x >= window.position.x &&
-        p.y >= window.position.y &&
-        p.x + s.width <= window.position.x + window.size.w &&
-        p.y + s.height <= window.position.y + window.size.h
-      );
-    });
-    data.count = data.elements.length;
+    const data = scopedAX(rawData, window);
     return {
       ...result,
       content: [{ type: "text", text: JSON.stringify(data) }],
@@ -521,27 +575,25 @@ export async function filterResult(
           sx = meta.width! / box.width,
           sy = meta.height! / box.height;
         const overlays = state.desktopMasks
-          .filter(
-            (r) =>
-              r.width > 0 &&
-              r.height > 0 &&
-              r.x >= box.x &&
-              r.y >= box.y &&
-              r.x + r.width <= box.x + box.width &&
-              r.y + r.height <= box.y + box.height,
-          )
-          .map((r) => ({
-            input: {
-              create: {
-                width: Math.max(1, Math.floor(r.width * sx)),
-                height: Math.max(1, Math.floor(r.height * sy)),
-                channels: 3 as const,
-                background: "#000000",
+          .filter((r) => overlaps(r, box))
+          .map((r) => {
+            const x = Math.max(r.x, box.x),
+              y = Math.max(r.y, box.y),
+              right = Math.min(r.x + r.width, box.x + box.width),
+              bottom = Math.min(r.y + r.height, box.y + box.height);
+            return {
+              input: {
+                create: {
+                  width: Math.max(1, Math.floor((right - x) * sx)),
+                  height: Math.max(1, Math.floor((bottom - y) * sy)),
+                  channels: 3 as const,
+                  background: "#000000",
+                },
               },
-            },
-            left: Math.floor((r.x - box.x) * sx),
-            top: Math.floor((r.y - box.y) * sy),
-          }));
+              left: Math.floor((x - box.x) * sx),
+              top: Math.floor((y - box.y) * sy),
+            };
+          });
         const bytes = await image.composite(overlays).jpeg().toBuffer();
         content.push({
           type: "image" as const,

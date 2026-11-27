@@ -42,3 +42,75 @@ test('desktop coordinates, arbitrary App switching, secure fields and app-wide A
  const secure:RawCall=async tool=>tool==='list_windows'?result({windows:[window]}):result({elements:[{role:'AXSecureTextField'}]});
  await assert.rejects(guardCall(desktop,s,'screenshot',{},secure),/MCP_SENSITIVE_WINDOW_DENIED/);
 });
+test("desktop AX filtering excludes native overlays from disclosure and input", async () => {
+  const s = makeSession();
+  const window = {
+    app: "FixtureApp",
+    title: "Fixture window",
+    id: 1,
+    position: { x: 100, y: 100 },
+    size: { w: 400, h: 300 },
+    minimized: false,
+  };
+  const tree = {
+    elements: [
+      {
+        role: "AXWindow",
+        title: window.title,
+        position: window.position,
+        size: { width: 400, height: 300 },
+      },
+      {
+        role: "AXWindow",
+        title: "Untrusted overlay",
+        position: { x: 110, y: 105 },
+        size: { width: 80, height: 20 },
+      },
+      {
+        role: "AXStaticText",
+        value: "foreign-private",
+        position: { x: 115, y: 108 },
+        size: { width: 60, height: 15 },
+      },
+      {
+        role: "AXTextArea",
+        value: "authorized fixture",
+        position: { x: 110, y: 140 },
+        size: { width: 380, height: 250 },
+      },
+    ],
+  };
+  const raw: RawCall = async (tool) =>
+    tool === "list_windows"
+      ? result({ windows: [window] })
+      : tool === "get_ui_elements"
+        ? result(tree)
+        : result({ success: true });
+  await guardCall(desktop, s, "get_ui_elements", {}, raw);
+  const filtered = await filterResult(
+    desktop,
+    s,
+    "get_ui_elements",
+    {},
+    result(tree),
+    raw,
+  );
+  assert.ok(!JSON.stringify(filtered).includes("foreign-private"));
+  assert.ok(JSON.stringify(filtered).includes("authorized fixture"));
+  await assert.rejects(
+    guardCall(desktop, s, "click", { x: 120, y: 110 }, raw),
+    /MCP_COORDINATE_SCOPE_DENIED/,
+  );
+  await guardCall(desktop, s, "click", { x: 150, y: 180 }, raw);
+  await guardCall(desktop, s, "type_text", { text: "ordinary fixture" }, raw);
+  const unbounded = {
+    elements: [
+      tree.elements[0],
+      { role: "AXWindow", title: "Unknown bounds" },
+    ],
+  };
+  await assert.rejects(
+    filterResult(desktop, s, "get_ui_elements", {}, result(unbounded), raw),
+    /MCP_AX_WINDOW_SCOPE_UNVERIFIED/,
+  );
+});
