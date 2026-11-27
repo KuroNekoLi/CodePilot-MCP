@@ -13,7 +13,7 @@
     "cli": "node scripts/codepilot.mjs cli",
     "doctor": "node scripts/codepilot.mjs cli doctor",
     "smoke": "node dist/smoke.js",
-    "test": "npm run build && node --test --test-concurrency=1 dist/index.test.js dist/workspace/registry.test.js dist/api/fullstack-analyzer.test.js dist/adapters/java-dependencies.test.js dist/git/git.test.js dist/knowledge/store.test.js dist/knowledge/source.test.js dist/knowledge/engine.test.js dist/knowledge/recipes.test.js dist/knowledge/tools.test.js",
+    "test": "npm run build && node --test --test-concurrency=1 dist/mcp-protocol-diagnostics.test.js dist/index.test.js dist/workspace/registry.test.js dist/api/fullstack-analyzer.test.js dist/adapters/java-dependencies.test.js dist/git/git.test.js dist/knowledge/store.test.js dist/knowledge/source.test.js dist/knowledge/engine.test.js dist/knowledge/recipes.test.js dist/knowledge/tools.test.js",
     "setup": "node scripts/codepilot.mjs setup",
     "connect": "node scripts/codepilot.mjs connect",
     "update": "node scripts/codepilot.mjs update",

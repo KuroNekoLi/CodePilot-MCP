@@ -40,7 +40,7 @@ test("MCP stdio scopes files, approves patches, and resumes persisted tasks", as
     command: process.execPath,
     args: [resolve("dist/index.js")],
     cwd: process.cwd(),
-    env: { ...process.env as Record<string, string>, CODEPILOT_DATA_DIR: join(scratch, "data") },
+    env: { ...process.env as Record<string, string>, CODEPILOT_DATA_DIR: join(scratch, "data"), CODEPILOT_MCP_PROTOCOL_DIAGNOSTICS: "0" },
     stderr: "pipe",
   });
   const client = new Client({ name: "codepilot-contract-test", version: "0.1.0" });
@@ -183,6 +183,7 @@ test("MCP stdio scopes files, approves patches, and resumes persisted tasks", as
     const routedEnv = {
       ...process.env as Record<string, string>,
       CODEPILOT_DATA_DIR: join(scratch, "data"),
+      CODEPILOT_MCP_PROTOCOL_DIAGNOSTICS: "0",
       CODEPILOT_SERENA_COMMAND: process.execPath,
       CODEPILOT_SERENA_ARGS_JSON: JSON.stringify([resolve("dist/adapters/fake-upstream.js")]),
       CODEPILOT_GRAPH_COMMAND: process.execPath,
@@ -268,7 +269,7 @@ test("MCP stdio scopes files, approves patches, and resumes persisted tasks", as
       command: process.execPath,
       args: [resolve("dist/index.js")],
       cwd: process.cwd(),
-      env: { ...process.env as Record<string, string>, CODEPILOT_DATA_DIR: join(scratch, "data") },
+      env: { ...process.env as Record<string, string>, CODEPILOT_DATA_DIR: join(scratch, "data"), CODEPILOT_MCP_PROTOCOL_DIAGNOSTICS: "0" },
       stderr: "pipe",
     });
     try {
