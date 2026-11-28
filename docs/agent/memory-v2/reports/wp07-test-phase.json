@@ -1,0 +1,91 @@
+{
+  "schema_version": 1,
+  "phase": "tests_only",
+  "run_id": "memory-acceptance-2026-11-28T01:41:58.104Z",
+  "date": "2026-11-28T01:41:58.106Z",
+  "git_sha": "022e8203602faf9d8435a910e88b7b9db56b98ab",
+  "dirty_worktree": true,
+  "build_identity": {
+    "node": "v26.5.0",
+    "platform": "darwin",
+    "arch": "arm64",
+    "cpu": "Apple M3 Pro",
+    "compiled_memory_index_cli_sha256": null
+  },
+  "dataset": "synthetic_only",
+  "seed": 73425,
+  "flags": {
+    "lexical": true,
+    "freshness": true,
+    "context": true,
+    "relations": true,
+    "semantic": "disabled for core"
+  },
+  "gates": [
+    {
+      "id": "full_regression",
+      "track": "core",
+      "status": "fail",
+      "detail": {
+        "tests": 81,
+        "pass": 80,
+        "fail": 1,
+        "cancelled": 0,
+        "skipped": 0
+      }
+    },
+    {
+      "id": "runner_completion",
+      "track": "core",
+      "status": "fail",
+      "detail": {
+        "reason": "BUILD_OR_TEST_FAILED"
+      }
+    }
+  ],
+  "stages": {
+    "tests": {
+      "command": [
+        "node",
+        "/opt/homebrew/lib/node_modules/npm/bin/npm-cli.js",
+        "test"
+      ],
+      "exit_code": 1,
+      "elapsed_ms": 113282.244042,
+      "reason": null,
+      "report": null,
+      "tests": {
+        "tests": 81,
+        "pass": 80,
+        "fail": 1,
+        "cancelled": 0,
+        "skipped": 0
+      },
+      "summary": [
+        "ℹ tests 81",
+        "ℹ pass 80",
+        "ℹ fail 1",
+        "ℹ cancelled 0",
+        "ℹ skipped 0"
+      ],
+      "error_excerpt": "\n  dist/project-approval-ui.js  984.5kb\n\n⚡ Done in 73ms\n\n  dist/change-approval-ui.js  986.5kb\n\n⚡ Done in 42ms\n\n  dist/postman-approval-ui.js  984.9kb\n\n⚡ Done in 42ms\n\n  dist/git-approval-ui.js  984.1kb\n\n⚡ Done in 58ms\nnpm notice\nnpm notice New major version of npm available! 11.17.0 -> 12.2.3\nnpm notice Changelog: https://github.com/npm/cli/releases/tag/v12.2.3\nnpm notice To update run: npm install -g npm@12.2.3\nnpm notice\nnpm notice\nnpm notice New major version of npm available! 11.17.0 -> 12.2.3\nnpm notice Changelog: https://github.com/npm/cli/releases/tag/v12.2.3\nnpm notice To update run: npm install -g npm@12.2.3\nnpm notice\n"
+    }
+  },
+  "test_phase_status": "fail",
+  "core_synthetic_status": "not_evaluated",
+  "semantic_extension_status": "blocked",
+  "production_release_status": "blocked",
+  "production_blockers": [
+    "Independent owner-labeled private GBP relevance and corpus coverage not authorized",
+    "Live Gateway identity, production migration/backup and deployment not verified",
+    "Windows ACL/launcher and Node 22 not verified",
+    "Actual Chat/Work approval host and transport end-to-end not measured"
+  ],
+  "limitations": [
+    "Authored relevance, not independent labels; held-out split by topic before run, no ranking tuning in this run",
+    "Cold means connection reopen, not OS cache eviction",
+    "Router benchmark uses synthetic vectors only; no real semantic quality claim",
+    "Repeated fixture timings are not production traffic",
+    "Recovery stress covers concurrent open and one killed transaction, not exhaustive crash injection"
+  ]
+}

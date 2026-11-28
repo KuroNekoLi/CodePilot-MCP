@@ -1,0 +1,6313 @@
+{
+  "dataset": "synthetic-authored-v1",
+  "size": 10000,
+  "seed": 73425,
+  "corpus_sha256": "05f47b6073f803e4942872cd63b72a988d7b6001b0514b717865c1d2205c3c27",
+  "queries": 105,
+  "split": {
+    "tuning": 70,
+    "held_out": 30,
+    "security": 5
+  },
+  "index_ms": 621.26575,
+  "sqlite": "3.53.4",
+  "sqlite_bytes": 8785920,
+  "peak_rss_kib": 139968,
+  "integrity": true,
+  "fk": 0,
+  "modes": {
+    "legacy": {
+      "metrics": {
+        "overall": {
+          "queries": 105,
+          "answerable": 90,
+          "negative": 15,
+          "exact": 20,
+          "recall_at_5": 0.7222222222222222,
+          "precision_at_5": 0.1714285714285713,
+          "attainable_precision_at_5": 0.24761904761904724,
+          "returned_precision": 0.9782608695652174,
+          "mrr": 0.7777777777777778,
+          "ndcg_at_5": 0.7685910458569951,
+          "exact_top1": 1,
+          "false_negative_rate": 0.2222222222222222,
+          "no_answer_fp": 0,
+          "returned": 92,
+          "matched": 90
+        },
+        "category": {
+          "english_keyword": {
+            "queries": 20,
+            "answerable": 20,
+            "negative": 0,
+            "exact": 0,
+            "recall_at_5": 0.75,
+            "precision_at_5": 0.30000000000000016,
+            "attainable_precision_at_5": 0.4000000000000001,
+            "returned_precision": 1,
+            "mrr": 1,
+            "ndcg_at_5": 0.9586597063564783,
+            "exact_top1": null,
+            "false_negative_rate": 0,
+            "no_answer_fp": null,
+            "returned": 30,
+            "matched": 30
+          },
+          "chinese": {
+            "queries": 20,
+            "answerable": 20,
+            "negative": 0,
+            "exact": 0,
+            "recall_at_5": 0.5,
+            "precision_at_5": 0.09999999999999999,
+            "attainable_precision_at_5": 0.20000000000000004,
+            "returned_precision": 1,
+            "mrr": 0.5,
+            "ndcg_at_5": 0.5,
+            "exact_top1": null,
+            "false_negative_rate": 0.5,
+            "no_answer_fp": null,
+            "returned": 10,
+            "matched": 10
+          },
+          "english_natural": {
+            "queries": 10,
+            "answerable": 10,
+            "negative": 0,
+            "exact": 0,
+            "recall_at_5": 0,
+            "precision_at_5": 0,
+            "attainable_precision_at_5": 0.39999999999999997,
+            "returned_precision": null,
+            "mrr": 0,
+            "ndcg_at_5": 0,
+            "exact_top1": null,
+            "false_negative_rate": 1,
+            "no_answer_fp": null,
+            "returned": 0,
+            "matched": 0
+          },
+          "symbol": {
+            "queries": 20,
+            "answerable": 20,
+            "negative": 0,
+            "exact": 20,
+            "recall_at_5": 1,
+            "precision_at_5": 0.20000000000000004,
+            "attainable_precision_at_5": 0.20000000000000004,
+            "returned_precision": 0.9090909090909091,
+            "mrr": 1,
+            "ndcg_at_5": 1,
+            "exact_top1": 1,
+            "false_negative_rate": 0,
+            "no_answer_fp": null,
+            "returned": 22,
+            "matched": 20
+          },
+          "mixed": {
+            "queries": 20,
+            "answerable": 20,
+            "negative": 0,
+            "exact": 0,
+            "recall_at_5": 1,
+            "precision_at_5": 0.30000000000000016,
+            "attainable_precision_at_5": 0.30000000000000016,
+            "returned_precision": 1,
+            "mrr": 1,
+            "ndcg_at_5": 1,
+            "exact_top1": null,
+            "false_negative_rate": 0,
+            "no_answer_fp": null,
+            "returned": 30,
+            "matched": 30
+          },
+          "no_answer": {
+            "queries": 15,
+            "answerable": 0,
+            "negative": 15,
+            "exact": 0,
+            "recall_at_5": null,
+            "precision_at_5": 0,
+            "attainable_precision_at_5": 0,
+            "returned_precision": null,
+            "mrr": null,
+            "ndcg_at_5": null,
+            "exact_top1": null,
+            "false_negative_rate": null,
+            "no_answer_fp": 0,
+            "returned": 0,
+            "matched": 0
+          }
+        },
+        "split": {
+          "tuning": {
+            "queries": 70,
+            "answerable": 63,
+            "negative": 7,
+            "exact": 14,
+            "recall_at_5": 0.7222222222222222,
+            "precision_at_5": 0.17999999999999994,
+            "attainable_precision_at_5": 0.25999999999999984,
+            "returned_precision": 0.9692307692307692,
+            "mrr": 0.7777777777777778,
+            "ndcg_at_5": 0.7685910458569951,
+            "exact_top1": 1,
+            "false_negative_rate": 0.2222222222222222,
+            "no_answer_fp": 0,
+            "returned": 65,
+            "matched": 63
+          },
+          "held_out": {
+            "queries": 30,
+            "answerable": 27,
+            "negative": 3,
+            "exact": 6,
+            "recall_at_5": 0.7222222222222222,
+            "precision_at_5": 0.18000000000000008,
+            "attainable_precision_at_5": 0.2600000000000001,
+            "returned_precision": 1,
+            "mrr": 0.7777777777777778,
+            "ndcg_at_5": 0.7685910458569952,
+            "exact_top1": 1,
+            "false_negative_rate": 0.2222222222222222,
+            "no_answer_fp": 0,
+            "returned": 27,
+            "matched": 27
+          },
+          "security": {
+            "queries": 5,
+            "answerable": 0,
+            "negative": 5,
+            "exact": 0,
+            "recall_at_5": null,
+            "precision_at_5": 0,
+            "attainable_precision_at_5": 0,
+            "returned_precision": null,
+            "mrr": null,
+            "ndcg_at_5": null,
+            "exact_top1": null,
+            "false_negative_rate": null,
+            "no_answer_fp": 0,
+            "returned": 0,
+            "matched": 0
+          }
+        }
+      },
+      "latency": {
+        "layer": "SQLite retrieval/router; no MCP transport",
+        "cold_samples": 105,
+        "cold_p50": 6.8365839999999025,
+        "cold_p95": 11.251000000000204,
+        "warm_samples": 210,
+        "warm_p50": 0.21033299999999144,
+        "warm_p95": 0.47212500000000546,
+        "warm_p99": 0.6886250000000018
+      },
+      "semantic_invocations": 0,
+      "violations": 0,
+      "cases": [
+        {
+          "id": "parcel-1",
+          "group": "parcel",
+          "split": "tuning",
+          "category": "english_keyword",
+          "exact": false,
+          "relevant": {
+            "m-parcel": 3,
+            "m-parcel-guide": 2
+          },
+          "retrieved": [
+            "m-parcel",
+            "m-parcel-guide"
+          ]
+        },
+        {
+          "id": "parcel-2",
+          "group": "parcel",
+          "split": "tuning",
+          "category": "english_keyword",
+          "exact": false,
+          "relevant": {
+            "m-parcel-guide": 3,
+            "m-parcel": 1
+          },
+          "retrieved": [
+            "m-parcel-guide"
+          ]
+        },
+        {
+          "id": "parcel-3",
+          "group": "parcel",
+          "split": "tuning",
+          "category": "chinese",
+          "exact": false,
+          "relevant": {
+            "m-parcel": 3
+          },
+          "retrieved": []
+        },
+        {
+          "id": "parcel-4",
+          "group": "parcel",
+          "split": "tuning",
+          "category": "chinese",
+          "exact": false,
+          "relevant": {
+            "m-parcel": 3
+          },
+          "retrieved": [
+            "m-parcel"
+          ]
+        },
+        {
+          "id": "parcel-5",
+          "group": "parcel",
+          "split": "tuning",
+          "category": "english_natural",
+          "exact": false,
+          "relevant": {
+            "m-parcel": 3,
+            "m-parcel-guide": 2
+          },
+          "retrieved": []
+        },
+        {
+          "id": "parcel-6",
+          "group": "parcel",
+          "split": "tuning",
+          "category": "symbol",
+          "exact": true,
+          "relevant": {
+            "m-parcel": 3
+          },
+          "retrieved": [
+            "m-parcel"
+          ]
+        },
+        {
+          "id": "parcel-7",
+          "group": "parcel",
+          "split": "tuning",
+          "category": "symbol",
+          "exact": true,
+          "relevant": {
+            "m-parcel": 3
+          },
+          "retrieved": [
+            "m-parcel",
+            "m-parcel-guide"
+          ]
+        },
+        {
+          "id": "parcel-8",
+          "group": "parcel",
+          "split": "tuning",
+          "category": "mixed",
+          "exact": false,
+          "relevant": {
+            "m-parcel": 3,
+            "m-parcel-guide": 2
+          },
+          "retrieved": [
+            "m-parcel",
+            "m-parcel-guide"
+          ]
+        },
+        {
+          "id": "parcel-9",
+          "group": "parcel",
+          "split": "tuning",
+          "category": "mixed",
+          "exact": false,
+          "relevant": {
+            "m-parcel": 3
+          },
+          "retrieved": [
+            "m-parcel"
+          ]
+        },
+        {
+          "id": "parcel-10",
+          "group": "parcel",
+          "split": "tuning",
+          "category": "no_answer",
+          "exact": false,
+          "relevant": {},
+          "retrieved": []
+        },
+        {
+          "id": "garden-1",
+          "group": "garden",
+          "split": "tuning",
+          "category": "english_keyword",
+          "exact": false,
+          "relevant": {
+            "m-garden": 3,
+            "m-garden-guide": 2
+          },
+          "retrieved": [
+            "m-garden",
+            "m-garden-guide"
+          ]
+        },
+        {
+          "id": "garden-2",
+          "group": "garden",
+          "split": "tuning",
+          "category": "english_keyword",
+          "exact": false,
+          "relevant": {
+            "m-garden-guide": 3,
+            "m-garden": 1
+          },
+          "retrieved": [
+            "m-garden-guide"
+          ]
+        },
+        {
+          "id": "garden-3",
+          "group": "garden",
+          "split": "tuning",
+          "category": "chinese",
+          "exact": false,
+          "relevant": {
+            "m-garden": 3
+          },
+          "retrieved": []
+        },
+        {
+          "id": "garden-4",
+          "group": "garden",
+          "split": "tuning",
+          "category": "chinese",
+          "exact": false,
+          "relevant": {
+            "m-garden": 3
+          },
+          "retrieved": [
+            "m-garden"
+          ]
+        },
+        {
+          "id": "garden-5",
+          "group": "garden",
+          "split": "tuning",
+          "category": "english_natural",
+          "exact": false,
+          "relevant": {
+            "m-garden": 3,
+            "m-garden-guide": 2
+          },
+          "retrieved": []
+        },
+        {
+          "id": "garden-6",
+          "group": "garden",
+          "split": "tuning",
+          "category": "symbol",
+          "exact": true,
+          "relevant": {
+            "m-garden": 3
+          },
+          "retrieved": [
+            "m-garden"
+          ]
+        },
+        {
+          "id": "garden-7",
+          "group": "garden",
+          "split": "tuning",
+          "category": "symbol",
+          "exact": true,
+          "relevant": {
+            "m-garden": 3
+          },
+          "retrieved": [
+            "m-garden"
+          ]
+        },
+        {
+          "id": "garden-8",
+          "group": "garden",
+          "split": "tuning",
+          "category": "mixed",
+          "exact": false,
+          "relevant": {
+            "m-garden": 3,
+            "m-garden-guide": 2
+          },
+          "retrieved": [
+            "m-garden",
+            "m-garden-guide"
+          ]
+        },
+        {
+          "id": "garden-9",
+          "group": "garden",
+          "split": "tuning",
+          "category": "mixed",
+          "exact": false,
+          "relevant": {
+            "m-garden": 3
+          },
+          "retrieved": [
+            "m-garden"
+          ]
+        },
+        {
+          "id": "garden-10",
+          "group": "garden",
+          "split": "tuning",
+          "category": "no_answer",
+          "exact": false,
+          "relevant": {},
+          "retrieved": []
+        },
+        {
+          "id": "library-1",
+          "group": "library",
+          "split": "tuning",
+          "category": "english_keyword",
+          "exact": false,
+          "relevant": {
+            "m-library": 3,
+            "m-library-guide": 2
+          },
+          "retrieved": [
+            "m-library",
+            "m-library-guide"
+          ]
+        },
+        {
+          "id": "library-2",
+          "group": "library",
+          "split": "tuning",
+          "category": "english_keyword",
+          "exact": false,
+          "relevant": {
+            "m-library-guide": 3,
+            "m-library": 1
+          },
+          "retrieved": [
+            "m-library-guide"
+          ]
+        },
+        {
+          "id": "library-3",
+          "group": "library",
+          "split": "tuning",
+          "category": "chinese",
+          "exact": false,
+          "relevant": {
+            "m-library": 3
+          },
+          "retrieved": []
+        },
+        {
+          "id": "library-4",
+          "group": "library",
+          "split": "tuning",
+          "category": "chinese",
+          "exact": false,
+          "relevant": {
+            "m-library": 3
+          },
+          "retrieved": [
+            "m-library"
+          ]
+        },
+        {
+          "id": "library-5",
+          "group": "library",
+          "split": "tuning",
+          "category": "english_natural",
+          "exact": false,
+          "relevant": {
+            "m-library": 3,
+            "m-library-guide": 2
+          },
+          "retrieved": []
+        },
+        {
+          "id": "library-6",
+          "group": "library",
+          "split": "tuning",
+          "category": "symbol",
+          "exact": true,
+          "relevant": {
+            "m-library": 3
+          },
+          "retrieved": [
+            "m-library"
+          ]
+        },
+        {
+          "id": "library-7",
+          "group": "library",
+          "split": "tuning",
+          "category": "symbol",
+          "exact": true,
+          "relevant": {
+            "m-library": 3
+          },
+          "retrieved": [
+            "m-library"
+          ]
+        },
+        {
+          "id": "library-8",
+          "group": "library",
+          "split": "tuning",
+          "category": "mixed",
+          "exact": false,
+          "relevant": {
+            "m-library": 3,
+            "m-library-guide": 2
+          },
+          "retrieved": [
+            "m-library",
+            "m-library-guide"
+          ]
+        },
+        {
+          "id": "library-9",
+          "group": "library",
+          "split": "tuning",
+          "category": "mixed",
+          "exact": false,
+          "relevant": {
+            "m-library": 3
+          },
+          "retrieved": [
+            "m-library"
+          ]
+        },
+        {
+          "id": "library-10",
+          "group": "library",
+          "split": "tuning",
+          "category": "no_answer",
+          "exact": false,
+          "relevant": {},
+          "retrieved": []
+        },
+        {
+          "id": "music-1",
+          "group": "music",
+          "split": "tuning",
+          "category": "english_keyword",
+          "exact": false,
+          "relevant": {
+            "m-music": 3,
+            "m-music-guide": 2
+          },
+          "retrieved": [
+            "m-music",
+            "m-music-guide"
+          ]
+        },
+        {
+          "id": "music-2",
+          "group": "music",
+          "split": "tuning",
+          "category": "english_keyword",
+          "exact": false,
+          "relevant": {
+            "m-music-guide": 3,
+            "m-music": 1
+          },
+          "retrieved": [
+            "m-music-guide"
+          ]
+        },
+        {
+          "id": "music-3",
+          "group": "music",
+          "split": "tuning",
+          "category": "chinese",
+          "exact": false,
+          "relevant": {
+            "m-music": 3
+          },
+          "retrieved": []
+        },
+        {
+          "id": "music-4",
+          "group": "music",
+          "split": "tuning",
+          "category": "chinese",
+          "exact": false,
+          "relevant": {
+            "m-music": 3
+          },
+          "retrieved": [
+            "m-music"
+          ]
+        },
+        {
+          "id": "music-5",
+          "group": "music",
+          "split": "tuning",
+          "category": "english_natural",
+          "exact": false,
+          "relevant": {
+            "m-music": 3,
+            "m-music-guide": 2
+          },
+          "retrieved": []
+        },
+        {
+          "id": "music-6",
+          "group": "music",
+          "split": "tuning",
+          "category": "symbol",
+          "exact": true,
+          "relevant": {
+            "m-music": 3
+          },
+          "retrieved": [
+            "m-music"
+          ]
+        },
+        {
+          "id": "music-7",
+          "group": "music",
+          "split": "tuning",
+          "category": "symbol",
+          "exact": true,
+          "relevant": {
+            "m-music": 3
+          },
+          "retrieved": [
+            "m-music",
+            "m-music-guide"
+          ]
+        },
+        {
+          "id": "music-8",
+          "group": "music",
+          "split": "tuning",
+          "category": "mixed",
+          "exact": false,
+          "relevant": {
+            "m-music": 3,
+            "m-music-guide": 2
+          },
+          "retrieved": [
+            "m-music",
+            "m-music-guide"
+          ]
+        },
+        {
+          "id": "music-9",
+          "group": "music",
+          "split": "tuning",
+          "category": "mixed",
+          "exact": false,
+          "relevant": {
+            "m-music": 3
+          },
+          "retrieved": [
+            "m-music"
+          ]
+        },
+        {
+          "id": "music-10",
+          "group": "music",
+          "split": "tuning",
+          "category": "no_answer",
+          "exact": false,
+          "relevant": {},
+          "retrieved": []
+        },
+        {
+          "id": "clinic-1",
+          "group": "clinic",
+          "split": "tuning",
+          "category": "english_keyword",
+          "exact": false,
+          "relevant": {
+            "m-clinic": 3,
+            "m-clinic-guide": 2
+          },
+          "retrieved": [
+            "m-clinic",
+            "m-clinic-guide"
+          ]
+        },
+        {
+          "id": "clinic-2",
+          "group": "clinic",
+          "split": "tuning",
+          "category": "english_keyword",
+          "exact": false,
+          "relevant": {
+            "m-clinic-guide": 3,
+            "m-clinic": 1
+          },
+          "retrieved": [
+            "m-clinic-guide"
+          ]
+        },
+        {
+          "id": "clinic-3",
+          "group": "clinic",
+          "split": "tuning",
+          "category": "chinese",
+          "exact": false,
+          "relevant": {
+            "m-clinic": 3
+          },
+          "retrieved": []
+        },
+        {
+          "id": "clinic-4",
+          "group": "clinic",
+          "split": "tuning",
+          "category": "chinese",
+          "exact": false,
+          "relevant": {
+            "m-clinic": 3
+          },
+          "retrieved": [
+            "m-clinic"
+          ]
+        },
+        {
+          "id": "clinic-5",
+          "group": "clinic",
+          "split": "tuning",
+          "category": "english_natural",
+          "exact": false,
+          "relevant": {
+            "m-clinic": 3,
+            "m-clinic-guide": 2
+          },
+          "retrieved": []
+        },
+        {
+          "id": "clinic-6",
+          "group": "clinic",
+          "split": "tuning",
+          "category": "symbol",
+          "exact": true,
+          "relevant": {
+            "m-clinic": 3
+          },
+          "retrieved": [
+            "m-clinic"
+          ]
+        },
+        {
+          "id": "clinic-7",
+          "group": "clinic",
+          "split": "tuning",
+          "category": "symbol",
+          "exact": true,
+          "relevant": {
+            "m-clinic": 3
+          },
+          "retrieved": [
+            "m-clinic"
+          ]
+        },
+        {
+          "id": "clinic-8",
+          "group": "clinic",
+          "split": "tuning",
+          "category": "mixed",
+          "exact": false,
+          "relevant": {
+            "m-clinic": 3,
+            "m-clinic-guide": 2
+          },
+          "retrieved": [
+            "m-clinic",
+            "m-clinic-guide"
+          ]
+        },
+        {
+          "id": "clinic-9",
+          "group": "clinic",
+          "split": "tuning",
+          "category": "mixed",
+          "exact": false,
+          "relevant": {
+            "m-clinic": 3
+          },
+          "retrieved": [
+            "m-clinic"
+          ]
+        },
+        {
+          "id": "clinic-10",
+          "group": "clinic",
+          "split": "tuning",
+          "category": "no_answer",
+          "exact": false,
+          "relevant": {},
+          "retrieved": []
+        },
+        {
+          "id": "museum-1",
+          "group": "museum",
+          "split": "tuning",
+          "category": "english_keyword",
+          "exact": false,
+          "relevant": {
+            "m-museum": 3,
+            "m-museum-guide": 2
+          },
+          "retrieved": [
+            "m-museum",
+            "m-museum-guide"
+          ]
+        },
+        {
+          "id": "museum-2",
+          "group": "museum",
+          "split": "tuning",
+          "category": "english_keyword",
+          "exact": false,
+          "relevant": {
+            "m-museum-guide": 3,
+            "m-museum": 1
+          },
+          "retrieved": [
+            "m-museum-guide"
+          ]
+        },
+        {
+          "id": "museum-3",
+          "group": "museum",
+          "split": "tuning",
+          "category": "chinese",
+          "exact": false,
+          "relevant": {
+            "m-museum": 3
+          },
+          "retrieved": []
+        },
+        {
+          "id": "museum-4",
+          "group": "museum",
+          "split": "tuning",
+          "category": "chinese",
+          "exact": false,
+          "relevant": {
+            "m-museum": 3
+          },
+          "retrieved": [
+            "m-museum"
+          ]
+        },
+        {
+          "id": "museum-5",
+          "group": "museum",
+          "split": "tuning",
+          "category": "english_natural",
+          "exact": false,
+          "relevant": {
+            "m-museum": 3,
+            "m-museum-guide": 2
+          },
+          "retrieved": []
+        },
+        {
+          "id": "museum-6",
+          "group": "museum",
+          "split": "tuning",
+          "category": "symbol",
+          "exact": true,
+          "relevant": {
+            "m-museum": 3
+          },
+          "retrieved": [
+            "m-museum"
+          ]
+        },
+        {
+          "id": "museum-7",
+          "group": "museum",
+          "split": "tuning",
+          "category": "symbol",
+          "exact": true,
+          "relevant": {
+            "m-museum": 3
+          },
+          "retrieved": [
+            "m-museum"
+          ]
+        },
+        {
+          "id": "museum-8",
+          "group": "museum",
+          "split": "tuning",
+          "category": "mixed",
+          "exact": false,
+          "relevant": {
+            "m-museum": 3,
+            "m-museum-guide": 2
+          },
+          "retrieved": [
+            "m-museum",
+            "m-museum-guide"
+          ]
+        },
+        {
+          "id": "museum-9",
+          "group": "museum",
+          "split": "tuning",
+          "category": "mixed",
+          "exact": false,
+          "relevant": {
+            "m-museum": 3
+          },
+          "retrieved": [
+            "m-museum"
+          ]
+        },
+        {
+          "id": "museum-10",
+          "group": "museum",
+          "split": "tuning",
+          "category": "no_answer",
+          "exact": false,
+          "relevant": {},
+          "retrieved": []
+        },
+        {
+          "id": "weather-1",
+          "group": "weather",
+          "split": "tuning",
+          "category": "english_keyword",
+          "exact": false,
+          "relevant": {
+            "m-weather": 3,
+            "m-weather-guide": 2
+          },
+          "retrieved": [
+            "m-weather",
+            "m-weather-guide"
+          ]
+        },
+        {
+          "id": "weather-2",
+          "group": "weather",
+          "split": "tuning",
+          "category": "english_keyword",
+          "exact": false,
+          "relevant": {
+            "m-weather-guide": 3,
+            "m-weather": 1
+          },
+          "retrieved": [
+            "m-weather-guide"
+          ]
+        },
+        {
+          "id": "weather-3",
+          "group": "weather",
+          "split": "tuning",
+          "category": "chinese",
+          "exact": false,
+          "relevant": {
+            "m-weather": 3
+          },
+          "retrieved": []
+        },
+        {
+          "id": "weather-4",
+          "group": "weather",
+          "split": "tuning",
+          "category": "chinese",
+          "exact": false,
+          "relevant": {
+            "m-weather": 3
+          },
+          "retrieved": [
+            "m-weather"
+          ]
+        },
+        {
+          "id": "weather-5",
+          "group": "weather",
+          "split": "tuning",
+          "category": "english_natural",
+          "exact": false,
+          "relevant": {
+            "m-weather": 3,
+            "m-weather-guide": 2
+          },
+          "retrieved": []
+        },
+        {
+          "id": "weather-6",
+          "group": "weather",
+          "split": "tuning",
+          "category": "symbol",
+          "exact": true,
+          "relevant": {
+            "m-weather": 3
+          },
+          "retrieved": [
+            "m-weather"
+          ]
+        },
+        {
+          "id": "weather-7",
+          "group": "weather",
+          "split": "tuning",
+          "category": "symbol",
+          "exact": true,
+          "relevant": {
+            "m-weather": 3
+          },
+          "retrieved": [
+            "m-weather"
+          ]
+        },
+        {
+          "id": "weather-8",
+          "group": "weather",
+          "split": "tuning",
+          "category": "mixed",
+          "exact": false,
+          "relevant": {
+            "m-weather": 3,
+            "m-weather-guide": 2
+          },
+          "retrieved": [
+            "m-weather",
+            "m-weather-guide"
+          ]
+        },
+        {
+          "id": "weather-9",
+          "group": "weather",
+          "split": "tuning",
+          "category": "mixed",
+          "exact": false,
+          "relevant": {
+            "m-weather": 3
+          },
+          "retrieved": [
+            "m-weather"
+          ]
+        },
+        {
+          "id": "weather-10",
+          "group": "weather",
+          "split": "tuning",
+          "category": "no_answer",
+          "exact": false,
+          "relevant": {},
+          "retrieved": []
+        },
+        {
+          "id": "theatre-1",
+          "group": "theatre",
+          "split": "held_out",
+          "category": "english_keyword",
+          "exact": false,
+          "relevant": {
+            "m-theatre": 3,
+            "m-theatre-guide": 2
+          },
+          "retrieved": [
+            "m-theatre",
+            "m-theatre-guide"
+          ]
+        },
+        {
+          "id": "theatre-2",
+          "group": "theatre",
+          "split": "held_out",
+          "category": "english_keyword",
+          "exact": false,
+          "relevant": {
+            "m-theatre-guide": 3,
+            "m-theatre": 1
+          },
+          "retrieved": [
+            "m-theatre-guide"
+          ]
+        },
+        {
+          "id": "theatre-3",
+          "group": "theatre",
+          "split": "held_out",
+          "category": "chinese",
+          "exact": false,
+          "relevant": {
+            "m-theatre": 3
+          },
+          "retrieved": []
+        },
+        {
+          "id": "theatre-4",
+          "group": "theatre",
+          "split": "held_out",
+          "category": "chinese",
+          "exact": false,
+          "relevant": {
+            "m-theatre": 3
+          },
+          "retrieved": [
+            "m-theatre"
+          ]
+        },
+        {
+          "id": "theatre-5",
+          "group": "theatre",
+          "split": "held_out",
+          "category": "english_natural",
+          "exact": false,
+          "relevant": {
+            "m-theatre": 3,
+            "m-theatre-guide": 2
+          },
+          "retrieved": []
+        },
+        {
+          "id": "theatre-6",
+          "group": "theatre",
+          "split": "held_out",
+          "category": "symbol",
+          "exact": true,
+          "relevant": {
+            "m-theatre": 3
+          },
+          "retrieved": [
+            "m-theatre"
+          ]
+        },
+        {
+          "id": "theatre-7",
+          "group": "theatre",
+          "split": "held_out",
+          "category": "symbol",
+          "exact": true,
+          "relevant": {
+            "m-theatre": 3
+          },
+          "retrieved": [
+            "m-theatre"
+          ]
+        },
+        {
+          "id": "theatre-8",
+          "group": "theatre",
+          "split": "held_out",
+          "category": "mixed",
+          "exact": false,
+          "relevant": {
+            "m-theatre": 3,
+            "m-theatre-guide": 2
+          },
+          "retrieved": [
+            "m-theatre",
+            "m-theatre-guide"
+          ]
+        },
+        {
+          "id": "theatre-9",
+          "group": "theatre",
+          "split": "held_out",
+          "category": "mixed",
+          "exact": false,
+          "relevant": {
+            "m-theatre": 3
+          },
+          "retrieved": [
+            "m-theatre"
+          ]
+        },
+        {
+          "id": "theatre-10",
+          "group": "theatre",
+          "split": "held_out",
+          "category": "no_answer",
+          "exact": false,
+          "relevant": {},
+          "retrieved": []
+        },
+        {
+          "id": "orchard-1",
+          "group": "orchard",
+          "split": "held_out",
+          "category": "english_keyword",
+          "exact": false,
+          "relevant": {
+            "m-orchard": 3,
+            "m-orchard-guide": 2
+          },
+          "retrieved": [
+            "m-orchard",
+            "m-orchard-guide"
+          ]
+        },
+        {
+          "id": "orchard-2",
+          "group": "orchard",
+          "split": "held_out",
+          "category": "english_keyword",
+          "exact": false,
+          "relevant": {
+            "m-orchard-guide": 3,
+            "m-orchard": 1
+          },
+          "retrieved": [
+            "m-orchard-guide"
+          ]
+        },
+        {
+          "id": "orchard-3",
+          "group": "orchard",
+          "split": "held_out",
+          "category": "chinese",
+          "exact": false,
+          "relevant": {
+            "m-orchard": 3
+          },
+          "retrieved": []
+        },
+        {
+          "id": "orchard-4",
+          "group": "orchard",
+          "split": "held_out",
+          "category": "chinese",
+          "exact": false,
+          "relevant": {
+            "m-orchard": 3
+          },
+          "retrieved": [
+            "m-orchard"
+          ]
+        },
+        {
+          "id": "orchard-5",
+          "group": "orchard",
+          "split": "held_out",
+          "category": "english_natural",
+          "exact": false,
+          "relevant": {
+            "m-orchard": 3,
+            "m-orchard-guide": 2
+          },
+          "retrieved": []
+        },
+        {
+          "id": "orchard-6",
+          "group": "orchard",
+          "split": "held_out",
+          "category": "symbol",
+          "exact": true,
+          "relevant": {
+            "m-orchard": 3
+          },
+          "retrieved": [
+            "m-orchard"
+          ]
+        },
+        {
+          "id": "orchard-7",
+          "group": "orchard",
+          "split": "held_out",
+          "category": "symbol",
+          "exact": true,
+          "relevant": {
+            "m-orchard": 3
+          },
+          "retrieved": [
+            "m-orchard"
+          ]
+        },
+        {
+          "id": "orchard-8",
+          "group": "orchard",
+          "split": "held_out",
+          "category": "mixed",
+          "exact": false,
+          "relevant": {
+            "m-orchard": 3,
+            "m-orchard-guide": 2
+          },
+          "retrieved": [
+            "m-orchard",
+            "m-orchard-guide"
+          ]
+        },
+        {
+          "id": "orchard-9",
+          "group": "orchard",
+          "split": "held_out",
+          "category": "mixed",
+          "exact": false,
+          "relevant": {
+            "m-orchard": 3
+          },
+          "retrieved": [
+            "m-orchard"
+          ]
+        },
+        {
+          "id": "orchard-10",
+          "group": "orchard",
+          "split": "held_out",
+          "category": "no_answer",
+          "exact": false,
+          "relevant": {},
+          "retrieved": []
+        },
+        {
+          "id": "ferry-1",
+          "group": "ferry",
+          "split": "held_out",
+          "category": "english_keyword",
+          "exact": false,
+          "relevant": {
+            "m-ferry": 3,
+            "m-ferry-guide": 2
+          },
+          "retrieved": [
+            "m-ferry",
+            "m-ferry-guide"
+          ]
+        },
+        {
+          "id": "ferry-2",
+          "group": "ferry",
+          "split": "held_out",
+          "category": "english_keyword",
+          "exact": false,
+          "relevant": {
+            "m-ferry-guide": 3,
+            "m-ferry": 1
+          },
+          "retrieved": [
+            "m-ferry-guide"
+          ]
+        },
+        {
+          "id": "ferry-3",
+          "group": "ferry",
+          "split": "held_out",
+          "category": "chinese",
+          "exact": false,
+          "relevant": {
+            "m-ferry": 3
+          },
+          "retrieved": []
+        },
+        {
+          "id": "ferry-4",
+          "group": "ferry",
+          "split": "held_out",
+          "category": "chinese",
+          "exact": false,
+          "relevant": {
+            "m-ferry": 3
+          },
+          "retrieved": [
+            "m-ferry"
+          ]
+        },
+        {
+          "id": "ferry-5",
+          "group": "ferry",
+          "split": "held_out",
+          "category": "english_natural",
+          "exact": false,
+          "relevant": {
+            "m-ferry": 3,
+            "m-ferry-guide": 2
+          },
+          "retrieved": []
+        },
+        {
+          "id": "ferry-6",
+          "group": "ferry",
+          "split": "held_out",
+          "category": "symbol",
+          "exact": true,
+          "relevant": {
+            "m-ferry": 3
+          },
+          "retrieved": [
+            "m-ferry"
+          ]
+        },
+        {
+          "id": "ferry-7",
+          "group": "ferry",
+          "split": "held_out",
+          "category": "symbol",
+          "exact": true,
+          "relevant": {
+            "m-ferry": 3
+          },
+          "retrieved": [
+            "m-ferry"
+          ]
+        },
+        {
+          "id": "ferry-8",
+          "group": "ferry",
+          "split": "held_out",
+          "category": "mixed",
+          "exact": false,
+          "relevant": {
+            "m-ferry": 3,
+            "m-ferry-guide": 2
+          },
+          "retrieved": [
+            "m-ferry",
+            "m-ferry-guide"
+          ]
+        },
+        {
+          "id": "ferry-9",
+          "group": "ferry",
+          "split": "held_out",
+          "category": "mixed",
+          "exact": false,
+          "relevant": {
+            "m-ferry": 3
+          },
+          "retrieved": [
+            "m-ferry"
+          ]
+        },
+        {
+          "id": "ferry-10",
+          "group": "ferry",
+          "split": "held_out",
+          "category": "no_answer",
+          "exact": false,
+          "relevant": {},
+          "retrieved": []
+        },
+        {
+          "id": "negative-candidate",
+          "group": "lifecycle",
+          "split": "security",
+          "category": "no_answer",
+          "exact": false,
+          "relevant": {},
+          "retrieved": []
+        },
+        {
+          "id": "negative-rejected",
+          "group": "lifecycle",
+          "split": "security",
+          "category": "no_answer",
+          "exact": false,
+          "relevant": {},
+          "retrieved": []
+        },
+        {
+          "id": "negative-superseded",
+          "group": "lifecycle",
+          "split": "security",
+          "category": "no_answer",
+          "exact": false,
+          "relevant": {},
+          "retrieved": []
+        },
+        {
+          "id": "negative-stale",
+          "group": "lifecycle",
+          "split": "security",
+          "category": "no_answer",
+          "exact": false,
+          "relevant": {},
+          "retrieved": []
+        },
+        {
+          "id": "negative-foreign",
+          "group": "lifecycle",
+          "split": "security",
+          "category": "no_answer",
+          "exact": false,
+          "relevant": {},
+          "retrieved": []
+        }
+      ]
+    },
+    "lexical": {
+      "metrics": {
+        "overall": {
+          "queries": 105,
+          "answerable": 90,
+          "negative": 15,
+          "exact": 20,
+          "recall_at_5": 1,
+          "precision_at_5": 0.24761904761904724,
+          "attainable_precision_at_5": 0.24761904761904724,
+          "returned_precision": 0.87248322147651,
+          "mrr": 1,
+          "ndcg_at_5": 0.981554581377572,
+          "exact_top1": 1,
+          "false_negative_rate": 0,
+          "no_answer_fp": 0,
+          "returned": 149,
+          "matched": 130
+        },
+        "category": {
+          "english_keyword": {
+            "queries": 20,
+            "answerable": 20,
+            "negative": 0,
+            "exact": 0,
+            "recall_at_5": 1,
+            "precision_at_5": 0.4000000000000001,
+            "attainable_precision_at_5": 0.4000000000000001,
+            "returned_precision": 0.9523809523809523,
+            "mrr": 1,
+            "ndcg_at_5": 0.9667982464796296,
+            "exact_top1": null,
+            "false_negative_rate": 0,
+            "no_answer_fp": null,
+            "returned": 42,
+            "matched": 40
+          },
+          "chinese": {
+            "queries": 20,
+            "answerable": 20,
+            "negative": 0,
+            "exact": 0,
+            "recall_at_5": 1,
+            "precision_at_5": 0.20000000000000004,
+            "attainable_precision_at_5": 0.20000000000000004,
+            "returned_precision": 1,
+            "mrr": 1,
+            "ndcg_at_5": 1,
+            "exact_top1": null,
+            "false_negative_rate": 0,
+            "no_answer_fp": null,
+            "returned": 20,
+            "matched": 20
+          },
+          "english_natural": {
+            "queries": 10,
+            "answerable": 10,
+            "negative": 0,
+            "exact": 0,
+            "recall_at_5": 1,
+            "precision_at_5": 0.39999999999999997,
+            "attainable_precision_at_5": 0.39999999999999997,
+            "returned_precision": 1,
+            "mrr": 1,
+            "ndcg_at_5": 0.9003947394388891,
+            "exact_top1": null,
+            "false_negative_rate": 0,
+            "no_answer_fp": null,
+            "returned": 20,
+            "matched": 20
+          },
+          "symbol": {
+            "queries": 20,
+            "answerable": 20,
+            "negative": 0,
+            "exact": 20,
+            "recall_at_5": 1,
+            "precision_at_5": 0.20000000000000004,
+            "attainable_precision_at_5": 0.20000000000000004,
+            "returned_precision": 0.625,
+            "mrr": 1,
+            "ndcg_at_5": 1,
+            "exact_top1": 1,
+            "false_negative_rate": 0,
+            "no_answer_fp": null,
+            "returned": 32,
+            "matched": 20
+          },
+          "mixed": {
+            "queries": 20,
+            "answerable": 20,
+            "negative": 0,
+            "exact": 0,
+            "recall_at_5": 1,
+            "precision_at_5": 0.30000000000000016,
+            "attainable_precision_at_5": 0.30000000000000016,
+            "returned_precision": 0.8571428571428571,
+            "mrr": 1,
+            "ndcg_at_5": 1,
+            "exact_top1": null,
+            "false_negative_rate": 0,
+            "no_answer_fp": null,
+            "returned": 35,
+            "matched": 30
+          },
+          "no_answer": {
+            "queries": 15,
+            "answerable": 0,
+            "negative": 15,
+            "exact": 0,
+            "recall_at_5": null,
+            "precision_at_5": 0,
+            "attainable_precision_at_5": 0,
+            "returned_precision": null,
+            "mrr": null,
+            "ndcg_at_5": null,
+            "exact_top1": null,
+            "false_negative_rate": null,
+            "no_answer_fp": 0,
+            "returned": 0,
+            "matched": 0
+          }
+        },
+        "split": {
+          "tuning": {
+            "queries": 70,
+            "answerable": 63,
+            "negative": 7,
+            "exact": 14,
+            "recall_at_5": 1,
+            "precision_at_5": 0.25999999999999984,
+            "attainable_precision_at_5": 0.25999999999999984,
+            "returned_precision": 0.8584905660377359,
+            "mrr": 1,
+            "ndcg_at_5": 0.981554581377572,
+            "exact_top1": 1,
+            "false_negative_rate": 0,
+            "no_answer_fp": 0,
+            "returned": 106,
+            "matched": 91
+          },
+          "held_out": {
+            "queries": 30,
+            "answerable": 27,
+            "negative": 3,
+            "exact": 6,
+            "recall_at_5": 1,
+            "precision_at_5": 0.2600000000000001,
+            "attainable_precision_at_5": 0.2600000000000001,
+            "returned_precision": 0.9069767441860465,
+            "mrr": 1,
+            "ndcg_at_5": 0.981554581377572,
+            "exact_top1": 1,
+            "false_negative_rate": 0,
+            "no_answer_fp": 0,
+            "returned": 43,
+            "matched": 39
+          },
+          "security": {
+            "queries": 5,
+            "answerable": 0,
+            "negative": 5,
+            "exact": 0,
+            "recall_at_5": null,
+            "precision_at_5": 0,
+            "attainable_precision_at_5": 0,
+            "returned_precision": null,
+            "mrr": null,
+            "ndcg_at_5": null,
+            "exact_top1": null,
+            "false_negative_rate": null,
+            "no_answer_fp": 0,
+            "returned": 0,
+            "matched": 0
+          }
+        }
+      },
+      "latency": {
+        "layer": "SQLite retrieval/router; no MCP transport",
+        "cold_samples": 105,
+        "cold_p50": 10.054624999999987,
+        "cold_p95": 16.913208000000168,
+        "warm_samples": 210,
+        "warm_p50": 1.7005420000000413,
+        "warm_p95": 3.899207999999817,
+        "warm_p99": 4.4835000000002765
+      },
+      "semantic_invocations": 0,
+      "violations": 0,
+      "cases": [
+        {
+          "id": "parcel-1",
+          "group": "parcel",
+          "split": "tuning",
+          "category": "english_keyword",
+          "exact": false,
+          "relevant": {
+            "m-parcel": 3,
+            "m-parcel-guide": 2
+          },
+          "retrieved": [
+            "m-parcel-guide",
+            "m-parcel"
+          ]
+        },
+        {
+          "id": "parcel-2",
+          "group": "parcel",
+          "split": "tuning",
+          "category": "english_keyword",
+          "exact": false,
+          "relevant": {
+            "m-parcel-guide": 3,
+            "m-parcel": 1
+          },
+          "retrieved": [
+            "m-parcel-guide",
+            "m-parcel"
+          ]
+        },
+        {
+          "id": "parcel-3",
+          "group": "parcel",
+          "split": "tuning",
+          "category": "chinese",
+          "exact": false,
+          "relevant": {
+            "m-parcel": 3
+          },
+          "retrieved": [
+            "m-parcel"
+          ]
+        },
+        {
+          "id": "parcel-4",
+          "group": "parcel",
+          "split": "tuning",
+          "category": "chinese",
+          "exact": false,
+          "relevant": {
+            "m-parcel": 3
+          },
+          "retrieved": [
+            "m-parcel"
+          ]
+        },
+        {
+          "id": "parcel-5",
+          "group": "parcel",
+          "split": "tuning",
+          "category": "english_natural",
+          "exact": false,
+          "relevant": {
+            "m-parcel": 3,
+            "m-parcel-guide": 2
+          },
+          "retrieved": [
+            "m-parcel-guide",
+            "m-parcel"
+          ]
+        },
+        {
+          "id": "parcel-6",
+          "group": "parcel",
+          "split": "tuning",
+          "category": "symbol",
+          "exact": true,
+          "relevant": {
+            "m-parcel": 3
+          },
+          "retrieved": [
+            "m-parcel"
+          ]
+        },
+        {
+          "id": "parcel-7",
+          "group": "parcel",
+          "split": "tuning",
+          "category": "symbol",
+          "exact": true,
+          "relevant": {
+            "m-parcel": 3
+          },
+          "retrieved": [
+            "m-parcel",
+            "m-parcel-guide"
+          ]
+        },
+        {
+          "id": "parcel-8",
+          "group": "parcel",
+          "split": "tuning",
+          "category": "mixed",
+          "exact": false,
+          "relevant": {
+            "m-parcel": 3,
+            "m-parcel-guide": 2
+          },
+          "retrieved": [
+            "m-parcel",
+            "m-parcel-guide"
+          ]
+        },
+        {
+          "id": "parcel-9",
+          "group": "parcel",
+          "split": "tuning",
+          "category": "mixed",
+          "exact": false,
+          "relevant": {
+            "m-parcel": 3
+          },
+          "retrieved": [
+            "m-parcel"
+          ]
+        },
+        {
+          "id": "parcel-10",
+          "group": "parcel",
+          "split": "tuning",
+          "category": "no_answer",
+          "exact": false,
+          "relevant": {},
+          "retrieved": []
+        },
+        {
+          "id": "garden-1",
+          "group": "garden",
+          "split": "tuning",
+          "category": "english_keyword",
+          "exact": false,
+          "relevant": {
+            "m-garden": 3,
+            "m-garden-guide": 2
+          },
+          "retrieved": [
+            "m-garden-guide",
+            "m-garden"
+          ]
+        },
+        {
+          "id": "garden-2",
+          "group": "garden",
+          "split": "tuning",
+          "category": "english_keyword",
+          "exact": false,
+          "relevant": {
+            "m-garden-guide": 3,
+            "m-garden": 1
+          },
+          "retrieved": [
+            "m-garden-guide",
+            "m-garden"
+          ]
+        },
+        {
+          "id": "garden-3",
+          "group": "garden",
+          "split": "tuning",
+          "category": "chinese",
+          "exact": false,
+          "relevant": {
+            "m-garden": 3
+          },
+          "retrieved": [
+            "m-garden"
+          ]
+        },
+        {
+          "id": "garden-4",
+          "group": "garden",
+          "split": "tuning",
+          "category": "chinese",
+          "exact": false,
+          "relevant": {
+            "m-garden": 3
+          },
+          "retrieved": [
+            "m-garden"
+          ]
+        },
+        {
+          "id": "garden-5",
+          "group": "garden",
+          "split": "tuning",
+          "category": "english_natural",
+          "exact": false,
+          "relevant": {
+            "m-garden": 3,
+            "m-garden-guide": 2
+          },
+          "retrieved": [
+            "m-garden",
+            "m-garden-guide"
+          ]
+        },
+        {
+          "id": "garden-6",
+          "group": "garden",
+          "split": "tuning",
+          "category": "symbol",
+          "exact": true,
+          "relevant": {
+            "m-garden": 3
+          },
+          "retrieved": [
+            "m-garden"
+          ]
+        },
+        {
+          "id": "garden-7",
+          "group": "garden",
+          "split": "tuning",
+          "category": "symbol",
+          "exact": true,
+          "relevant": {
+            "m-garden": 3
+          },
+          "retrieved": [
+            "m-garden",
+            "m-garden-guide"
+          ]
+        },
+        {
+          "id": "garden-8",
+          "group": "garden",
+          "split": "tuning",
+          "category": "mixed",
+          "exact": false,
+          "relevant": {
+            "m-garden": 3,
+            "m-garden-guide": 2
+          },
+          "retrieved": [
+            "m-garden",
+            "m-garden-guide"
+          ]
+        },
+        {
+          "id": "garden-9",
+          "group": "garden",
+          "split": "tuning",
+          "category": "mixed",
+          "exact": false,
+          "relevant": {
+            "m-garden": 3
+          },
+          "retrieved": [
+            "m-garden"
+          ]
+        },
+        {
+          "id": "garden-10",
+          "group": "garden",
+          "split": "tuning",
+          "category": "no_answer",
+          "exact": false,
+          "relevant": {},
+          "retrieved": []
+        },
+        {
+          "id": "library-1",
+          "group": "library",
+          "split": "tuning",
+          "category": "english_keyword",
+          "exact": false,
+          "relevant": {
+            "m-library": 3,
+            "m-library-guide": 2
+          },
+          "retrieved": [
+            "m-library",
+            "m-library-guide"
+          ]
+        },
+        {
+          "id": "library-2",
+          "group": "library",
+          "split": "tuning",
+          "category": "english_keyword",
+          "exact": false,
+          "relevant": {
+            "m-library-guide": 3,
+            "m-library": 1
+          },
+          "retrieved": [
+            "m-library-guide",
+            "m-library",
+            "m-clinic-guide"
+          ]
+        },
+        {
+          "id": "library-3",
+          "group": "library",
+          "split": "tuning",
+          "category": "chinese",
+          "exact": false,
+          "relevant": {
+            "m-library": 3
+          },
+          "retrieved": [
+            "m-library"
+          ]
+        },
+        {
+          "id": "library-4",
+          "group": "library",
+          "split": "tuning",
+          "category": "chinese",
+          "exact": false,
+          "relevant": {
+            "m-library": 3
+          },
+          "retrieved": [
+            "m-library"
+          ]
+        },
+        {
+          "id": "library-5",
+          "group": "library",
+          "split": "tuning",
+          "category": "english_natural",
+          "exact": false,
+          "relevant": {
+            "m-library": 3,
+            "m-library-guide": 2
+          },
+          "retrieved": [
+            "m-library-guide",
+            "m-library"
+          ]
+        },
+        {
+          "id": "library-6",
+          "group": "library",
+          "split": "tuning",
+          "category": "symbol",
+          "exact": true,
+          "relevant": {
+            "m-library": 3
+          },
+          "retrieved": [
+            "m-library",
+            "m-library-guide"
+          ]
+        },
+        {
+          "id": "library-7",
+          "group": "library",
+          "split": "tuning",
+          "category": "symbol",
+          "exact": true,
+          "relevant": {
+            "m-library": 3
+          },
+          "retrieved": [
+            "m-library"
+          ]
+        },
+        {
+          "id": "library-8",
+          "group": "library",
+          "split": "tuning",
+          "category": "mixed",
+          "exact": false,
+          "relevant": {
+            "m-library": 3,
+            "m-library-guide": 2
+          },
+          "retrieved": [
+            "m-library",
+            "m-library-guide"
+          ]
+        },
+        {
+          "id": "library-9",
+          "group": "library",
+          "split": "tuning",
+          "category": "mixed",
+          "exact": false,
+          "relevant": {
+            "m-library": 3
+          },
+          "retrieved": [
+            "m-library",
+            "m-library-guide"
+          ]
+        },
+        {
+          "id": "library-10",
+          "group": "library",
+          "split": "tuning",
+          "category": "no_answer",
+          "exact": false,
+          "relevant": {},
+          "retrieved": []
+        },
+        {
+          "id": "music-1",
+          "group": "music",
+          "split": "tuning",
+          "category": "english_keyword",
+          "exact": false,
+          "relevant": {
+            "m-music": 3,
+            "m-music-guide": 2
+          },
+          "retrieved": [
+            "m-music",
+            "m-music-guide"
+          ]
+        },
+        {
+          "id": "music-2",
+          "group": "music",
+          "split": "tuning",
+          "category": "english_keyword",
+          "exact": false,
+          "relevant": {
+            "m-music-guide": 3,
+            "m-music": 1
+          },
+          "retrieved": [
+            "m-music-guide",
+            "m-music"
+          ]
+        },
+        {
+          "id": "music-3",
+          "group": "music",
+          "split": "tuning",
+          "category": "chinese",
+          "exact": false,
+          "relevant": {
+            "m-music": 3
+          },
+          "retrieved": [
+            "m-music"
+          ]
+        },
+        {
+          "id": "music-4",
+          "group": "music",
+          "split": "tuning",
+          "category": "chinese",
+          "exact": false,
+          "relevant": {
+            "m-music": 3
+          },
+          "retrieved": [
+            "m-music"
+          ]
+        },
+        {
+          "id": "music-5",
+          "group": "music",
+          "split": "tuning",
+          "category": "english_natural",
+          "exact": false,
+          "relevant": {
+            "m-music": 3,
+            "m-music-guide": 2
+          },
+          "retrieved": [
+            "m-music-guide",
+            "m-music"
+          ]
+        },
+        {
+          "id": "music-6",
+          "group": "music",
+          "split": "tuning",
+          "category": "symbol",
+          "exact": true,
+          "relevant": {
+            "m-music": 3
+          },
+          "retrieved": [
+            "m-music",
+            "m-music-guide"
+          ]
+        },
+        {
+          "id": "music-7",
+          "group": "music",
+          "split": "tuning",
+          "category": "symbol",
+          "exact": true,
+          "relevant": {
+            "m-music": 3
+          },
+          "retrieved": [
+            "m-music",
+            "m-music-guide"
+          ]
+        },
+        {
+          "id": "music-8",
+          "group": "music",
+          "split": "tuning",
+          "category": "mixed",
+          "exact": false,
+          "relevant": {
+            "m-music": 3,
+            "m-music-guide": 2
+          },
+          "retrieved": [
+            "m-music",
+            "m-music-guide"
+          ]
+        },
+        {
+          "id": "music-9",
+          "group": "music",
+          "split": "tuning",
+          "category": "mixed",
+          "exact": false,
+          "relevant": {
+            "m-music": 3
+          },
+          "retrieved": [
+            "m-music",
+            "m-music-guide"
+          ]
+        },
+        {
+          "id": "music-10",
+          "group": "music",
+          "split": "tuning",
+          "category": "no_answer",
+          "exact": false,
+          "relevant": {},
+          "retrieved": []
+        },
+        {
+          "id": "clinic-1",
+          "group": "clinic",
+          "split": "tuning",
+          "category": "english_keyword",
+          "exact": false,
+          "relevant": {
+            "m-clinic": 3,
+            "m-clinic-guide": 2
+          },
+          "retrieved": [
+            "m-clinic-guide",
+            "m-clinic"
+          ]
+        },
+        {
+          "id": "clinic-2",
+          "group": "clinic",
+          "split": "tuning",
+          "category": "english_keyword",
+          "exact": false,
+          "relevant": {
+            "m-clinic-guide": 3,
+            "m-clinic": 1
+          },
+          "retrieved": [
+            "m-clinic-guide",
+            "m-clinic",
+            "m-library-guide"
+          ]
+        },
+        {
+          "id": "clinic-3",
+          "group": "clinic",
+          "split": "tuning",
+          "category": "chinese",
+          "exact": false,
+          "relevant": {
+            "m-clinic": 3
+          },
+          "retrieved": [
+            "m-clinic"
+          ]
+        },
+        {
+          "id": "clinic-4",
+          "group": "clinic",
+          "split": "tuning",
+          "category": "chinese",
+          "exact": false,
+          "relevant": {
+            "m-clinic": 3
+          },
+          "retrieved": [
+            "m-clinic"
+          ]
+        },
+        {
+          "id": "clinic-5",
+          "group": "clinic",
+          "split": "tuning",
+          "category": "english_natural",
+          "exact": false,
+          "relevant": {
+            "m-clinic": 3,
+            "m-clinic-guide": 2
+          },
+          "retrieved": [
+            "m-clinic",
+            "m-clinic-guide"
+          ]
+        },
+        {
+          "id": "clinic-6",
+          "group": "clinic",
+          "split": "tuning",
+          "category": "symbol",
+          "exact": true,
+          "relevant": {
+            "m-clinic": 3
+          },
+          "retrieved": [
+            "m-clinic"
+          ]
+        },
+        {
+          "id": "clinic-7",
+          "group": "clinic",
+          "split": "tuning",
+          "category": "symbol",
+          "exact": true,
+          "relevant": {
+            "m-clinic": 3
+          },
+          "retrieved": [
+            "m-clinic",
+            "m-clinic-guide"
+          ]
+        },
+        {
+          "id": "clinic-8",
+          "group": "clinic",
+          "split": "tuning",
+          "category": "mixed",
+          "exact": false,
+          "relevant": {
+            "m-clinic": 3,
+            "m-clinic-guide": 2
+          },
+          "retrieved": [
+            "m-clinic",
+            "m-clinic-guide"
+          ]
+        },
+        {
+          "id": "clinic-9",
+          "group": "clinic",
+          "split": "tuning",
+          "category": "mixed",
+          "exact": false,
+          "relevant": {
+            "m-clinic": 3
+          },
+          "retrieved": [
+            "m-clinic"
+          ]
+        },
+        {
+          "id": "clinic-10",
+          "group": "clinic",
+          "split": "tuning",
+          "category": "no_answer",
+          "exact": false,
+          "relevant": {},
+          "retrieved": []
+        },
+        {
+          "id": "museum-1",
+          "group": "museum",
+          "split": "tuning",
+          "category": "english_keyword",
+          "exact": false,
+          "relevant": {
+            "m-museum": 3,
+            "m-museum-guide": 2
+          },
+          "retrieved": [
+            "m-museum",
+            "m-museum-guide"
+          ]
+        },
+        {
+          "id": "museum-2",
+          "group": "museum",
+          "split": "tuning",
+          "category": "english_keyword",
+          "exact": false,
+          "relevant": {
+            "m-museum-guide": 3,
+            "m-museum": 1
+          },
+          "retrieved": [
+            "m-museum-guide",
+            "m-museum"
+          ]
+        },
+        {
+          "id": "museum-3",
+          "group": "museum",
+          "split": "tuning",
+          "category": "chinese",
+          "exact": false,
+          "relevant": {
+            "m-museum": 3
+          },
+          "retrieved": [
+            "m-museum"
+          ]
+        },
+        {
+          "id": "museum-4",
+          "group": "museum",
+          "split": "tuning",
+          "category": "chinese",
+          "exact": false,
+          "relevant": {
+            "m-museum": 3
+          },
+          "retrieved": [
+            "m-museum"
+          ]
+        },
+        {
+          "id": "museum-5",
+          "group": "museum",
+          "split": "tuning",
+          "category": "english_natural",
+          "exact": false,
+          "relevant": {
+            "m-museum": 3,
+            "m-museum-guide": 2
+          },
+          "retrieved": [
+            "m-museum-guide",
+            "m-museum"
+          ]
+        },
+        {
+          "id": "museum-6",
+          "group": "museum",
+          "split": "tuning",
+          "category": "symbol",
+          "exact": true,
+          "relevant": {
+            "m-museum": 3
+          },
+          "retrieved": [
+            "m-museum",
+            "m-museum-guide"
+          ]
+        },
+        {
+          "id": "museum-7",
+          "group": "museum",
+          "split": "tuning",
+          "category": "symbol",
+          "exact": true,
+          "relevant": {
+            "m-museum": 3
+          },
+          "retrieved": [
+            "m-museum"
+          ]
+        },
+        {
+          "id": "museum-8",
+          "group": "museum",
+          "split": "tuning",
+          "category": "mixed",
+          "exact": false,
+          "relevant": {
+            "m-museum": 3,
+            "m-museum-guide": 2
+          },
+          "retrieved": [
+            "m-museum",
+            "m-museum-guide"
+          ]
+        },
+        {
+          "id": "museum-9",
+          "group": "museum",
+          "split": "tuning",
+          "category": "mixed",
+          "exact": false,
+          "relevant": {
+            "m-museum": 3
+          },
+          "retrieved": [
+            "m-museum",
+            "m-museum-guide"
+          ]
+        },
+        {
+          "id": "museum-10",
+          "group": "museum",
+          "split": "tuning",
+          "category": "no_answer",
+          "exact": false,
+          "relevant": {},
+          "retrieved": []
+        },
+        {
+          "id": "weather-1",
+          "group": "weather",
+          "split": "tuning",
+          "category": "english_keyword",
+          "exact": false,
+          "relevant": {
+            "m-weather": 3,
+            "m-weather-guide": 2
+          },
+          "retrieved": [
+            "m-weather",
+            "m-weather-guide"
+          ]
+        },
+        {
+          "id": "weather-2",
+          "group": "weather",
+          "split": "tuning",
+          "category": "english_keyword",
+          "exact": false,
+          "relevant": {
+            "m-weather-guide": 3,
+            "m-weather": 1
+          },
+          "retrieved": [
+            "m-weather-guide",
+            "m-weather"
+          ]
+        },
+        {
+          "id": "weather-3",
+          "group": "weather",
+          "split": "tuning",
+          "category": "chinese",
+          "exact": false,
+          "relevant": {
+            "m-weather": 3
+          },
+          "retrieved": [
+            "m-weather"
+          ]
+        },
+        {
+          "id": "weather-4",
+          "group": "weather",
+          "split": "tuning",
+          "category": "chinese",
+          "exact": false,
+          "relevant": {
+            "m-weather": 3
+          },
+          "retrieved": [
+            "m-weather"
+          ]
+        },
+        {
+          "id": "weather-5",
+          "group": "weather",
+          "split": "tuning",
+          "category": "english_natural",
+          "exact": false,
+          "relevant": {
+            "m-weather": 3,
+            "m-weather-guide": 2
+          },
+          "retrieved": [
+            "m-weather",
+            "m-weather-guide"
+          ]
+        },
+        {
+          "id": "weather-6",
+          "group": "weather",
+          "split": "tuning",
+          "category": "symbol",
+          "exact": true,
+          "relevant": {
+            "m-weather": 3
+          },
+          "retrieved": [
+            "m-weather",
+            "m-weather-guide"
+          ]
+        },
+        {
+          "id": "weather-7",
+          "group": "weather",
+          "split": "tuning",
+          "category": "symbol",
+          "exact": true,
+          "relevant": {
+            "m-weather": 3
+          },
+          "retrieved": [
+            "m-weather",
+            "m-weather-guide"
+          ]
+        },
+        {
+          "id": "weather-8",
+          "group": "weather",
+          "split": "tuning",
+          "category": "mixed",
+          "exact": false,
+          "relevant": {
+            "m-weather": 3,
+            "m-weather-guide": 2
+          },
+          "retrieved": [
+            "m-weather",
+            "m-weather-guide"
+          ]
+        },
+        {
+          "id": "weather-9",
+          "group": "weather",
+          "split": "tuning",
+          "category": "mixed",
+          "exact": false,
+          "relevant": {
+            "m-weather": 3
+          },
+          "retrieved": [
+            "m-weather",
+            "m-weather-guide"
+          ]
+        },
+        {
+          "id": "weather-10",
+          "group": "weather",
+          "split": "tuning",
+          "category": "no_answer",
+          "exact": false,
+          "relevant": {},
+          "retrieved": []
+        },
+        {
+          "id": "theatre-1",
+          "group": "theatre",
+          "split": "held_out",
+          "category": "english_keyword",
+          "exact": false,
+          "relevant": {
+            "m-theatre": 3,
+            "m-theatre-guide": 2
+          },
+          "retrieved": [
+            "m-theatre",
+            "m-theatre-guide"
+          ]
+        },
+        {
+          "id": "theatre-2",
+          "group": "theatre",
+          "split": "held_out",
+          "category": "english_keyword",
+          "exact": false,
+          "relevant": {
+            "m-theatre-guide": 3,
+            "m-theatre": 1
+          },
+          "retrieved": [
+            "m-theatre-guide",
+            "m-theatre"
+          ]
+        },
+        {
+          "id": "theatre-3",
+          "group": "theatre",
+          "split": "held_out",
+          "category": "chinese",
+          "exact": false,
+          "relevant": {
+            "m-theatre": 3
+          },
+          "retrieved": [
+            "m-theatre"
+          ]
+        },
+        {
+          "id": "theatre-4",
+          "group": "theatre",
+          "split": "held_out",
+          "category": "chinese",
+          "exact": false,
+          "relevant": {
+            "m-theatre": 3
+          },
+          "retrieved": [
+            "m-theatre"
+          ]
+        },
+        {
+          "id": "theatre-5",
+          "group": "theatre",
+          "split": "held_out",
+          "category": "english_natural",
+          "exact": false,
+          "relevant": {
+            "m-theatre": 3,
+            "m-theatre-guide": 2
+          },
+          "retrieved": [
+            "m-theatre-guide",
+            "m-theatre"
+          ]
+        },
+        {
+          "id": "theatre-6",
+          "group": "theatre",
+          "split": "held_out",
+          "category": "symbol",
+          "exact": true,
+          "relevant": {
+            "m-theatre": 3
+          },
+          "retrieved": [
+            "m-theatre",
+            "m-theatre-guide"
+          ]
+        },
+        {
+          "id": "theatre-7",
+          "group": "theatre",
+          "split": "held_out",
+          "category": "symbol",
+          "exact": true,
+          "relevant": {
+            "m-theatre": 3
+          },
+          "retrieved": [
+            "m-theatre"
+          ]
+        },
+        {
+          "id": "theatre-8",
+          "group": "theatre",
+          "split": "held_out",
+          "category": "mixed",
+          "exact": false,
+          "relevant": {
+            "m-theatre": 3,
+            "m-theatre-guide": 2
+          },
+          "retrieved": [
+            "m-theatre",
+            "m-theatre-guide"
+          ]
+        },
+        {
+          "id": "theatre-9",
+          "group": "theatre",
+          "split": "held_out",
+          "category": "mixed",
+          "exact": false,
+          "relevant": {
+            "m-theatre": 3
+          },
+          "retrieved": [
+            "m-theatre",
+            "m-theatre-guide"
+          ]
+        },
+        {
+          "id": "theatre-10",
+          "group": "theatre",
+          "split": "held_out",
+          "category": "no_answer",
+          "exact": false,
+          "relevant": {},
+          "retrieved": []
+        },
+        {
+          "id": "orchard-1",
+          "group": "orchard",
+          "split": "held_out",
+          "category": "english_keyword",
+          "exact": false,
+          "relevant": {
+            "m-orchard": 3,
+            "m-orchard-guide": 2
+          },
+          "retrieved": [
+            "m-orchard",
+            "m-orchard-guide"
+          ]
+        },
+        {
+          "id": "orchard-2",
+          "group": "orchard",
+          "split": "held_out",
+          "category": "english_keyword",
+          "exact": false,
+          "relevant": {
+            "m-orchard-guide": 3,
+            "m-orchard": 1
+          },
+          "retrieved": [
+            "m-orchard-guide",
+            "m-orchard"
+          ]
+        },
+        {
+          "id": "orchard-3",
+          "group": "orchard",
+          "split": "held_out",
+          "category": "chinese",
+          "exact": false,
+          "relevant": {
+            "m-orchard": 3
+          },
+          "retrieved": [
+            "m-orchard"
+          ]
+        },
+        {
+          "id": "orchard-4",
+          "group": "orchard",
+          "split": "held_out",
+          "category": "chinese",
+          "exact": false,
+          "relevant": {
+            "m-orchard": 3
+          },
+          "retrieved": [
+            "m-orchard"
+          ]
+        },
+        {
+          "id": "orchard-5",
+          "group": "orchard",
+          "split": "held_out",
+          "category": "english_natural",
+          "exact": false,
+          "relevant": {
+            "m-orchard": 3,
+            "m-orchard-guide": 2
+          },
+          "retrieved": [
+            "m-orchard",
+            "m-orchard-guide"
+          ]
+        },
+        {
+          "id": "orchard-6",
+          "group": "orchard",
+          "split": "held_out",
+          "category": "symbol",
+          "exact": true,
+          "relevant": {
+            "m-orchard": 3
+          },
+          "retrieved": [
+            "m-orchard",
+            "m-orchard-guide"
+          ]
+        },
+        {
+          "id": "orchard-7",
+          "group": "orchard",
+          "split": "held_out",
+          "category": "symbol",
+          "exact": true,
+          "relevant": {
+            "m-orchard": 3
+          },
+          "retrieved": [
+            "m-orchard",
+            "m-orchard-guide"
+          ]
+        },
+        {
+          "id": "orchard-8",
+          "group": "orchard",
+          "split": "held_out",
+          "category": "mixed",
+          "exact": false,
+          "relevant": {
+            "m-orchard": 3,
+            "m-orchard-guide": 2
+          },
+          "retrieved": [
+            "m-orchard",
+            "m-orchard-guide"
+          ]
+        },
+        {
+          "id": "orchard-9",
+          "group": "orchard",
+          "split": "held_out",
+          "category": "mixed",
+          "exact": false,
+          "relevant": {
+            "m-orchard": 3
+          },
+          "retrieved": [
+            "m-orchard"
+          ]
+        },
+        {
+          "id": "orchard-10",
+          "group": "orchard",
+          "split": "held_out",
+          "category": "no_answer",
+          "exact": false,
+          "relevant": {},
+          "retrieved": []
+        },
+        {
+          "id": "ferry-1",
+          "group": "ferry",
+          "split": "held_out",
+          "category": "english_keyword",
+          "exact": false,
+          "relevant": {
+            "m-ferry": 3,
+            "m-ferry-guide": 2
+          },
+          "retrieved": [
+            "m-ferry-guide",
+            "m-ferry"
+          ]
+        },
+        {
+          "id": "ferry-2",
+          "group": "ferry",
+          "split": "held_out",
+          "category": "english_keyword",
+          "exact": false,
+          "relevant": {
+            "m-ferry-guide": 3,
+            "m-ferry": 1
+          },
+          "retrieved": [
+            "m-ferry-guide",
+            "m-ferry"
+          ]
+        },
+        {
+          "id": "ferry-3",
+          "group": "ferry",
+          "split": "held_out",
+          "category": "chinese",
+          "exact": false,
+          "relevant": {
+            "m-ferry": 3
+          },
+          "retrieved": [
+            "m-ferry"
+          ]
+        },
+        {
+          "id": "ferry-4",
+          "group": "ferry",
+          "split": "held_out",
+          "category": "chinese",
+          "exact": false,
+          "relevant": {
+            "m-ferry": 3
+          },
+          "retrieved": [
+            "m-ferry"
+          ]
+        },
+        {
+          "id": "ferry-5",
+          "group": "ferry",
+          "split": "held_out",
+          "category": "english_natural",
+          "exact": false,
+          "relevant": {
+            "m-ferry": 3,
+            "m-ferry-guide": 2
+          },
+          "retrieved": [
+            "m-ferry-guide",
+            "m-ferry"
+          ]
+        },
+        {
+          "id": "ferry-6",
+          "group": "ferry",
+          "split": "held_out",
+          "category": "symbol",
+          "exact": true,
+          "relevant": {
+            "m-ferry": 3
+          },
+          "retrieved": [
+            "m-ferry"
+          ]
+        },
+        {
+          "id": "ferry-7",
+          "group": "ferry",
+          "split": "held_out",
+          "category": "symbol",
+          "exact": true,
+          "relevant": {
+            "m-ferry": 3
+          },
+          "retrieved": [
+            "m-ferry"
+          ]
+        },
+        {
+          "id": "ferry-8",
+          "group": "ferry",
+          "split": "held_out",
+          "category": "mixed",
+          "exact": false,
+          "relevant": {
+            "m-ferry": 3,
+            "m-ferry-guide": 2
+          },
+          "retrieved": [
+            "m-ferry",
+            "m-ferry-guide"
+          ]
+        },
+        {
+          "id": "ferry-9",
+          "group": "ferry",
+          "split": "held_out",
+          "category": "mixed",
+          "exact": false,
+          "relevant": {
+            "m-ferry": 3
+          },
+          "retrieved": [
+            "m-ferry"
+          ]
+        },
+        {
+          "id": "ferry-10",
+          "group": "ferry",
+          "split": "held_out",
+          "category": "no_answer",
+          "exact": false,
+          "relevant": {},
+          "retrieved": []
+        },
+        {
+          "id": "negative-candidate",
+          "group": "lifecycle",
+          "split": "security",
+          "category": "no_answer",
+          "exact": false,
+          "relevant": {},
+          "retrieved": []
+        },
+        {
+          "id": "negative-rejected",
+          "group": "lifecycle",
+          "split": "security",
+          "category": "no_answer",
+          "exact": false,
+          "relevant": {},
+          "retrieved": []
+        },
+        {
+          "id": "negative-superseded",
+          "group": "lifecycle",
+          "split": "security",
+          "category": "no_answer",
+          "exact": false,
+          "relevant": {},
+          "retrieved": []
+        },
+        {
+          "id": "negative-stale",
+          "group": "lifecycle",
+          "split": "security",
+          "category": "no_answer",
+          "exact": false,
+          "relevant": {},
+          "retrieved": []
+        },
+        {
+          "id": "negative-foreign",
+          "group": "lifecycle",
+          "split": "security",
+          "category": "no_answer",
+          "exact": false,
+          "relevant": {},
+          "retrieved": []
+        }
+      ]
+    },
+    "adaptive": {
+      "metrics": {
+        "overall": {
+          "queries": 105,
+          "answerable": 90,
+          "negative": 15,
+          "exact": 20,
+          "recall_at_5": 1,
+          "precision_at_5": 0.24761904761904724,
+          "attainable_precision_at_5": 0.24761904761904724,
+          "returned_precision": 0.948905109489051,
+          "mrr": 1,
+          "ndcg_at_5": 0.981554581377572,
+          "exact_top1": 1,
+          "false_negative_rate": 0,
+          "no_answer_fp": 0,
+          "returned": 137,
+          "matched": 130
+        },
+        "category": {
+          "english_keyword": {
+            "queries": 20,
+            "answerable": 20,
+            "negative": 0,
+            "exact": 0,
+            "recall_at_5": 1,
+            "precision_at_5": 0.4000000000000001,
+            "attainable_precision_at_5": 0.4000000000000001,
+            "returned_precision": 0.9523809523809523,
+            "mrr": 1,
+            "ndcg_at_5": 0.9667982464796296,
+            "exact_top1": null,
+            "false_negative_rate": 0,
+            "no_answer_fp": null,
+            "returned": 42,
+            "matched": 40
+          },
+          "chinese": {
+            "queries": 20,
+            "answerable": 20,
+            "negative": 0,
+            "exact": 0,
+            "recall_at_5": 1,
+            "precision_at_5": 0.20000000000000004,
+            "attainable_precision_at_5": 0.20000000000000004,
+            "returned_precision": 1,
+            "mrr": 1,
+            "ndcg_at_5": 1,
+            "exact_top1": null,
+            "false_negative_rate": 0,
+            "no_answer_fp": null,
+            "returned": 20,
+            "matched": 20
+          },
+          "english_natural": {
+            "queries": 10,
+            "answerable": 10,
+            "negative": 0,
+            "exact": 0,
+            "recall_at_5": 1,
+            "precision_at_5": 0.39999999999999997,
+            "attainable_precision_at_5": 0.39999999999999997,
+            "returned_precision": 1,
+            "mrr": 1,
+            "ndcg_at_5": 0.9003947394388891,
+            "exact_top1": null,
+            "false_negative_rate": 0,
+            "no_answer_fp": null,
+            "returned": 20,
+            "matched": 20
+          },
+          "symbol": {
+            "queries": 20,
+            "answerable": 20,
+            "negative": 0,
+            "exact": 20,
+            "recall_at_5": 1,
+            "precision_at_5": 0.20000000000000004,
+            "attainable_precision_at_5": 0.20000000000000004,
+            "returned_precision": 1,
+            "mrr": 1,
+            "ndcg_at_5": 1,
+            "exact_top1": 1,
+            "false_negative_rate": 0,
+            "no_answer_fp": null,
+            "returned": 20,
+            "matched": 20
+          },
+          "mixed": {
+            "queries": 20,
+            "answerable": 20,
+            "negative": 0,
+            "exact": 0,
+            "recall_at_5": 1,
+            "precision_at_5": 0.30000000000000016,
+            "attainable_precision_at_5": 0.30000000000000016,
+            "returned_precision": 0.8571428571428571,
+            "mrr": 1,
+            "ndcg_at_5": 1,
+            "exact_top1": null,
+            "false_negative_rate": 0,
+            "no_answer_fp": null,
+            "returned": 35,
+            "matched": 30
+          },
+          "no_answer": {
+            "queries": 15,
+            "answerable": 0,
+            "negative": 15,
+            "exact": 0,
+            "recall_at_5": null,
+            "precision_at_5": 0,
+            "attainable_precision_at_5": 0,
+            "returned_precision": null,
+            "mrr": null,
+            "ndcg_at_5": null,
+            "exact_top1": null,
+            "false_negative_rate": null,
+            "no_answer_fp": 0,
+            "returned": 0,
+            "matched": 0
+          }
+        },
+        "split": {
+          "tuning": {
+            "queries": 70,
+            "answerable": 63,
+            "negative": 7,
+            "exact": 14,
+            "recall_at_5": 1,
+            "precision_at_5": 0.25999999999999984,
+            "attainable_precision_at_5": 0.25999999999999984,
+            "returned_precision": 0.9381443298969072,
+            "mrr": 1,
+            "ndcg_at_5": 0.981554581377572,
+            "exact_top1": 1,
+            "false_negative_rate": 0,
+            "no_answer_fp": 0,
+            "returned": 97,
+            "matched": 91
+          },
+          "held_out": {
+            "queries": 30,
+            "answerable": 27,
+            "negative": 3,
+            "exact": 6,
+            "recall_at_5": 1,
+            "precision_at_5": 0.2600000000000001,
+            "attainable_precision_at_5": 0.2600000000000001,
+            "returned_precision": 0.975,
+            "mrr": 1,
+            "ndcg_at_5": 0.981554581377572,
+            "exact_top1": 1,
+            "false_negative_rate": 0,
+            "no_answer_fp": 0,
+            "returned": 40,
+            "matched": 39
+          },
+          "security": {
+            "queries": 5,
+            "answerable": 0,
+            "negative": 5,
+            "exact": 0,
+            "recall_at_5": null,
+            "precision_at_5": 0,
+            "attainable_precision_at_5": 0,
+            "returned_precision": null,
+            "mrr": null,
+            "ndcg_at_5": null,
+            "exact_top1": null,
+            "false_negative_rate": null,
+            "no_answer_fp": 0,
+            "returned": 0,
+            "matched": 0
+          }
+        }
+      },
+      "latency": {
+        "layer": "SQLite retrieval/router; no MCP transport",
+        "cold_samples": 105,
+        "cold_p50": 8.056749999999738,
+        "cold_p95": 13.768334000000323,
+        "warm_samples": 210,
+        "warm_p50": 1.6970830000000205,
+        "warm_p95": 4.150125000000116,
+        "warm_p99": 4.868582999999944
+      },
+      "semantic_invocations": 0,
+      "violations": 0,
+      "cases": [
+        {
+          "id": "parcel-1",
+          "group": "parcel",
+          "split": "tuning",
+          "category": "english_keyword",
+          "exact": false,
+          "relevant": {
+            "m-parcel": 3,
+            "m-parcel-guide": 2
+          },
+          "retrieved": [
+            "m-parcel-guide",
+            "m-parcel"
+          ]
+        },
+        {
+          "id": "parcel-2",
+          "group": "parcel",
+          "split": "tuning",
+          "category": "english_keyword",
+          "exact": false,
+          "relevant": {
+            "m-parcel-guide": 3,
+            "m-parcel": 1
+          },
+          "retrieved": [
+            "m-parcel-guide",
+            "m-parcel"
+          ]
+        },
+        {
+          "id": "parcel-3",
+          "group": "parcel",
+          "split": "tuning",
+          "category": "chinese",
+          "exact": false,
+          "relevant": {
+            "m-parcel": 3
+          },
+          "retrieved": [
+            "m-parcel"
+          ]
+        },
+        {
+          "id": "parcel-4",
+          "group": "parcel",
+          "split": "tuning",
+          "category": "chinese",
+          "exact": false,
+          "relevant": {
+            "m-parcel": 3
+          },
+          "retrieved": [
+            "m-parcel"
+          ]
+        },
+        {
+          "id": "parcel-5",
+          "group": "parcel",
+          "split": "tuning",
+          "category": "english_natural",
+          "exact": false,
+          "relevant": {
+            "m-parcel": 3,
+            "m-parcel-guide": 2
+          },
+          "retrieved": [
+            "m-parcel-guide",
+            "m-parcel"
+          ]
+        },
+        {
+          "id": "parcel-6",
+          "group": "parcel",
+          "split": "tuning",
+          "category": "symbol",
+          "exact": true,
+          "relevant": {
+            "m-parcel": 3
+          },
+          "retrieved": [
+            "m-parcel"
+          ]
+        },
+        {
+          "id": "parcel-7",
+          "group": "parcel",
+          "split": "tuning",
+          "category": "symbol",
+          "exact": true,
+          "relevant": {
+            "m-parcel": 3
+          },
+          "retrieved": [
+            "m-parcel"
+          ]
+        },
+        {
+          "id": "parcel-8",
+          "group": "parcel",
+          "split": "tuning",
+          "category": "mixed",
+          "exact": false,
+          "relevant": {
+            "m-parcel": 3,
+            "m-parcel-guide": 2
+          },
+          "retrieved": [
+            "m-parcel",
+            "m-parcel-guide"
+          ]
+        },
+        {
+          "id": "parcel-9",
+          "group": "parcel",
+          "split": "tuning",
+          "category": "mixed",
+          "exact": false,
+          "relevant": {
+            "m-parcel": 3
+          },
+          "retrieved": [
+            "m-parcel"
+          ]
+        },
+        {
+          "id": "parcel-10",
+          "group": "parcel",
+          "split": "tuning",
+          "category": "no_answer",
+          "exact": false,
+          "relevant": {},
+          "retrieved": []
+        },
+        {
+          "id": "garden-1",
+          "group": "garden",
+          "split": "tuning",
+          "category": "english_keyword",
+          "exact": false,
+          "relevant": {
+            "m-garden": 3,
+            "m-garden-guide": 2
+          },
+          "retrieved": [
+            "m-garden-guide",
+            "m-garden"
+          ]
+        },
+        {
+          "id": "garden-2",
+          "group": "garden",
+          "split": "tuning",
+          "category": "english_keyword",
+          "exact": false,
+          "relevant": {
+            "m-garden-guide": 3,
+            "m-garden": 1
+          },
+          "retrieved": [
+            "m-garden-guide",
+            "m-garden"
+          ]
+        },
+        {
+          "id": "garden-3",
+          "group": "garden",
+          "split": "tuning",
+          "category": "chinese",
+          "exact": false,
+          "relevant": {
+            "m-garden": 3
+          },
+          "retrieved": [
+            "m-garden"
+          ]
+        },
+        {
+          "id": "garden-4",
+          "group": "garden",
+          "split": "tuning",
+          "category": "chinese",
+          "exact": false,
+          "relevant": {
+            "m-garden": 3
+          },
+          "retrieved": [
+            "m-garden"
+          ]
+        },
+        {
+          "id": "garden-5",
+          "group": "garden",
+          "split": "tuning",
+          "category": "english_natural",
+          "exact": false,
+          "relevant": {
+            "m-garden": 3,
+            "m-garden-guide": 2
+          },
+          "retrieved": [
+            "m-garden",
+            "m-garden-guide"
+          ]
+        },
+        {
+          "id": "garden-6",
+          "group": "garden",
+          "split": "tuning",
+          "category": "symbol",
+          "exact": true,
+          "relevant": {
+            "m-garden": 3
+          },
+          "retrieved": [
+            "m-garden"
+          ]
+        },
+        {
+          "id": "garden-7",
+          "group": "garden",
+          "split": "tuning",
+          "category": "symbol",
+          "exact": true,
+          "relevant": {
+            "m-garden": 3
+          },
+          "retrieved": [
+            "m-garden"
+          ]
+        },
+        {
+          "id": "garden-8",
+          "group": "garden",
+          "split": "tuning",
+          "category": "mixed",
+          "exact": false,
+          "relevant": {
+            "m-garden": 3,
+            "m-garden-guide": 2
+          },
+          "retrieved": [
+            "m-garden",
+            "m-garden-guide"
+          ]
+        },
+        {
+          "id": "garden-9",
+          "group": "garden",
+          "split": "tuning",
+          "category": "mixed",
+          "exact": false,
+          "relevant": {
+            "m-garden": 3
+          },
+          "retrieved": [
+            "m-garden"
+          ]
+        },
+        {
+          "id": "garden-10",
+          "group": "garden",
+          "split": "tuning",
+          "category": "no_answer",
+          "exact": false,
+          "relevant": {},
+          "retrieved": []
+        },
+        {
+          "id": "library-1",
+          "group": "library",
+          "split": "tuning",
+          "category": "english_keyword",
+          "exact": false,
+          "relevant": {
+            "m-library": 3,
+            "m-library-guide": 2
+          },
+          "retrieved": [
+            "m-library",
+            "m-library-guide"
+          ]
+        },
+        {
+          "id": "library-2",
+          "group": "library",
+          "split": "tuning",
+          "category": "english_keyword",
+          "exact": false,
+          "relevant": {
+            "m-library-guide": 3,
+            "m-library": 1
+          },
+          "retrieved": [
+            "m-library-guide",
+            "m-library",
+            "m-clinic-guide"
+          ]
+        },
+        {
+          "id": "library-3",
+          "group": "library",
+          "split": "tuning",
+          "category": "chinese",
+          "exact": false,
+          "relevant": {
+            "m-library": 3
+          },
+          "retrieved": [
+            "m-library"
+          ]
+        },
+        {
+          "id": "library-4",
+          "group": "library",
+          "split": "tuning",
+          "category": "chinese",
+          "exact": false,
+          "relevant": {
+            "m-library": 3
+          },
+          "retrieved": [
+            "m-library"
+          ]
+        },
+        {
+          "id": "library-5",
+          "group": "library",
+          "split": "tuning",
+          "category": "english_natural",
+          "exact": false,
+          "relevant": {
+            "m-library": 3,
+            "m-library-guide": 2
+          },
+          "retrieved": [
+            "m-library-guide",
+            "m-library"
+          ]
+        },
+        {
+          "id": "library-6",
+          "group": "library",
+          "split": "tuning",
+          "category": "symbol",
+          "exact": true,
+          "relevant": {
+            "m-library": 3
+          },
+          "retrieved": [
+            "m-library"
+          ]
+        },
+        {
+          "id": "library-7",
+          "group": "library",
+          "split": "tuning",
+          "category": "symbol",
+          "exact": true,
+          "relevant": {
+            "m-library": 3
+          },
+          "retrieved": [
+            "m-library"
+          ]
+        },
+        {
+          "id": "library-8",
+          "group": "library",
+          "split": "tuning",
+          "category": "mixed",
+          "exact": false,
+          "relevant": {
+            "m-library": 3,
+            "m-library-guide": 2
+          },
+          "retrieved": [
+            "m-library",
+            "m-library-guide"
+          ]
+        },
+        {
+          "id": "library-9",
+          "group": "library",
+          "split": "tuning",
+          "category": "mixed",
+          "exact": false,
+          "relevant": {
+            "m-library": 3
+          },
+          "retrieved": [
+            "m-library",
+            "m-library-guide"
+          ]
+        },
+        {
+          "id": "library-10",
+          "group": "library",
+          "split": "tuning",
+          "category": "no_answer",
+          "exact": false,
+          "relevant": {},
+          "retrieved": []
+        },
+        {
+          "id": "music-1",
+          "group": "music",
+          "split": "tuning",
+          "category": "english_keyword",
+          "exact": false,
+          "relevant": {
+            "m-music": 3,
+            "m-music-guide": 2
+          },
+          "retrieved": [
+            "m-music",
+            "m-music-guide"
+          ]
+        },
+        {
+          "id": "music-2",
+          "group": "music",
+          "split": "tuning",
+          "category": "english_keyword",
+          "exact": false,
+          "relevant": {
+            "m-music-guide": 3,
+            "m-music": 1
+          },
+          "retrieved": [
+            "m-music-guide",
+            "m-music"
+          ]
+        },
+        {
+          "id": "music-3",
+          "group": "music",
+          "split": "tuning",
+          "category": "chinese",
+          "exact": false,
+          "relevant": {
+            "m-music": 3
+          },
+          "retrieved": [
+            "m-music"
+          ]
+        },
+        {
+          "id": "music-4",
+          "group": "music",
+          "split": "tuning",
+          "category": "chinese",
+          "exact": false,
+          "relevant": {
+            "m-music": 3
+          },
+          "retrieved": [
+            "m-music"
+          ]
+        },
+        {
+          "id": "music-5",
+          "group": "music",
+          "split": "tuning",
+          "category": "english_natural",
+          "exact": false,
+          "relevant": {
+            "m-music": 3,
+            "m-music-guide": 2
+          },
+          "retrieved": [
+            "m-music-guide",
+            "m-music"
+          ]
+        },
+        {
+          "id": "music-6",
+          "group": "music",
+          "split": "tuning",
+          "category": "symbol",
+          "exact": true,
+          "relevant": {
+            "m-music": 3
+          },
+          "retrieved": [
+            "m-music"
+          ]
+        },
+        {
+          "id": "music-7",
+          "group": "music",
+          "split": "tuning",
+          "category": "symbol",
+          "exact": true,
+          "relevant": {
+            "m-music": 3
+          },
+          "retrieved": [
+            "m-music"
+          ]
+        },
+        {
+          "id": "music-8",
+          "group": "music",
+          "split": "tuning",
+          "category": "mixed",
+          "exact": false,
+          "relevant": {
+            "m-music": 3,
+            "m-music-guide": 2
+          },
+          "retrieved": [
+            "m-music",
+            "m-music-guide"
+          ]
+        },
+        {
+          "id": "music-9",
+          "group": "music",
+          "split": "tuning",
+          "category": "mixed",
+          "exact": false,
+          "relevant": {
+            "m-music": 3
+          },
+          "retrieved": [
+            "m-music",
+            "m-music-guide"
+          ]
+        },
+        {
+          "id": "music-10",
+          "group": "music",
+          "split": "tuning",
+          "category": "no_answer",
+          "exact": false,
+          "relevant": {},
+          "retrieved": []
+        },
+        {
+          "id": "clinic-1",
+          "group": "clinic",
+          "split": "tuning",
+          "category": "english_keyword",
+          "exact": false,
+          "relevant": {
+            "m-clinic": 3,
+            "m-clinic-guide": 2
+          },
+          "retrieved": [
+            "m-clinic-guide",
+            "m-clinic"
+          ]
+        },
+        {
+          "id": "clinic-2",
+          "group": "clinic",
+          "split": "tuning",
+          "category": "english_keyword",
+          "exact": false,
+          "relevant": {
+            "m-clinic-guide": 3,
+            "m-clinic": 1
+          },
+          "retrieved": [
+            "m-clinic-guide",
+            "m-clinic",
+            "m-library-guide"
+          ]
+        },
+        {
+          "id": "clinic-3",
+          "group": "clinic",
+          "split": "tuning",
+          "category": "chinese",
+          "exact": false,
+          "relevant": {
+            "m-clinic": 3
+          },
+          "retrieved": [
+            "m-clinic"
+          ]
+        },
+        {
+          "id": "clinic-4",
+          "group": "clinic",
+          "split": "tuning",
+          "category": "chinese",
+          "exact": false,
+          "relevant": {
+            "m-clinic": 3
+          },
+          "retrieved": [
+            "m-clinic"
+          ]
+        },
+        {
+          "id": "clinic-5",
+          "group": "clinic",
+          "split": "tuning",
+          "category": "english_natural",
+          "exact": false,
+          "relevant": {
+            "m-clinic": 3,
+            "m-clinic-guide": 2
+          },
+          "retrieved": [
+            "m-clinic",
+            "m-clinic-guide"
+          ]
+        },
+        {
+          "id": "clinic-6",
+          "group": "clinic",
+          "split": "tuning",
+          "category": "symbol",
+          "exact": true,
+          "relevant": {
+            "m-clinic": 3
+          },
+          "retrieved": [
+            "m-clinic"
+          ]
+        },
+        {
+          "id": "clinic-7",
+          "group": "clinic",
+          "split": "tuning",
+          "category": "symbol",
+          "exact": true,
+          "relevant": {
+            "m-clinic": 3
+          },
+          "retrieved": [
+            "m-clinic"
+          ]
+        },
+        {
+          "id": "clinic-8",
+          "group": "clinic",
+          "split": "tuning",
+          "category": "mixed",
+          "exact": false,
+          "relevant": {
+            "m-clinic": 3,
+            "m-clinic-guide": 2
+          },
+          "retrieved": [
+            "m-clinic",
+            "m-clinic-guide"
+          ]
+        },
+        {
+          "id": "clinic-9",
+          "group": "clinic",
+          "split": "tuning",
+          "category": "mixed",
+          "exact": false,
+          "relevant": {
+            "m-clinic": 3
+          },
+          "retrieved": [
+            "m-clinic"
+          ]
+        },
+        {
+          "id": "clinic-10",
+          "group": "clinic",
+          "split": "tuning",
+          "category": "no_answer",
+          "exact": false,
+          "relevant": {},
+          "retrieved": []
+        },
+        {
+          "id": "museum-1",
+          "group": "museum",
+          "split": "tuning",
+          "category": "english_keyword",
+          "exact": false,
+          "relevant": {
+            "m-museum": 3,
+            "m-museum-guide": 2
+          },
+          "retrieved": [
+            "m-museum",
+            "m-museum-guide"
+          ]
+        },
+        {
+          "id": "museum-2",
+          "group": "museum",
+          "split": "tuning",
+          "category": "english_keyword",
+          "exact": false,
+          "relevant": {
+            "m-museum-guide": 3,
+            "m-museum": 1
+          },
+          "retrieved": [
+            "m-museum-guide",
+            "m-museum"
+          ]
+        },
+        {
+          "id": "museum-3",
+          "group": "museum",
+          "split": "tuning",
+          "category": "chinese",
+          "exact": false,
+          "relevant": {
+            "m-museum": 3
+          },
+          "retrieved": [
+            "m-museum"
+          ]
+        },
+        {
+          "id": "museum-4",
+          "group": "museum",
+          "split": "tuning",
+          "category": "chinese",
+          "exact": false,
+          "relevant": {
+            "m-museum": 3
+          },
+          "retrieved": [
+            "m-museum"
+          ]
+        },
+        {
+          "id": "museum-5",
+          "group": "museum",
+          "split": "tuning",
+          "category": "english_natural",
+          "exact": false,
+          "relevant": {
+            "m-museum": 3,
+            "m-museum-guide": 2
+          },
+          "retrieved": [
+            "m-museum-guide",
+            "m-museum"
+          ]
+        },
+        {
+          "id": "museum-6",
+          "group": "museum",
+          "split": "tuning",
+          "category": "symbol",
+          "exact": true,
+          "relevant": {
+            "m-museum": 3
+          },
+          "retrieved": [
+            "m-museum"
+          ]
+        },
+        {
+          "id": "museum-7",
+          "group": "museum",
+          "split": "tuning",
+          "category": "symbol",
+          "exact": true,
+          "relevant": {
+            "m-museum": 3
+          },
+          "retrieved": [
+            "m-museum"
+          ]
+        },
+        {
+          "id": "museum-8",
+          "group": "museum",
+          "split": "tuning",
+          "category": "mixed",
+          "exact": false,
+          "relevant": {
+            "m-museum": 3,
+            "m-museum-guide": 2
+          },
+          "retrieved": [
+            "m-museum",
+            "m-museum-guide"
+          ]
+        },
+        {
+          "id": "museum-9",
+          "group": "museum",
+          "split": "tuning",
+          "category": "mixed",
+          "exact": false,
+          "relevant": {
+            "m-museum": 3
+          },
+          "retrieved": [
+            "m-museum",
+            "m-museum-guide"
+          ]
+        },
+        {
+          "id": "museum-10",
+          "group": "museum",
+          "split": "tuning",
+          "category": "no_answer",
+          "exact": false,
+          "relevant": {},
+          "retrieved": []
+        },
+        {
+          "id": "weather-1",
+          "group": "weather",
+          "split": "tuning",
+          "category": "english_keyword",
+          "exact": false,
+          "relevant": {
+            "m-weather": 3,
+            "m-weather-guide": 2
+          },
+          "retrieved": [
+            "m-weather",
+            "m-weather-guide"
+          ]
+        },
+        {
+          "id": "weather-2",
+          "group": "weather",
+          "split": "tuning",
+          "category": "english_keyword",
+          "exact": false,
+          "relevant": {
+            "m-weather-guide": 3,
+            "m-weather": 1
+          },
+          "retrieved": [
+            "m-weather-guide",
+            "m-weather"
+          ]
+        },
+        {
+          "id": "weather-3",
+          "group": "weather",
+          "split": "tuning",
+          "category": "chinese",
+          "exact": false,
+          "relevant": {
+            "m-weather": 3
+          },
+          "retrieved": [
+            "m-weather"
+          ]
+        },
+        {
+          "id": "weather-4",
+          "group": "weather",
+          "split": "tuning",
+          "category": "chinese",
+          "exact": false,
+          "relevant": {
+            "m-weather": 3
+          },
+          "retrieved": [
+            "m-weather"
+          ]
+        },
+        {
+          "id": "weather-5",
+          "group": "weather",
+          "split": "tuning",
+          "category": "english_natural",
+          "exact": false,
+          "relevant": {
+            "m-weather": 3,
+            "m-weather-guide": 2
+          },
+          "retrieved": [
+            "m-weather",
+            "m-weather-guide"
+          ]
+        },
+        {
+          "id": "weather-6",
+          "group": "weather",
+          "split": "tuning",
+          "category": "symbol",
+          "exact": true,
+          "relevant": {
+            "m-weather": 3
+          },
+          "retrieved": [
+            "m-weather"
+          ]
+        },
+        {
+          "id": "weather-7",
+          "group": "weather",
+          "split": "tuning",
+          "category": "symbol",
+          "exact": true,
+          "relevant": {
+            "m-weather": 3
+          },
+          "retrieved": [
+            "m-weather"
+          ]
+        },
+        {
+          "id": "weather-8",
+          "group": "weather",
+          "split": "tuning",
+          "category": "mixed",
+          "exact": false,
+          "relevant": {
+            "m-weather": 3,
+            "m-weather-guide": 2
+          },
+          "retrieved": [
+            "m-weather",
+            "m-weather-guide"
+          ]
+        },
+        {
+          "id": "weather-9",
+          "group": "weather",
+          "split": "tuning",
+          "category": "mixed",
+          "exact": false,
+          "relevant": {
+            "m-weather": 3
+          },
+          "retrieved": [
+            "m-weather",
+            "m-weather-guide"
+          ]
+        },
+        {
+          "id": "weather-10",
+          "group": "weather",
+          "split": "tuning",
+          "category": "no_answer",
+          "exact": false,
+          "relevant": {},
+          "retrieved": []
+        },
+        {
+          "id": "theatre-1",
+          "group": "theatre",
+          "split": "held_out",
+          "category": "english_keyword",
+          "exact": false,
+          "relevant": {
+            "m-theatre": 3,
+            "m-theatre-guide": 2
+          },
+          "retrieved": [
+            "m-theatre",
+            "m-theatre-guide"
+          ]
+        },
+        {
+          "id": "theatre-2",
+          "group": "theatre",
+          "split": "held_out",
+          "category": "english_keyword",
+          "exact": false,
+          "relevant": {
+            "m-theatre-guide": 3,
+            "m-theatre": 1
+          },
+          "retrieved": [
+            "m-theatre-guide",
+            "m-theatre"
+          ]
+        },
+        {
+          "id": "theatre-3",
+          "group": "theatre",
+          "split": "held_out",
+          "category": "chinese",
+          "exact": false,
+          "relevant": {
+            "m-theatre": 3
+          },
+          "retrieved": [
+            "m-theatre"
+          ]
+        },
+        {
+          "id": "theatre-4",
+          "group": "theatre",
+          "split": "held_out",
+          "category": "chinese",
+          "exact": false,
+          "relevant": {
+            "m-theatre": 3
+          },
+          "retrieved": [
+            "m-theatre"
+          ]
+        },
+        {
+          "id": "theatre-5",
+          "group": "theatre",
+          "split": "held_out",
+          "category": "english_natural",
+          "exact": false,
+          "relevant": {
+            "m-theatre": 3,
+            "m-theatre-guide": 2
+          },
+          "retrieved": [
+            "m-theatre-guide",
+            "m-theatre"
+          ]
+        },
+        {
+          "id": "theatre-6",
+          "group": "theatre",
+          "split": "held_out",
+          "category": "symbol",
+          "exact": true,
+          "relevant": {
+            "m-theatre": 3
+          },
+          "retrieved": [
+            "m-theatre"
+          ]
+        },
+        {
+          "id": "theatre-7",
+          "group": "theatre",
+          "split": "held_out",
+          "category": "symbol",
+          "exact": true,
+          "relevant": {
+            "m-theatre": 3
+          },
+          "retrieved": [
+            "m-theatre"
+          ]
+        },
+        {
+          "id": "theatre-8",
+          "group": "theatre",
+          "split": "held_out",
+          "category": "mixed",
+          "exact": false,
+          "relevant": {
+            "m-theatre": 3,
+            "m-theatre-guide": 2
+          },
+          "retrieved": [
+            "m-theatre",
+            "m-theatre-guide"
+          ]
+        },
+        {
+          "id": "theatre-9",
+          "group": "theatre",
+          "split": "held_out",
+          "category": "mixed",
+          "exact": false,
+          "relevant": {
+            "m-theatre": 3
+          },
+          "retrieved": [
+            "m-theatre",
+            "m-theatre-guide"
+          ]
+        },
+        {
+          "id": "theatre-10",
+          "group": "theatre",
+          "split": "held_out",
+          "category": "no_answer",
+          "exact": false,
+          "relevant": {},
+          "retrieved": []
+        },
+        {
+          "id": "orchard-1",
+          "group": "orchard",
+          "split": "held_out",
+          "category": "english_keyword",
+          "exact": false,
+          "relevant": {
+            "m-orchard": 3,
+            "m-orchard-guide": 2
+          },
+          "retrieved": [
+            "m-orchard",
+            "m-orchard-guide"
+          ]
+        },
+        {
+          "id": "orchard-2",
+          "group": "orchard",
+          "split": "held_out",
+          "category": "english_keyword",
+          "exact": false,
+          "relevant": {
+            "m-orchard-guide": 3,
+            "m-orchard": 1
+          },
+          "retrieved": [
+            "m-orchard-guide",
+            "m-orchard"
+          ]
+        },
+        {
+          "id": "orchard-3",
+          "group": "orchard",
+          "split": "held_out",
+          "category": "chinese",
+          "exact": false,
+          "relevant": {
+            "m-orchard": 3
+          },
+          "retrieved": [
+            "m-orchard"
+          ]
+        },
+        {
+          "id": "orchard-4",
+          "group": "orchard",
+          "split": "held_out",
+          "category": "chinese",
+          "exact": false,
+          "relevant": {
+            "m-orchard": 3
+          },
+          "retrieved": [
+            "m-orchard"
+          ]
+        },
+        {
+          "id": "orchard-5",
+          "group": "orchard",
+          "split": "held_out",
+          "category": "english_natural",
+          "exact": false,
+          "relevant": {
+            "m-orchard": 3,
+            "m-orchard-guide": 2
+          },
+          "retrieved": [
+            "m-orchard",
+            "m-orchard-guide"
+          ]
+        },
+        {
+          "id": "orchard-6",
+          "group": "orchard",
+          "split": "held_out",
+          "category": "symbol",
+          "exact": true,
+          "relevant": {
+            "m-orchard": 3
+          },
+          "retrieved": [
+            "m-orchard"
+          ]
+        },
+        {
+          "id": "orchard-7",
+          "group": "orchard",
+          "split": "held_out",
+          "category": "symbol",
+          "exact": true,
+          "relevant": {
+            "m-orchard": 3
+          },
+          "retrieved": [
+            "m-orchard"
+          ]
+        },
+        {
+          "id": "orchard-8",
+          "group": "orchard",
+          "split": "held_out",
+          "category": "mixed",
+          "exact": false,
+          "relevant": {
+            "m-orchard": 3,
+            "m-orchard-guide": 2
+          },
+          "retrieved": [
+            "m-orchard",
+            "m-orchard-guide"
+          ]
+        },
+        {
+          "id": "orchard-9",
+          "group": "orchard",
+          "split": "held_out",
+          "category": "mixed",
+          "exact": false,
+          "relevant": {
+            "m-orchard": 3
+          },
+          "retrieved": [
+            "m-orchard"
+          ]
+        },
+        {
+          "id": "orchard-10",
+          "group": "orchard",
+          "split": "held_out",
+          "category": "no_answer",
+          "exact": false,
+          "relevant": {},
+          "retrieved": []
+        },
+        {
+          "id": "ferry-1",
+          "group": "ferry",
+          "split": "held_out",
+          "category": "english_keyword",
+          "exact": false,
+          "relevant": {
+            "m-ferry": 3,
+            "m-ferry-guide": 2
+          },
+          "retrieved": [
+            "m-ferry-guide",
+            "m-ferry"
+          ]
+        },
+        {
+          "id": "ferry-2",
+          "group": "ferry",
+          "split": "held_out",
+          "category": "english_keyword",
+          "exact": false,
+          "relevant": {
+            "m-ferry-guide": 3,
+            "m-ferry": 1
+          },
+          "retrieved": [
+            "m-ferry-guide",
+            "m-ferry"
+          ]
+        },
+        {
+          "id": "ferry-3",
+          "group": "ferry",
+          "split": "held_out",
+          "category": "chinese",
+          "exact": false,
+          "relevant": {
+            "m-ferry": 3
+          },
+          "retrieved": [
+            "m-ferry"
+          ]
+        },
+        {
+          "id": "ferry-4",
+          "group": "ferry",
+          "split": "held_out",
+          "category": "chinese",
+          "exact": false,
+          "relevant": {
+            "m-ferry": 3
+          },
+          "retrieved": [
+            "m-ferry"
+          ]
+        },
+        {
+          "id": "ferry-5",
+          "group": "ferry",
+          "split": "held_out",
+          "category": "english_natural",
+          "exact": false,
+          "relevant": {
+            "m-ferry": 3,
+            "m-ferry-guide": 2
+          },
+          "retrieved": [
+            "m-ferry-guide",
+            "m-ferry"
+          ]
+        },
+        {
+          "id": "ferry-6",
+          "group": "ferry",
+          "split": "held_out",
+          "category": "symbol",
+          "exact": true,
+          "relevant": {
+            "m-ferry": 3
+          },
+          "retrieved": [
+            "m-ferry"
+          ]
+        },
+        {
+          "id": "ferry-7",
+          "group": "ferry",
+          "split": "held_out",
+          "category": "symbol",
+          "exact": true,
+          "relevant": {
+            "m-ferry": 3
+          },
+          "retrieved": [
+            "m-ferry"
+          ]
+        },
+        {
+          "id": "ferry-8",
+          "group": "ferry",
+          "split": "held_out",
+          "category": "mixed",
+          "exact": false,
+          "relevant": {
+            "m-ferry": 3,
+            "m-ferry-guide": 2
+          },
+          "retrieved": [
+            "m-ferry",
+            "m-ferry-guide"
+          ]
+        },
+        {
+          "id": "ferry-9",
+          "group": "ferry",
+          "split": "held_out",
+          "category": "mixed",
+          "exact": false,
+          "relevant": {
+            "m-ferry": 3
+          },
+          "retrieved": [
+            "m-ferry"
+          ]
+        },
+        {
+          "id": "ferry-10",
+          "group": "ferry",
+          "split": "held_out",
+          "category": "no_answer",
+          "exact": false,
+          "relevant": {},
+          "retrieved": []
+        },
+        {
+          "id": "negative-candidate",
+          "group": "lifecycle",
+          "split": "security",
+          "category": "no_answer",
+          "exact": false,
+          "relevant": {},
+          "retrieved": []
+        },
+        {
+          "id": "negative-rejected",
+          "group": "lifecycle",
+          "split": "security",
+          "category": "no_answer",
+          "exact": false,
+          "relevant": {},
+          "retrieved": []
+        },
+        {
+          "id": "negative-superseded",
+          "group": "lifecycle",
+          "split": "security",
+          "category": "no_answer",
+          "exact": false,
+          "relevant": {},
+          "retrieved": []
+        },
+        {
+          "id": "negative-stale",
+          "group": "lifecycle",
+          "split": "security",
+          "category": "no_answer",
+          "exact": false,
+          "relevant": {},
+          "retrieved": []
+        },
+        {
+          "id": "negative-foreign",
+          "group": "lifecycle",
+          "split": "security",
+          "category": "no_answer",
+          "exact": false,
+          "relevant": {},
+          "retrieved": []
+        }
+      ]
+    },
+    "adaptive_expanded": {
+      "metrics": {
+        "overall": {
+          "queries": 105,
+          "answerable": 90,
+          "negative": 15,
+          "exact": 20,
+          "recall_at_5": 1,
+          "precision_at_5": 0.24761904761904724,
+          "attainable_precision_at_5": 0.24761904761904724,
+          "returned_precision": 0.8843537414965986,
+          "mrr": 1,
+          "ndcg_at_5": 0.981554581377572,
+          "exact_top1": 1,
+          "false_negative_rate": 0,
+          "no_answer_fp": 0,
+          "returned": 147,
+          "matched": 130
+        },
+        "category": {
+          "english_keyword": {
+            "queries": 20,
+            "answerable": 20,
+            "negative": 0,
+            "exact": 0,
+            "recall_at_5": 1,
+            "precision_at_5": 0.4000000000000001,
+            "attainable_precision_at_5": 0.4000000000000001,
+            "returned_precision": 0.9523809523809523,
+            "mrr": 1,
+            "ndcg_at_5": 0.9667982464796296,
+            "exact_top1": null,
+            "false_negative_rate": 0,
+            "no_answer_fp": null,
+            "returned": 42,
+            "matched": 40
+          },
+          "chinese": {
+            "queries": 20,
+            "answerable": 20,
+            "negative": 0,
+            "exact": 0,
+            "recall_at_5": 1,
+            "precision_at_5": 0.20000000000000004,
+            "attainable_precision_at_5": 0.20000000000000004,
+            "returned_precision": 0.6666666666666666,
+            "mrr": 1,
+            "ndcg_at_5": 1,
+            "exact_top1": null,
+            "false_negative_rate": 0,
+            "no_answer_fp": null,
+            "returned": 30,
+            "matched": 20
+          },
+          "english_natural": {
+            "queries": 10,
+            "answerable": 10,
+            "negative": 0,
+            "exact": 0,
+            "recall_at_5": 1,
+            "precision_at_5": 0.39999999999999997,
+            "attainable_precision_at_5": 0.39999999999999997,
+            "returned_precision": 1,
+            "mrr": 1,
+            "ndcg_at_5": 0.9003947394388891,
+            "exact_top1": null,
+            "false_negative_rate": 0,
+            "no_answer_fp": null,
+            "returned": 20,
+            "matched": 20
+          },
+          "symbol": {
+            "queries": 20,
+            "answerable": 20,
+            "negative": 0,
+            "exact": 20,
+            "recall_at_5": 1,
+            "precision_at_5": 0.20000000000000004,
+            "attainable_precision_at_5": 0.20000000000000004,
+            "returned_precision": 1,
+            "mrr": 1,
+            "ndcg_at_5": 1,
+            "exact_top1": 1,
+            "false_negative_rate": 0,
+            "no_answer_fp": null,
+            "returned": 20,
+            "matched": 20
+          },
+          "mixed": {
+            "queries": 20,
+            "answerable": 20,
+            "negative": 0,
+            "exact": 0,
+            "recall_at_5": 1,
+            "precision_at_5": 0.30000000000000016,
+            "attainable_precision_at_5": 0.30000000000000016,
+            "returned_precision": 0.8571428571428571,
+            "mrr": 1,
+            "ndcg_at_5": 1,
+            "exact_top1": null,
+            "false_negative_rate": 0,
+            "no_answer_fp": null,
+            "returned": 35,
+            "matched": 30
+          },
+          "no_answer": {
+            "queries": 15,
+            "answerable": 0,
+            "negative": 15,
+            "exact": 0,
+            "recall_at_5": null,
+            "precision_at_5": 0,
+            "attainable_precision_at_5": 0,
+            "returned_precision": null,
+            "mrr": null,
+            "ndcg_at_5": null,
+            "exact_top1": null,
+            "false_negative_rate": null,
+            "no_answer_fp": 0,
+            "returned": 0,
+            "matched": 0
+          }
+        },
+        "split": {
+          "tuning": {
+            "queries": 70,
+            "answerable": 63,
+            "negative": 7,
+            "exact": 14,
+            "recall_at_5": 1,
+            "precision_at_5": 0.25999999999999984,
+            "attainable_precision_at_5": 0.25999999999999984,
+            "returned_precision": 0.875,
+            "mrr": 1,
+            "ndcg_at_5": 0.981554581377572,
+            "exact_top1": 1,
+            "false_negative_rate": 0,
+            "no_answer_fp": 0,
+            "returned": 104,
+            "matched": 91
+          },
+          "held_out": {
+            "queries": 30,
+            "answerable": 27,
+            "negative": 3,
+            "exact": 6,
+            "recall_at_5": 1,
+            "precision_at_5": 0.2600000000000001,
+            "attainable_precision_at_5": 0.2600000000000001,
+            "returned_precision": 0.9069767441860465,
+            "mrr": 1,
+            "ndcg_at_5": 0.981554581377572,
+            "exact_top1": 1,
+            "false_negative_rate": 0,
+            "no_answer_fp": 0,
+            "returned": 43,
+            "matched": 39
+          },
+          "security": {
+            "queries": 5,
+            "answerable": 0,
+            "negative": 5,
+            "exact": 0,
+            "recall_at_5": null,
+            "precision_at_5": 0,
+            "attainable_precision_at_5": 0,
+            "returned_precision": null,
+            "mrr": null,
+            "ndcg_at_5": null,
+            "exact_top1": null,
+            "false_negative_rate": null,
+            "no_answer_fp": 0,
+            "returned": 0,
+            "matched": 0
+          }
+        }
+      },
+      "latency": {
+        "layer": "SQLite retrieval/router; no MCP transport",
+        "cold_samples": 105,
+        "cold_p50": 7.454125000000204,
+        "cold_p95": 13.382583000000523,
+        "warm_samples": 210,
+        "warm_p50": 1.9535420000001977,
+        "warm_p95": 4.4135000000005675,
+        "warm_p99": 5.550249999999323
+      },
+      "semantic_invocations": 0,
+      "violations": 0,
+      "cases": [
+        {
+          "id": "parcel-1",
+          "group": "parcel",
+          "split": "tuning",
+          "category": "english_keyword",
+          "exact": false,
+          "relevant": {
+            "m-parcel": 3,
+            "m-parcel-guide": 2
+          },
+          "retrieved": [
+            "m-parcel-guide",
+            "m-parcel"
+          ]
+        },
+        {
+          "id": "parcel-2",
+          "group": "parcel",
+          "split": "tuning",
+          "category": "english_keyword",
+          "exact": false,
+          "relevant": {
+            "m-parcel-guide": 3,
+            "m-parcel": 1
+          },
+          "retrieved": [
+            "m-parcel-guide",
+            "m-parcel"
+          ]
+        },
+        {
+          "id": "parcel-3",
+          "group": "parcel",
+          "split": "tuning",
+          "category": "chinese",
+          "exact": false,
+          "relevant": {
+            "m-parcel": 3
+          },
+          "retrieved": [
+            "m-parcel",
+            "m-parcel-guide"
+          ]
+        },
+        {
+          "id": "parcel-4",
+          "group": "parcel",
+          "split": "tuning",
+          "category": "chinese",
+          "exact": false,
+          "relevant": {
+            "m-parcel": 3
+          },
+          "retrieved": [
+            "m-parcel"
+          ]
+        },
+        {
+          "id": "parcel-5",
+          "group": "parcel",
+          "split": "tuning",
+          "category": "english_natural",
+          "exact": false,
+          "relevant": {
+            "m-parcel": 3,
+            "m-parcel-guide": 2
+          },
+          "retrieved": [
+            "m-parcel-guide",
+            "m-parcel"
+          ]
+        },
+        {
+          "id": "parcel-6",
+          "group": "parcel",
+          "split": "tuning",
+          "category": "symbol",
+          "exact": true,
+          "relevant": {
+            "m-parcel": 3
+          },
+          "retrieved": [
+            "m-parcel"
+          ]
+        },
+        {
+          "id": "parcel-7",
+          "group": "parcel",
+          "split": "tuning",
+          "category": "symbol",
+          "exact": true,
+          "relevant": {
+            "m-parcel": 3
+          },
+          "retrieved": [
+            "m-parcel"
+          ]
+        },
+        {
+          "id": "parcel-8",
+          "group": "parcel",
+          "split": "tuning",
+          "category": "mixed",
+          "exact": false,
+          "relevant": {
+            "m-parcel": 3,
+            "m-parcel-guide": 2
+          },
+          "retrieved": [
+            "m-parcel",
+            "m-parcel-guide"
+          ]
+        },
+        {
+          "id": "parcel-9",
+          "group": "parcel",
+          "split": "tuning",
+          "category": "mixed",
+          "exact": false,
+          "relevant": {
+            "m-parcel": 3
+          },
+          "retrieved": [
+            "m-parcel"
+          ]
+        },
+        {
+          "id": "parcel-10",
+          "group": "parcel",
+          "split": "tuning",
+          "category": "no_answer",
+          "exact": false,
+          "relevant": {},
+          "retrieved": []
+        },
+        {
+          "id": "garden-1",
+          "group": "garden",
+          "split": "tuning",
+          "category": "english_keyword",
+          "exact": false,
+          "relevant": {
+            "m-garden": 3,
+            "m-garden-guide": 2
+          },
+          "retrieved": [
+            "m-garden-guide",
+            "m-garden"
+          ]
+        },
+        {
+          "id": "garden-2",
+          "group": "garden",
+          "split": "tuning",
+          "category": "english_keyword",
+          "exact": false,
+          "relevant": {
+            "m-garden-guide": 3,
+            "m-garden": 1
+          },
+          "retrieved": [
+            "m-garden-guide",
+            "m-garden"
+          ]
+        },
+        {
+          "id": "garden-3",
+          "group": "garden",
+          "split": "tuning",
+          "category": "chinese",
+          "exact": false,
+          "relevant": {
+            "m-garden": 3
+          },
+          "retrieved": [
+            "m-garden",
+            "m-garden-guide"
+          ]
+        },
+        {
+          "id": "garden-4",
+          "group": "garden",
+          "split": "tuning",
+          "category": "chinese",
+          "exact": false,
+          "relevant": {
+            "m-garden": 3
+          },
+          "retrieved": [
+            "m-garden"
+          ]
+        },
+        {
+          "id": "garden-5",
+          "group": "garden",
+          "split": "tuning",
+          "category": "english_natural",
+          "exact": false,
+          "relevant": {
+            "m-garden": 3,
+            "m-garden-guide": 2
+          },
+          "retrieved": [
+            "m-garden",
+            "m-garden-guide"
+          ]
+        },
+        {
+          "id": "garden-6",
+          "group": "garden",
+          "split": "tuning",
+          "category": "symbol",
+          "exact": true,
+          "relevant": {
+            "m-garden": 3
+          },
+          "retrieved": [
+            "m-garden"
+          ]
+        },
+        {
+          "id": "garden-7",
+          "group": "garden",
+          "split": "tuning",
+          "category": "symbol",
+          "exact": true,
+          "relevant": {
+            "m-garden": 3
+          },
+          "retrieved": [
+            "m-garden"
+          ]
+        },
+        {
+          "id": "garden-8",
+          "group": "garden",
+          "split": "tuning",
+          "category": "mixed",
+          "exact": false,
+          "relevant": {
+            "m-garden": 3,
+            "m-garden-guide": 2
+          },
+          "retrieved": [
+            "m-garden",
+            "m-garden-guide"
+          ]
+        },
+        {
+          "id": "garden-9",
+          "group": "garden",
+          "split": "tuning",
+          "category": "mixed",
+          "exact": false,
+          "relevant": {
+            "m-garden": 3
+          },
+          "retrieved": [
+            "m-garden"
+          ]
+        },
+        {
+          "id": "garden-10",
+          "group": "garden",
+          "split": "tuning",
+          "category": "no_answer",
+          "exact": false,
+          "relevant": {},
+          "retrieved": []
+        },
+        {
+          "id": "library-1",
+          "group": "library",
+          "split": "tuning",
+          "category": "english_keyword",
+          "exact": false,
+          "relevant": {
+            "m-library": 3,
+            "m-library-guide": 2
+          },
+          "retrieved": [
+            "m-library",
+            "m-library-guide"
+          ]
+        },
+        {
+          "id": "library-2",
+          "group": "library",
+          "split": "tuning",
+          "category": "english_keyword",
+          "exact": false,
+          "relevant": {
+            "m-library-guide": 3,
+            "m-library": 1
+          },
+          "retrieved": [
+            "m-library-guide",
+            "m-library",
+            "m-clinic-guide"
+          ]
+        },
+        {
+          "id": "library-3",
+          "group": "library",
+          "split": "tuning",
+          "category": "chinese",
+          "exact": false,
+          "relevant": {
+            "m-library": 3
+          },
+          "retrieved": [
+            "m-library",
+            "m-library-guide"
+          ]
+        },
+        {
+          "id": "library-4",
+          "group": "library",
+          "split": "tuning",
+          "category": "chinese",
+          "exact": false,
+          "relevant": {
+            "m-library": 3
+          },
+          "retrieved": [
+            "m-library"
+          ]
+        },
+        {
+          "id": "library-5",
+          "group": "library",
+          "split": "tuning",
+          "category": "english_natural",
+          "exact": false,
+          "relevant": {
+            "m-library": 3,
+            "m-library-guide": 2
+          },
+          "retrieved": [
+            "m-library-guide",
+            "m-library"
+          ]
+        },
+        {
+          "id": "library-6",
+          "group": "library",
+          "split": "tuning",
+          "category": "symbol",
+          "exact": true,
+          "relevant": {
+            "m-library": 3
+          },
+          "retrieved": [
+            "m-library"
+          ]
+        },
+        {
+          "id": "library-7",
+          "group": "library",
+          "split": "tuning",
+          "category": "symbol",
+          "exact": true,
+          "relevant": {
+            "m-library": 3
+          },
+          "retrieved": [
+            "m-library"
+          ]
+        },
+        {
+          "id": "library-8",
+          "group": "library",
+          "split": "tuning",
+          "category": "mixed",
+          "exact": false,
+          "relevant": {
+            "m-library": 3,
+            "m-library-guide": 2
+          },
+          "retrieved": [
+            "m-library",
+            "m-library-guide"
+          ]
+        },
+        {
+          "id": "library-9",
+          "group": "library",
+          "split": "tuning",
+          "category": "mixed",
+          "exact": false,
+          "relevant": {
+            "m-library": 3
+          },
+          "retrieved": [
+            "m-library",
+            "m-library-guide"
+          ]
+        },
+        {
+          "id": "library-10",
+          "group": "library",
+          "split": "tuning",
+          "category": "no_answer",
+          "exact": false,
+          "relevant": {},
+          "retrieved": []
+        },
+        {
+          "id": "music-1",
+          "group": "music",
+          "split": "tuning",
+          "category": "english_keyword",
+          "exact": false,
+          "relevant": {
+            "m-music": 3,
+            "m-music-guide": 2
+          },
+          "retrieved": [
+            "m-music",
+            "m-music-guide"
+          ]
+        },
+        {
+          "id": "music-2",
+          "group": "music",
+          "split": "tuning",
+          "category": "english_keyword",
+          "exact": false,
+          "relevant": {
+            "m-music-guide": 3,
+            "m-music": 1
+          },
+          "retrieved": [
+            "m-music-guide",
+            "m-music"
+          ]
+        },
+        {
+          "id": "music-3",
+          "group": "music",
+          "split": "tuning",
+          "category": "chinese",
+          "exact": false,
+          "relevant": {
+            "m-music": 3
+          },
+          "retrieved": [
+            "m-music",
+            "m-music-guide"
+          ]
+        },
+        {
+          "id": "music-4",
+          "group": "music",
+          "split": "tuning",
+          "category": "chinese",
+          "exact": false,
+          "relevant": {
+            "m-music": 3
+          },
+          "retrieved": [
+            "m-music"
+          ]
+        },
+        {
+          "id": "music-5",
+          "group": "music",
+          "split": "tuning",
+          "category": "english_natural",
+          "exact": false,
+          "relevant": {
+            "m-music": 3,
+            "m-music-guide": 2
+          },
+          "retrieved": [
+            "m-music-guide",
+            "m-music"
+          ]
+        },
+        {
+          "id": "music-6",
+          "group": "music",
+          "split": "tuning",
+          "category": "symbol",
+          "exact": true,
+          "relevant": {
+            "m-music": 3
+          },
+          "retrieved": [
+            "m-music"
+          ]
+        },
+        {
+          "id": "music-7",
+          "group": "music",
+          "split": "tuning",
+          "category": "symbol",
+          "exact": true,
+          "relevant": {
+            "m-music": 3
+          },
+          "retrieved": [
+            "m-music"
+          ]
+        },
+        {
+          "id": "music-8",
+          "group": "music",
+          "split": "tuning",
+          "category": "mixed",
+          "exact": false,
+          "relevant": {
+            "m-music": 3,
+            "m-music-guide": 2
+          },
+          "retrieved": [
+            "m-music",
+            "m-music-guide"
+          ]
+        },
+        {
+          "id": "music-9",
+          "group": "music",
+          "split": "tuning",
+          "category": "mixed",
+          "exact": false,
+          "relevant": {
+            "m-music": 3
+          },
+          "retrieved": [
+            "m-music",
+            "m-music-guide"
+          ]
+        },
+        {
+          "id": "music-10",
+          "group": "music",
+          "split": "tuning",
+          "category": "no_answer",
+          "exact": false,
+          "relevant": {},
+          "retrieved": []
+        },
+        {
+          "id": "clinic-1",
+          "group": "clinic",
+          "split": "tuning",
+          "category": "english_keyword",
+          "exact": false,
+          "relevant": {
+            "m-clinic": 3,
+            "m-clinic-guide": 2
+          },
+          "retrieved": [
+            "m-clinic-guide",
+            "m-clinic"
+          ]
+        },
+        {
+          "id": "clinic-2",
+          "group": "clinic",
+          "split": "tuning",
+          "category": "english_keyword",
+          "exact": false,
+          "relevant": {
+            "m-clinic-guide": 3,
+            "m-clinic": 1
+          },
+          "retrieved": [
+            "m-clinic-guide",
+            "m-clinic",
+            "m-library-guide"
+          ]
+        },
+        {
+          "id": "clinic-3",
+          "group": "clinic",
+          "split": "tuning",
+          "category": "chinese",
+          "exact": false,
+          "relevant": {
+            "m-clinic": 3
+          },
+          "retrieved": [
+            "m-clinic",
+            "m-clinic-guide"
+          ]
+        },
+        {
+          "id": "clinic-4",
+          "group": "clinic",
+          "split": "tuning",
+          "category": "chinese",
+          "exact": false,
+          "relevant": {
+            "m-clinic": 3
+          },
+          "retrieved": [
+            "m-clinic"
+          ]
+        },
+        {
+          "id": "clinic-5",
+          "group": "clinic",
+          "split": "tuning",
+          "category": "english_natural",
+          "exact": false,
+          "relevant": {
+            "m-clinic": 3,
+            "m-clinic-guide": 2
+          },
+          "retrieved": [
+            "m-clinic",
+            "m-clinic-guide"
+          ]
+        },
+        {
+          "id": "clinic-6",
+          "group": "clinic",
+          "split": "tuning",
+          "category": "symbol",
+          "exact": true,
+          "relevant": {
+            "m-clinic": 3
+          },
+          "retrieved": [
+            "m-clinic"
+          ]
+        },
+        {
+          "id": "clinic-7",
+          "group": "clinic",
+          "split": "tuning",
+          "category": "symbol",
+          "exact": true,
+          "relevant": {
+            "m-clinic": 3
+          },
+          "retrieved": [
+            "m-clinic"
+          ]
+        },
+        {
+          "id": "clinic-8",
+          "group": "clinic",
+          "split": "tuning",
+          "category": "mixed",
+          "exact": false,
+          "relevant": {
+            "m-clinic": 3,
+            "m-clinic-guide": 2
+          },
+          "retrieved": [
+            "m-clinic",
+            "m-clinic-guide"
+          ]
+        },
+        {
+          "id": "clinic-9",
+          "group": "clinic",
+          "split": "tuning",
+          "category": "mixed",
+          "exact": false,
+          "relevant": {
+            "m-clinic": 3
+          },
+          "retrieved": [
+            "m-clinic"
+          ]
+        },
+        {
+          "id": "clinic-10",
+          "group": "clinic",
+          "split": "tuning",
+          "category": "no_answer",
+          "exact": false,
+          "relevant": {},
+          "retrieved": []
+        },
+        {
+          "id": "museum-1",
+          "group": "museum",
+          "split": "tuning",
+          "category": "english_keyword",
+          "exact": false,
+          "relevant": {
+            "m-museum": 3,
+            "m-museum-guide": 2
+          },
+          "retrieved": [
+            "m-museum",
+            "m-museum-guide"
+          ]
+        },
+        {
+          "id": "museum-2",
+          "group": "museum",
+          "split": "tuning",
+          "category": "english_keyword",
+          "exact": false,
+          "relevant": {
+            "m-museum-guide": 3,
+            "m-museum": 1
+          },
+          "retrieved": [
+            "m-museum-guide",
+            "m-museum"
+          ]
+        },
+        {
+          "id": "museum-3",
+          "group": "museum",
+          "split": "tuning",
+          "category": "chinese",
+          "exact": false,
+          "relevant": {
+            "m-museum": 3
+          },
+          "retrieved": [
+            "m-museum",
+            "m-museum-guide"
+          ]
+        },
+        {
+          "id": "museum-4",
+          "group": "museum",
+          "split": "tuning",
+          "category": "chinese",
+          "exact": false,
+          "relevant": {
+            "m-museum": 3
+          },
+          "retrieved": [
+            "m-museum"
+          ]
+        },
+        {
+          "id": "museum-5",
+          "group": "museum",
+          "split": "tuning",
+          "category": "english_natural",
+          "exact": false,
+          "relevant": {
+            "m-museum": 3,
+            "m-museum-guide": 2
+          },
+          "retrieved": [
+            "m-museum-guide",
+            "m-museum"
+          ]
+        },
+        {
+          "id": "museum-6",
+          "group": "museum",
+          "split": "tuning",
+          "category": "symbol",
+          "exact": true,
+          "relevant": {
+            "m-museum": 3
+          },
+          "retrieved": [
+            "m-museum"
+          ]
+        },
+        {
+          "id": "museum-7",
+          "group": "museum",
+          "split": "tuning",
+          "category": "symbol",
+          "exact": true,
+          "relevant": {
+            "m-museum": 3
+          },
+          "retrieved": [
+            "m-museum"
+          ]
+        },
+        {
+          "id": "museum-8",
+          "group": "museum",
+          "split": "tuning",
+          "category": "mixed",
+          "exact": false,
+          "relevant": {
+            "m-museum": 3,
+            "m-museum-guide": 2
+          },
+          "retrieved": [
+            "m-museum",
+            "m-museum-guide"
+          ]
+        },
+        {
+          "id": "museum-9",
+          "group": "museum",
+          "split": "tuning",
+          "category": "mixed",
+          "exact": false,
+          "relevant": {
+            "m-museum": 3
+          },
+          "retrieved": [
+            "m-museum",
+            "m-museum-guide"
+          ]
+        },
+        {
+          "id": "museum-10",
+          "group": "museum",
+          "split": "tuning",
+          "category": "no_answer",
+          "exact": false,
+          "relevant": {},
+          "retrieved": []
+        },
+        {
+          "id": "weather-1",
+          "group": "weather",
+          "split": "tuning",
+          "category": "english_keyword",
+          "exact": false,
+          "relevant": {
+            "m-weather": 3,
+            "m-weather-guide": 2
+          },
+          "retrieved": [
+            "m-weather",
+            "m-weather-guide"
+          ]
+        },
+        {
+          "id": "weather-2",
+          "group": "weather",
+          "split": "tuning",
+          "category": "english_keyword",
+          "exact": false,
+          "relevant": {
+            "m-weather-guide": 3,
+            "m-weather": 1
+          },
+          "retrieved": [
+            "m-weather-guide",
+            "m-weather"
+          ]
+        },
+        {
+          "id": "weather-3",
+          "group": "weather",
+          "split": "tuning",
+          "category": "chinese",
+          "exact": false,
+          "relevant": {
+            "m-weather": 3
+          },
+          "retrieved": [
+            "m-weather",
+            "m-weather-guide"
+          ]
+        },
+        {
+          "id": "weather-4",
+          "group": "weather",
+          "split": "tuning",
+          "category": "chinese",
+          "exact": false,
+          "relevant": {
+            "m-weather": 3
+          },
+          "retrieved": [
+            "m-weather"
+          ]
+        },
+        {
+          "id": "weather-5",
+          "group": "weather",
+          "split": "tuning",
+          "category": "english_natural",
+          "exact": false,
+          "relevant": {
+            "m-weather": 3,
+            "m-weather-guide": 2
+          },
+          "retrieved": [
+            "m-weather",
+            "m-weather-guide"
+          ]
+        },
+        {
+          "id": "weather-6",
+          "group": "weather",
+          "split": "tuning",
+          "category": "symbol",
+          "exact": true,
+          "relevant": {
+            "m-weather": 3
+          },
+          "retrieved": [
+            "m-weather"
+          ]
+        },
+        {
+          "id": "weather-7",
+          "group": "weather",
+          "split": "tuning",
+          "category": "symbol",
+          "exact": true,
+          "relevant": {
+            "m-weather": 3
+          },
+          "retrieved": [
+            "m-weather"
+          ]
+        },
+        {
+          "id": "weather-8",
+          "group": "weather",
+          "split": "tuning",
+          "category": "mixed",
+          "exact": false,
+          "relevant": {
+            "m-weather": 3,
+            "m-weather-guide": 2
+          },
+          "retrieved": [
+            "m-weather",
+            "m-weather-guide"
+          ]
+        },
+        {
+          "id": "weather-9",
+          "group": "weather",
+          "split": "tuning",
+          "category": "mixed",
+          "exact": false,
+          "relevant": {
+            "m-weather": 3
+          },
+          "retrieved": [
+            "m-weather",
+            "m-weather-guide"
+          ]
+        },
+        {
+          "id": "weather-10",
+          "group": "weather",
+          "split": "tuning",
+          "category": "no_answer",
+          "exact": false,
+          "relevant": {},
+          "retrieved": []
+        },
+        {
+          "id": "theatre-1",
+          "group": "theatre",
+          "split": "held_out",
+          "category": "english_keyword",
+          "exact": false,
+          "relevant": {
+            "m-theatre": 3,
+            "m-theatre-guide": 2
+          },
+          "retrieved": [
+            "m-theatre",
+            "m-theatre-guide"
+          ]
+        },
+        {
+          "id": "theatre-2",
+          "group": "theatre",
+          "split": "held_out",
+          "category": "english_keyword",
+          "exact": false,
+          "relevant": {
+            "m-theatre-guide": 3,
+            "m-theatre": 1
+          },
+          "retrieved": [
+            "m-theatre-guide",
+            "m-theatre"
+          ]
+        },
+        {
+          "id": "theatre-3",
+          "group": "theatre",
+          "split": "held_out",
+          "category": "chinese",
+          "exact": false,
+          "relevant": {
+            "m-theatre": 3
+          },
+          "retrieved": [
+            "m-theatre",
+            "m-theatre-guide"
+          ]
+        },
+        {
+          "id": "theatre-4",
+          "group": "theatre",
+          "split": "held_out",
+          "category": "chinese",
+          "exact": false,
+          "relevant": {
+            "m-theatre": 3
+          },
+          "retrieved": [
+            "m-theatre"
+          ]
+        },
+        {
+          "id": "theatre-5",
+          "group": "theatre",
+          "split": "held_out",
+          "category": "english_natural",
+          "exact": false,
+          "relevant": {
+            "m-theatre": 3,
+            "m-theatre-guide": 2
+          },
+          "retrieved": [
+            "m-theatre-guide",
+            "m-theatre"
+          ]
+        },
+        {
+          "id": "theatre-6",
+          "group": "theatre",
+          "split": "held_out",
+          "category": "symbol",
+          "exact": true,
+          "relevant": {
+            "m-theatre": 3
+          },
+          "retrieved": [
+            "m-theatre"
+          ]
+        },
+        {
+          "id": "theatre-7",
+          "group": "theatre",
+          "split": "held_out",
+          "category": "symbol",
+          "exact": true,
+          "relevant": {
+            "m-theatre": 3
+          },
+          "retrieved": [
+            "m-theatre"
+          ]
+        },
+        {
+          "id": "theatre-8",
+          "group": "theatre",
+          "split": "held_out",
+          "category": "mixed",
+          "exact": false,
+          "relevant": {
+            "m-theatre": 3,
+            "m-theatre-guide": 2
+          },
+          "retrieved": [
+            "m-theatre",
+            "m-theatre-guide"
+          ]
+        },
+        {
+          "id": "theatre-9",
+          "group": "theatre",
+          "split": "held_out",
+          "category": "mixed",
+          "exact": false,
+          "relevant": {
+            "m-theatre": 3
+          },
+          "retrieved": [
+            "m-theatre",
+            "m-theatre-guide"
+          ]
+        },
+        {
+          "id": "theatre-10",
+          "group": "theatre",
+          "split": "held_out",
+          "category": "no_answer",
+          "exact": false,
+          "relevant": {},
+          "retrieved": []
+        },
+        {
+          "id": "orchard-1",
+          "group": "orchard",
+          "split": "held_out",
+          "category": "english_keyword",
+          "exact": false,
+          "relevant": {
+            "m-orchard": 3,
+            "m-orchard-guide": 2
+          },
+          "retrieved": [
+            "m-orchard",
+            "m-orchard-guide"
+          ]
+        },
+        {
+          "id": "orchard-2",
+          "group": "orchard",
+          "split": "held_out",
+          "category": "english_keyword",
+          "exact": false,
+          "relevant": {
+            "m-orchard-guide": 3,
+            "m-orchard": 1
+          },
+          "retrieved": [
+            "m-orchard-guide",
+            "m-orchard"
+          ]
+        },
+        {
+          "id": "orchard-3",
+          "group": "orchard",
+          "split": "held_out",
+          "category": "chinese",
+          "exact": false,
+          "relevant": {
+            "m-orchard": 3
+          },
+          "retrieved": [
+            "m-orchard",
+            "m-orchard-guide"
+          ]
+        },
+        {
+          "id": "orchard-4",
+          "group": "orchard",
+          "split": "held_out",
+          "category": "chinese",
+          "exact": false,
+          "relevant": {
+            "m-orchard": 3
+          },
+          "retrieved": [
+            "m-orchard"
+          ]
+        },
+        {
+          "id": "orchard-5",
+          "group": "orchard",
+          "split": "held_out",
+          "category": "english_natural",
+          "exact": false,
+          "relevant": {
+            "m-orchard": 3,
+            "m-orchard-guide": 2
+          },
+          "retrieved": [
+            "m-orchard",
+            "m-orchard-guide"
+          ]
+        },
+        {
+          "id": "orchard-6",
+          "group": "orchard",
+          "split": "held_out",
+          "category": "symbol",
+          "exact": true,
+          "relevant": {
+            "m-orchard": 3
+          },
+          "retrieved": [
+            "m-orchard"
+          ]
+        },
+        {
+          "id": "orchard-7",
+          "group": "orchard",
+          "split": "held_out",
+          "category": "symbol",
+          "exact": true,
+          "relevant": {
+            "m-orchard": 3
+          },
+          "retrieved": [
+            "m-orchard"
+          ]
+        },
+        {
+          "id": "orchard-8",
+          "group": "orchard",
+          "split": "held_out",
+          "category": "mixed",
+          "exact": false,
+          "relevant": {
+            "m-orchard": 3,
+            "m-orchard-guide": 2
+          },
+          "retrieved": [
+            "m-orchard",
+            "m-orchard-guide"
+          ]
+        },
+        {
+          "id": "orchard-9",
+          "group": "orchard",
+          "split": "held_out",
+          "category": "mixed",
+          "exact": false,
+          "relevant": {
+            "m-orchard": 3
+          },
+          "retrieved": [
+            "m-orchard"
+          ]
+        },
+        {
+          "id": "orchard-10",
+          "group": "orchard",
+          "split": "held_out",
+          "category": "no_answer",
+          "exact": false,
+          "relevant": {},
+          "retrieved": []
+        },
+        {
+          "id": "ferry-1",
+          "group": "ferry",
+          "split": "held_out",
+          "category": "english_keyword",
+          "exact": false,
+          "relevant": {
+            "m-ferry": 3,
+            "m-ferry-guide": 2
+          },
+          "retrieved": [
+            "m-ferry-guide",
+            "m-ferry"
+          ]
+        },
+        {
+          "id": "ferry-2",
+          "group": "ferry",
+          "split": "held_out",
+          "category": "english_keyword",
+          "exact": false,
+          "relevant": {
+            "m-ferry-guide": 3,
+            "m-ferry": 1
+          },
+          "retrieved": [
+            "m-ferry-guide",
+            "m-ferry"
+          ]
+        },
+        {
+          "id": "ferry-3",
+          "group": "ferry",
+          "split": "held_out",
+          "category": "chinese",
+          "exact": false,
+          "relevant": {
+            "m-ferry": 3
+          },
+          "retrieved": [
+            "m-ferry",
+            "m-ferry-guide"
+          ]
+        },
+        {
+          "id": "ferry-4",
+          "group": "ferry",
+          "split": "held_out",
+          "category": "chinese",
+          "exact": false,
+          "relevant": {
+            "m-ferry": 3
+          },
+          "retrieved": [
+            "m-ferry"
+          ]
+        },
+        {
+          "id": "ferry-5",
+          "group": "ferry",
+          "split": "held_out",
+          "category": "english_natural",
+          "exact": false,
+          "relevant": {
+            "m-ferry": 3,
+            "m-ferry-guide": 2
+          },
+          "retrieved": [
+            "m-ferry-guide",
+            "m-ferry"
+          ]
+        },
+        {
+          "id": "ferry-6",
+          "group": "ferry",
+          "split": "held_out",
+          "category": "symbol",
+          "exact": true,
+          "relevant": {
+            "m-ferry": 3
+          },
+          "retrieved": [
+            "m-ferry"
+          ]
+        },
+        {
+          "id": "ferry-7",
+          "group": "ferry",
+          "split": "held_out",
+          "category": "symbol",
+          "exact": true,
+          "relevant": {
+            "m-ferry": 3
+          },
+          "retrieved": [
+            "m-ferry"
+          ]
+        },
+        {
+          "id": "ferry-8",
+          "group": "ferry",
+          "split": "held_out",
+          "category": "mixed",
+          "exact": false,
+          "relevant": {
+            "m-ferry": 3,
+            "m-ferry-guide": 2
+          },
+          "retrieved": [
+            "m-ferry",
+            "m-ferry-guide"
+          ]
+        },
+        {
+          "id": "ferry-9",
+          "group": "ferry",
+          "split": "held_out",
+          "category": "mixed",
+          "exact": false,
+          "relevant": {
+            "m-ferry": 3
+          },
+          "retrieved": [
+            "m-ferry"
+          ]
+        },
+        {
+          "id": "ferry-10",
+          "group": "ferry",
+          "split": "held_out",
+          "category": "no_answer",
+          "exact": false,
+          "relevant": {},
+          "retrieved": []
+        },
+        {
+          "id": "negative-candidate",
+          "group": "lifecycle",
+          "split": "security",
+          "category": "no_answer",
+          "exact": false,
+          "relevant": {},
+          "retrieved": []
+        },
+        {
+          "id": "negative-rejected",
+          "group": "lifecycle",
+          "split": "security",
+          "category": "no_answer",
+          "exact": false,
+          "relevant": {},
+          "retrieved": []
+        },
+        {
+          "id": "negative-superseded",
+          "group": "lifecycle",
+          "split": "security",
+          "category": "no_answer",
+          "exact": false,
+          "relevant": {},
+          "retrieved": []
+        },
+        {
+          "id": "negative-stale",
+          "group": "lifecycle",
+          "split": "security",
+          "category": "no_answer",
+          "exact": false,
+          "relevant": {},
+          "retrieved": []
+        },
+        {
+          "id": "negative-foreign",
+          "group": "lifecycle",
+          "split": "security",
+          "category": "no_answer",
+          "exact": false,
+          "relevant": {},
+          "retrieved": []
+        }
+      ]
+    }
+  }
+}

@@ -15,6 +15,7 @@ function pathPrefixOverlaps(a: string, b: string): boolean {
 function ensureSchema(): void {
   const db = openDatabase();
   try {
+    db.transaction(()=>{
     db.exec(`CREATE TABLE IF NOT EXISTS task_plans (
       task_id TEXT PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,
       state TEXT NOT NULL CHECK (state IN ('PROPOSED','IN_PROGRESS','BLOCKED','COMPLETED','CANCELLED')),
@@ -83,6 +84,7 @@ function ensureSchema(): void {
     }
     db.prepare("INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (7, datetime('now'))").run();
     db.prepare("INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (8, datetime('now'))").run();
+    }).immediate();
   } finally { db.close(); }
 }
 
@@ -219,7 +221,8 @@ export async function finishTaskPacket(projectId: string, packetId: string, acto
 export async function resumeTaskPlan(projectId: string, taskId: string) {
   const project = await getApprovedProject(projectId); ensureSchema(); const db = openDatabase();
   try {
-    const plan = db.prepare("SELECT root_identity,created_at,updated_at FROM task_plans WHERE task_id=?").get(taskId) as { root_identity: string; created_at: string; updated_at: string } | undefined;
+    const plan = db.prepare(`SELECT p.root_identity,p.created_at,p.updated_at FROM task_plans p
+      JOIN tasks t ON t.id=p.task_id WHERE p.task_id=? AND t.project_id=?`).get(taskId, projectId) as { root_identity: string; created_at: string; updated_at: string } | undefined;
     if (!plan) throw new Error("TASK_PLAN_NOT_FOUND"); if (plan.root_identity !== project.canonical_root) throw new Error("PROJECT_ROOT_MISMATCH");
     const now = new Date().toISOString();
     const expired = db.prepare("SELECT packet_id FROM task_packets WHERE task_id=? AND state='CLAIMED' AND lease_expires_at<=?").all(taskId, now) as Array<{ packet_id: string }>;

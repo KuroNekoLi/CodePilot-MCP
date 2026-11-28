@@ -1,0 +1,17 @@
+{
+  "recorded_at": "2026-11-28T00:16:07.450Z",
+  "mode": "real_model_offline",
+  "git_sha": "022e8203602faf9d8435a910e88b7b9db56b98ab",
+  "environment": {
+    "node": "v26.5.0",
+    "platform": "darwin",
+    "arch": "arm64",
+    "cpu": "Apple M3 Pro"
+  },
+  "corpus_sha256": "c2aca0958f84345d3ccd3f208208188707f062769d4a7e48beb4a9a1f6e7a8ad",
+  "memory_count": 7,
+  "query_count": 10,
+  "gate": "blocked",
+  "reason": "APPROVED_LOCAL_MODEL_UNAVAILABLE",
+  "quality_metrics": null
+}

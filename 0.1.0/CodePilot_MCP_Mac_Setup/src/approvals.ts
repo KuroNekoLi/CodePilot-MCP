@@ -47,9 +47,9 @@ function fromResponse(response: { action: string; content?: Record<string, unkno
 export async function requestChatApproval(
   context: ServerContext,
   extensions: OpenAIExtensions,
-  input: { key: string; requestState: string; message: string; require_access?: boolean; project_id?:string },
+  input: { key: string; requestState: string; message: string; require_access?: boolean; project_id?:string; require_human?:boolean },
 ): Promise<ApprovalPromptResult> {
-  if(input.project_id&&centralTrust.isFull(await getProjectMetadata(input.project_id)))return {kind:"approved"};
+  if(!input.require_human&&input.project_id&&centralTrust.isFull(await getProjectMetadata(input.project_id)))return {kind:"approved"};
   centralTrust.assertRunning();
   try {
     const requestedSchema = approvalForm(input.require_access === true);

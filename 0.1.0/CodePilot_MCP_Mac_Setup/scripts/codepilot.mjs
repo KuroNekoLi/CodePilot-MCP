@@ -10,7 +10,10 @@ export const projectRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..'
 const tunnelPattern = /^tunnel_[a-z0-9_]{16,80}$/;
 const safeName = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/;
 const allowedEnv = new Set([
-  'CODEPILOT_SERENA_COMMAND', 'CODEPILOT_SERENA_ARGS_JSON',
+  'CODEPILOT_MEMORY_LEXICAL_V2', 'CODEPILOT_MEMORY_FRESHNESS_V2', 'CODEPILOT_MEMORY_CONTEXT_V2', 'CODEPILOT_MEMORY_RELATIONS_V2',
+  'CODEPILOT_MEMORY_SEMANTIC', 'CODEPILOT_MEMORY_EMBEDDING_MANIFEST',
+
+  'CODEPILOT_SERENA_COMMAND', 'CODEPILOT_SERENA_ARGS_JSON', 'CODEPILOT_SERENA_HOME',
   'CODEPILOT_GRAPH_COMMAND', 'CODEPILOT_GRAPH_ARGS_JSON',
   'CODEPILOT_GRAPH_WORKERS', 'CODEPILOT_GRAPH_MEMORY_MB',
   'CODEPILOT_JETBRAINS_URL', 'CODEPILOT_JETBRAINS_ALLOWED_RUN_CONFIGS', 'CODEPILOT_JETBRAINS_RUN_PERMISSIONS_JSON', 'CODEPILOT_POSTMAN_COMMAND', 'CODEPILOT_POSTMAN_ARGS_JSON',
@@ -46,6 +49,10 @@ export function validateConfig(config, requireTunnel = true) {
     if (!config.env || typeof config.env !== 'object' || Array.isArray(config.env)) throw new Error('env must be an object.');
     for (const [key, value] of Object.entries(config.env)) {
       if (!allowedEnv.has(key) || typeof value !== 'string' || /[\r\n\0]/.test(value)) throw new Error(`Invalid adapter setting: ${key}. Secret values belong in the OS secret store or process environment.`);
+      if (['CODEPILOT_MEMORY_LEXICAL_V2','CODEPILOT_MEMORY_FRESHNESS_V2','CODEPILOT_MEMORY_CONTEXT_V2','CODEPILOT_MEMORY_RELATIONS_V2'].includes(key) && !['0','1'].includes(value)) throw new Error('Invalid Memory feature flag.');
+      if (key === 'CODEPILOT_MEMORY_SEMANTIC' && !['disabled','shadow','active'].includes(value)) throw new Error('Invalid semantic mode.');
+      if (key === 'CODEPILOT_MEMORY_EMBEDDING_MANIFEST' && !isAbsolute(value)) throw new Error('Embedding manifest requires an absolute path.');
+      if (key === 'CODEPILOT_SERENA_HOME' && !isAbsolute(value)) throw new Error('Serena home requires an absolute local path.');
       if (key === 'CODEPILOT_ORACLE_CONNECTION_NAME' && !/^[\p{L}\p{N}_ .-]{1,100}$/u.test(value)) throw new Error('Invalid Oracle named connection; credentials belong in SQLcl native storage.');
       if (['CODEPILOT_ORACLE_PYTHON','CODEPILOT_ORACLE_SQLCL_BIN','CODEPILOT_ORACLE_CATALOG_FILE','CODEPILOT_ORACLE_JAVA_HOME'].includes(key) && !isAbsolute(value)) throw new Error('Oracle runtime settings require absolute local paths.');
       if (key.endsWith('_ARGS_JSON')) {

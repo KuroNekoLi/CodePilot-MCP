@@ -1,0 +1,42 @@
+import {sourceSearch} from "../adapters/source-search.js";
+import {artifactLinks} from "./evidence/provenance.js";
+import {evidenceInventory} from "./evidence/inventory.js";
+import type {McpServer} from "@modelcontextprotocol/server";
+import {z} from "zod";
+import {codeIntelligencePlan,memoryCodeLinks} from "./code-intelligence.js";
+export function registerCodeIntelligenceTools(server:McpServer){
+ const response=async(project_id:string,fn:()=>Promise<unknown>)=>{
+  try{const result={ok:true,project_id,data:await fn()};return {content:[{type:"text" as const,text:JSON.stringify(result)}],structuredContent:result};}
+  catch(e){const code=e instanceof Error&&/^[A-Z][A-Z0-9_]{2,60}$/.test(e.message)?e.message:"CODE_INTELLIGENCE_UNAVAILABLE";const result={ok:false,project_id,error:{code,message:"Code intelligence lookup rejected or unavailable."}};return {content:[{type:"text" as const,text:JSON.stringify(result)}],structuredContent:result,isError:true};}
+ };
+ server.registerTool("memory_artifact_links",{
+  title:"Trace external artifact provenance and impact",
+  description:"Read-only trace by artifact ID or memory ID, optionally pinned SHA-256 version. Verify current registered bytes, list exact archive members and related knowledge impact leads. No automatic mutation. Historical observation integrity is not live state.",
+  annotations:{readOnlyHint:true,destructiveHint:false},
+  inputSchema:z.strictObject({project_id:z.string().min(1).max(100),artifact_id:z.string().max(100).optional(),memory_id:z.string().max(100).optional(),fingerprint:z.string().regex(/^[a-f0-9]{64}$/).optional(),limit:z.number().int().min(1).max(50).default(20),after_id:z.string().max(100).default(""),include_related:z.boolean().default(false)}),
+ },async(input)=>response(input.project_id,()=>artifactLinks({project_id:input.project_id,limit:input.limit,after_id:input.after_id,include_related:input.include_related,...(input.artifact_id===undefined?{}:{artifact_id:input.artifact_id}),...(input.memory_id===undefined?{}:{memory_id:input.memory_id}),...(input.fingerprint===undefined?{}:{fingerprint:input.fingerprint})})));
+ server.registerTool("memory_evidence_inventory",{
+  title:"Inventory evidence structure for enrichment",
+  description:"Read-only current project/branch evidence inventory, including legacy databases. Counts missing/legacy/mixed/typed shapes and returns paginated review leads; does not verify evidence or mutate records.",
+  annotations:{readOnlyHint:true,destructiveHint:false},
+  inputSchema:{project_id:z.string().min(1).max(100),limit:z.number().int().min(1).max(50).default(20),after_id:z.string().max(100).default("")}
+ },async({project_id,limit,after_id})=>response(project_id,()=>evidenceInventory(project_id,limit,after_id)));
+ server.registerTool("code_source_search",{
+  title:"Search scoped source files by exact literal",
+  description:"Cross-language Git source discovery for large enterprise projects: Java, TypeScript, XML, BPMN, YAML, SQL and configuration. Optional directory scope, paginated file paths only. No semantic or runtime claim.",
+  annotations:{readOnlyHint:true,destructiveHint:false},
+  inputSchema:z.strictObject({project_id:z.string().min(1).max(100),query:z.string().min(1).max(300),directory:z.string().max(300).default(""),limit:z.number().int().min(1).max(50).default(20),after_path:z.string().max(1000).default("")})
+ },async(i)=>response(i.project_id,()=>sourceSearch(i.project_id,i.query,i.directory,i.limit,i.after_path)));
+ server.registerTool("code_intelligence_plan",{
+  title:"Plan multi-source code intelligence",
+  description:"Plan research for an approved project. With enterprise_trace, optionally compare revision and index metadata for separately approved related projects. Each research call retains its own project scope. Does not invoke providers or attest availability.",
+  annotations:{readOnlyHint:true,destructiveHint:false},
+  inputSchema:{project_id:z.string().min(1).max(100),intent:z.enum(["memory","symbol","call_chain","impact","simple_edit","enterprise_trace"]),goal:z.string().trim().min(1).max(500),related_project_ids:z.array(z.string().min(1).max(100)).max(4).optional()}
+ },async({project_id,intent,goal,related_project_ids})=>response(project_id,()=>codeIntelligencePlan(project_id,intent,goal,related_project_ids)));
+ server.registerTool("memory_code_links",{
+  title:"Navigate between memory and source-code evidence",
+  description:"Read scoped source evidence anchors for a memory ID, or find potentially impacted memories by exact project-relative paths or symbol. Deleted paths supported. Returns review leads only; file fingerprints do not verify external graph edges. Optionally include_related follows reviewed one-hop impact relations from changed anchors (max three seeds); no automatic mutation.",
+  annotations:{readOnlyHint:true,destructiveHint:false},
+  inputSchema:{project_id:z.string().min(1).max(100),memory_id:z.string().min(1).max(100).optional(),paths:z.array(z.string().min(1).max(4096)).min(1).max(20).optional(),symbol:z.string().trim().min(1).max(300).optional(),limit:z.number().int().min(1).max(50).default(20),include_related:z.boolean().default(false)}
+ },async(input)=>response(input.project_id,()=>memoryCodeLinks({project_id:input.project_id,limit:input.limit,include_related:input.include_related,...(input.memory_id===undefined?{}:{memory_id:input.memory_id}),...(input.paths===undefined?{}:{paths:input.paths}),...(input.symbol===undefined?{}:{symbol:input.symbol})})));
+}

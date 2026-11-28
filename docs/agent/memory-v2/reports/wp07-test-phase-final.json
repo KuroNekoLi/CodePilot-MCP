@@ -1,0 +1,82 @@
+{
+  "schema_version": 1,
+  "phase": "tests_only",
+  "run_id": "memory-acceptance-2026-11-28T01:43:23.155Z",
+  "date": "2026-11-28T01:43:23.156Z",
+  "git_sha": "022e8203602faf9d8435a910e88b7b9db56b98ab",
+  "dirty_worktree": true,
+  "build_identity": {
+    "node": "v26.5.0",
+    "platform": "darwin",
+    "arch": "arm64",
+    "cpu": "Apple M3 Pro",
+    "compiled_memory_index_cli_sha256": "4194a4b7ac96d2f83daca394b9697b191b27419f61beb6ace58d013afe6c8843"
+  },
+  "dataset": "synthetic_only",
+  "seed": 73425,
+  "flags": {
+    "lexical": true,
+    "freshness": true,
+    "context": true,
+    "relations": true,
+    "semantic": "disabled for core"
+  },
+  "gates": [
+    {
+      "id": "full_regression",
+      "track": "core",
+      "status": "pass",
+      "detail": {
+        "tests": 81,
+        "pass": 81,
+        "fail": 0,
+        "cancelled": 0,
+        "skipped": 0
+      }
+    }
+  ],
+  "stages": {
+    "tests": {
+      "command": [
+        "node",
+        "/opt/homebrew/lib/node_modules/npm/bin/npm-cli.js",
+        "test"
+      ],
+      "exit_code": 0,
+      "elapsed_ms": 61591.541833999996,
+      "reason": null,
+      "report": null,
+      "tests": {
+        "tests": 81,
+        "pass": 81,
+        "fail": 0,
+        "cancelled": 0,
+        "skipped": 0
+      },
+      "summary": [
+        "ℹ tests 81",
+        "ℹ pass 81",
+        "ℹ fail 0",
+        "ℹ cancelled 0",
+        "ℹ skipped 0"
+      ]
+    }
+  },
+  "test_phase_status": "pass",
+  "core_synthetic_status": "not_evaluated",
+  "semantic_extension_status": "blocked",
+  "production_release_status": "blocked",
+  "production_blockers": [
+    "Independent owner-labeled private GBP relevance and corpus coverage not authorized",
+    "Live Gateway identity, production migration/backup and deployment not verified",
+    "Windows ACL/launcher and Node 22 not verified",
+    "Actual Chat/Work approval host and transport end-to-end not measured"
+  ],
+  "limitations": [
+    "Authored relevance, not independent labels; held-out split by topic before run, no ranking tuning in this run",
+    "Cold means connection reopen, not OS cache eviction",
+    "Router benchmark uses synthetic vectors only; no real semantic quality claim",
+    "Repeated fixture timings are not production traffic",
+    "Recovery stress covers concurrent open and one killed transaction, not exhaustive crash injection"
+  ]
+}

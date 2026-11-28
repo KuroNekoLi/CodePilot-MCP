@@ -1,0 +1,83 @@
+{
+  "schema_version": 1,
+  "phase": "tests_only",
+  "run_id": "memory-acceptance-2026-11-28T03:05:33.092Z",
+  "date": "2026-11-28T03:05:33.093Z",
+  "git_sha": "022e8203602faf9d8435a910e88b7b9db56b98ab",
+  "dirty_worktree": true,
+  "build_identity": {
+    "node": "v26.5.0",
+    "platform": "darwin",
+    "arch": "arm64",
+    "cpu": "Apple M3 Pro",
+    "compiled_memory_index_cli_sha256": "b8eecd9759f5dbe9c6b4bc2349ba9749272b769def235a008c077fb723e31998"
+  },
+  "dataset": "synthetic_only",
+  "seed": 73425,
+  "flags": {
+    "lexical": true,
+    "freshness": true,
+    "context": true,
+    "relations": true,
+    "semantic": "disabled for core"
+  },
+  "gates": [
+    {
+      "id": "full_regression",
+      "track": "core",
+      "status": "pass",
+      "detail": {
+        "tests": 86,
+        "pass": 86,
+        "fail": 0,
+        "cancelled": 0,
+        "skipped": 0
+      }
+    }
+  ],
+  "stages": {
+    "tests": {
+      "command": [
+        "node",
+        "/opt/homebrew/lib/node_modules/npm/bin/npm-cli.js",
+        "test"
+      ],
+      "exit_code": 0,
+      "elapsed_ms": 83211.361959,
+      "reason": null,
+      "report": null,
+      "tests": {
+        "tests": 86,
+        "pass": 86,
+        "fail": 0,
+        "cancelled": 0,
+        "skipped": 0
+      },
+      "summary": [
+        "ℹ tests 86",
+        "ℹ pass 86",
+        "ℹ fail 0",
+        "ℹ cancelled 0",
+        "ℹ skipped 0"
+      ]
+    }
+  },
+  "test_phase_status": "pass",
+  "core_synthetic_status": "not_evaluated",
+  "semantic_extension_status": "blocked",
+  "production_release_status": "blocked",
+  "production_blockers": [
+    "Independent owner-labeled private GBP relevance and corpus coverage not authorized",
+    "Live Gateway identity, production migration/backup and deployment not verified",
+    "Windows ACL/launcher and Node 22 not verified",
+    "Standalone Serena/GitNexus host connectivity, actual symbol/graph results and current index not verified",
+    "Actual Chat/Work approval host and remote Tunnel transport not measured; local MCP stdio measured"
+  ],
+  "limitations": [
+    "Authored relevance, not independent labels; held-out split by topic before run, no ranking tuning in this run",
+    "Cold means connection reopen, not OS cache eviction",
+    "Router mechanics use synthetic vectors; optional real E5 candidate recall is measured separately; independent agent final selection is not measured",
+    "Repeated fixture timings are not production traffic",
+    "Recovery stress covers concurrent open and one killed transaction, not exhaustive crash injection"
+  ]
+}

@@ -54,6 +54,7 @@ export class ScopedMcpAdapter {
   private constructor(
     private readonly projectId: string,
     private readonly root: string,
+    private readonly approvalId: string,
     private readonly client: Client,
     private readonly transport: StdioClientTransport,
     private readonly tools: Tool[],
@@ -64,14 +65,19 @@ export class ScopedMcpAdapter {
     if (!command || args.some((arg) => typeof arg !== "string")) throw new Error("ADAPTER_CONFIG_INVALID");
     const project = await getApprovedProject(projectId);
     const env = { ...getDefaultEnvironment(), ...extraEnv };
-    const transport = new StdioClientTransport({ command, args, cwd: project.canonical_root, env, stderr: "pipe" });
+    // An unread stderr pipe blocks verbose providers once its buffer fills.
+    // Providers keep their own local diagnostics; do not forward them to MCP.
+    const transport = new StdioClientTransport({ command, args, cwd: project.canonical_root, env, stderr: "ignore" });
     const client = new Client({ name: "codepilot-adapter", version: "0.1.0" });
+    let stage="INITIALIZE";
     try {
       await client.connect(transport, { timeout: connectTimeout,...(currentTrustSignal()?{signal:currentTrustSignal()!}:{}) });
-      const { tools } = await client.listTools();
-      return new ScopedMcpAdapter(projectId, project.canonical_root, client, transport, tools, new Set(allowedTools));
+      stage="DISCOVERY";
+      const { tools } = await client.listTools(undefined,{timeout:Math.min(connectTimeout,30_000),...(currentTrustSignal()?{signal:currentTrustSignal()!}:{})});
+      return new ScopedMcpAdapter(projectId, project.canonical_root, project.approval_id, client, transport, tools, new Set(allowedTools));
     } catch (error) {
       await client.close();
+      if(error instanceof Error&&/timed?\s*out|timeout/i.test(error.message))throw Error("ADAPTER_"+stage+"_TIMEOUT");
       throw error;
     }
   }
@@ -91,11 +97,11 @@ export class ScopedMcpAdapter {
 
   async callReadTool(name: string, args: Record<string, unknown>, options?: { timeout: number }): Promise<CallToolResult> {
     if (!this.hasTool(name)) throw new Error("UNSUPPORTED_CAPABILITY");
-    const refreshedProject = await getApprovedProject(this.projectId);
-    if (refreshedProject.canonical_root !== this.root) throw new Error("PROJECT_ROOT_MISMATCH");
+    await this.checkReadScope();
     await checkPathArguments(this.root, args);
     const result = await this.client.callTool({ name, arguments: args }, {...options,...(currentTrustSignal()?{signal:currentTrustSignal()!}:{})});
     await checkPathOutputs(this.root, result);
+    await this.checkReadScope();
     return result;
   }
 
@@ -120,9 +126,15 @@ export class ScopedMcpAdapter {
   }
 
   async validateReturnedPaths(value: unknown): Promise<void> {
+    await checkPathOutputs(this.root, value);
+    await this.checkReadScope();
+  }
+
+  private async checkReadScope(): Promise<void> {
     const refreshedProject = await getApprovedProject(this.projectId);
     if (refreshedProject.canonical_root !== this.root) throw new Error("PROJECT_ROOT_MISMATCH");
-    await checkPathOutputs(this.root, value);
+    if (refreshedProject.approval_id !== this.approvalId) throw new Error("ADAPTER_APPROVAL_CHANGED");
+    currentTrustSignal()?.throwIfAborted();
   }
 
   async close(): Promise<void> {

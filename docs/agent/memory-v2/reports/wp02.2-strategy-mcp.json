@@ -1,0 +1,13 @@
+{
+  "mode": "real_model_local_stdio_contract",
+  "agent_selection": "scripted selection using fixture ground truth, not independent relevance judgment",
+  "candidate_recall_fixture": true,
+  "unreviewed_fact_leaks": 0,
+  "cross_project_rejected": true,
+  "noncandidate_rejected": true,
+  "receipt_replay_rejected": true,
+  "snapshot_change_rejected": true,
+  "agent_selected_evidence_verified": true,
+  "agent_abstention_empty": true,
+  "exact_missing_no_model": true
+}

@@ -1,0 +1,37 @@
+{
+  "run_id": "memory-evidence-2026-11-28T00:25:52.934Z",
+  "git_sha": "022e8203602faf9d8435a910e88b7b9db56b98ab",
+  "build": {
+    "node": "v26.5.0",
+    "sqlite": "3.53.4",
+    "all_local": true,
+    "cpu": "Apple M3 Pro",
+    "arch": "arm64",
+    "platform": "darwin"
+  },
+  "corpus": {
+    "count": 9,
+    "sha256": "726704517ba883e3591f2c653d84abe5768254b2e172c3bf901bdbaf8727620f"
+  },
+  "results": {
+    "initial_verified": 8,
+    "total_expected_verified": 8,
+    "unrelated_commit_false_stale": 0,
+    "known_dirty_change_detected": 8,
+    "dirty_false_verified": 0,
+    "missing_evidence_status": "unknown",
+    "foreign_key_violations": 0
+  },
+  "latency_ms": {
+    "layer": "freshness service, including approved project and Git identity",
+    "first_batch": 83.86958299999992,
+    "batch_size": 8,
+    "warm_samples": 30,
+    "warm_p50": 72.05400000000009,
+    "warm_p95": 158.32337499999994
+  },
+  "notes": [
+    "Synthetic local temp Git repository and SQLite only.",
+    "Real project evidence coverage not evaluated."
+  ]
+}

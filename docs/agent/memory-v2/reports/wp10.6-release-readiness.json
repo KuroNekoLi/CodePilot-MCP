@@ -1,0 +1,115 @@
+{
+  "date": "2026-11-28",
+  "migration": {
+    "original_schema": [
+      1,
+      2,
+      3,
+      4,
+      5,
+      6
+    ],
+    "staged_schema": [
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      9,
+      10,
+      11,
+      12
+    ],
+    "original_counts": {
+      "memories": 99,
+      "memory_evidence": 56,
+      "memory_events": 196,
+      "tasks": 2,
+      "task_events": 6
+    },
+    "original_columns_preserved": {
+      "memories": true,
+      "memory_evidence": true,
+      "memory_events": true,
+      "tasks": true,
+      "task_events": true
+    },
+    "backfill_indexed": 97,
+    "staged_ready": true,
+    "staged_checks": {
+      "legacy_orphans": 0,
+      "legacy_missing": 0,
+      "legacy_duplicate_rows": 0,
+      "lexical_orphan": 0,
+      "lexical_missing": 0,
+      "lexical_pending": 0,
+      "lexical_scope": 0,
+      "lexical_pending_scope": 0,
+      "identifier_scope": 0,
+      "lexical_untracked": 0,
+      "vector_scope": 0,
+      "vector_inconsistent": 0,
+      "vector_missing_jobs": 0,
+      "vector_pending_jobs": 0,
+      "vector_dimension": 0,
+      "relation_scope": 0
+    },
+    "live_schema": [
+      1,
+      2,
+      3,
+      4,
+      5,
+      6
+    ],
+    "live_permissions": "too_broad",
+    "backup_verified": true,
+    "recovery_staging_verified": true
+  },
+  "enterprise": {
+    "results": [
+      {
+        "query_kind": "java_class",
+        "count": 1,
+        "returned": 1,
+        "ms": 303.63812500000006
+      },
+      {
+        "query_kind": "service_id",
+        "count": 0,
+        "returned": 0,
+        "ms": 166.65808300000003
+      },
+      {
+        "query_kind": "api_path",
+        "count": 1,
+        "returned": 1,
+        "ms": 686.651417
+      }
+    ],
+    "graph_state": "stale",
+    "graph_reason": "INDEX_REVISION_MISMATCH",
+    "enterprise_steps": 11,
+    "reference_ms": 670.5517080000002,
+    "reference_count": 150,
+    "reference_files": 524,
+    "reference_truncated": true
+  },
+  "oracle": "blocked_ORA-12541",
+  "serena_semantic": "not_resolved",
+  "jetbrains": "fetch_failed",
+  "gitnexus": {
+    "reindex_attempts": 2,
+    "completed": false,
+    "old_graph_and_metadata_byte_identical": true,
+    "git_status_unchanged": true
+  },
+  "regression": {
+    "existing_tests": 89,
+    "pass": 89,
+    "launcher_tests": 12,
+    "launcher_pass": 12
+  },
+  "deployed": false
+}

@@ -1,0 +1,38 @@
+{
+  "recorded_at": "2026-11-28T00:14:50.848Z",
+  "mode": "mechanical_contract",
+  "git_sha": "022e8203602faf9d8435a910e88b7b9db56b98ab",
+  "environment": {
+    "node": "v26.5.0",
+    "platform": "darwin",
+    "arch": "arm64",
+    "cpu": "Apple M3 Pro",
+    "sqlite": "3.53.4"
+  },
+  "corpus_sha256": "c2aca0958f84345d3ccd3f208208188707f062769d4a7e48beb4a9a1f6e7a8ad",
+  "memory_count": 7,
+  "query_count": 10,
+  "gate": "blocked_real_model_unavailable",
+  "provider": {
+    "id": "test/public-canned-vectors",
+    "revision": "fixture-1",
+    "dimension": 8,
+    "normalize_version": 1
+  },
+  "mechanical": {
+    "joined_model_coverage": 1,
+    "foreign_hit_count": 0,
+    "tested_queries": 10
+  },
+  "latency_ms": {
+    "first_per_query_p95": 10.053042000000005,
+    "cache_warm_p95": 0.7603750000000105,
+    "warm_samples": 40,
+    "index_ms": 4.31970800000002
+  },
+  "storage": {
+    "sqlite_bytes": 266240,
+    "peak_rss_kib": 86768
+  },
+  "quality_metrics": null
+}

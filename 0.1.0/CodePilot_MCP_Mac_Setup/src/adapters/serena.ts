@@ -1,5 +1,7 @@
-import { getApprovedProject } from "../workspace/registry.js";
+import { getApprovedProject, resolveProjectFilePath } from "../workspace/registry.js";
 import { ScopedMcpAdapter } from "./scoped-mcp.js";
+import { lstat, realpath } from "node:fs/promises";
+import { isAbsolute } from "node:path";
 
 const SERENA_DIRECT_READ_TOOLS = [
   "find_symbol", "find_declaration", "find_implementations", "find_referencing_symbols",
@@ -32,17 +34,17 @@ export class SerenaReadAdapter {
     private readonly session: string | null,
   ) {}
 
-  static async connect(projectId: string, command: string, args: string[]): Promise<SerenaReadAdapter> {
-    const upstream = await ScopedMcpAdapter.connect(projectId, command, args, [...SERENA_DIRECT_READ_TOOLS, ...SERENA_REPL_CONTROL_TOOLS], {}, 180_000);
+  static async connect(projectId: string, command: string, args: string[], env: Record<string, string> = {}): Promise<SerenaReadAdapter> {
+    const upstream = await ScopedMcpAdapter.connect(projectId, command, args, [...SERENA_DIRECT_READ_TOOLS, ...SERENA_REPL_CONTROL_TOOLS], env, 180_000);
     try {
       if (upstream.hasTool("find_symbol")) return new SerenaReadAdapter(upstream, "direct", null);
       if (!SERENA_REPL_CONTROL_TOOLS.every((tool) => upstream.hasTool(tool))) throw new Error("SERENA_CAPABILITIES_UNSUPPORTED");
-      const instructions = await upstream.callReadTool("initial_instructions", {});
+      const instructions = await upstream.callReadTool("initial_instructions", {},{timeout:30_000}).catch(e=>{if(e instanceof Error&&/timed?\s*out|timeout/i.test(e.message))throw Error("SERENA_INSTRUCTIONS_TIMEOUT");throw e;});
       const instructionText = instructions.content.filter((item) => item.type === "text").map((item) => item.text).join("\n");
       const session = instructionText.match(/Your Serena session id is `([A-Za-z0-9_-]{4,128})`/)?.[1];
       if (!session) throw new Error("SERENA_SESSION_NOT_FOUND");
       const project = await getApprovedProject(projectId);
-      await upstream.callReadTool("activate_project", { project: project.canonical_root, session }, { timeout: 180_000 });
+      await upstream.callReadTool("activate_project", { project: project.canonical_root, session }, { timeout: 180_000 }).catch(e=>{if(e instanceof Error&&/timed?\s*out|timeout/i.test(e.message))throw Error("SERENA_ACTIVATION_TIMEOUT");throw e;});
       return new SerenaReadAdapter(upstream, "repl", session);
     } catch (error) {
       await upstream.close();
@@ -51,14 +53,30 @@ export class SerenaReadAdapter {
   }
 
   async findSymbol(namePath: string, relativePath?: string): Promise<unknown> {
-    if (this.mode === "direct") return (await this.upstream.callReadTool("find_symbol", { name_path: namePath, ...(relativePath ? { relative_path: relativePath } : {}) }, { timeout: 180_000 })).structuredContent;
+    if (this.mode === "direct") {
+      const schema=this.upstream.inputSchema("find_symbol");
+      const properties=schema?.properties??{};
+      const key=Object.hasOwn(properties,"name_path_pattern")?"name_path_pattern":Object.hasOwn(properties,"name_path")?"name_path":null;
+      if(!key)throw Error("SERENA_CAPABILITIES_UNSUPPORTED");
+      return this.callDirect("find_symbol",{[key]:namePath,...(relativePath?{relative_path:relativePath}:{}),
+        ...(Object.hasOwn(properties,"include_body")?{include_body:false}:{}),
+        ...(Object.hasOwn(properties,"max_matches")?{max_matches:20}:{}),
+        ...(Object.hasOwn(properties,"max_answer_chars")?{max_answer_chars:24000}:{})},180_000);
+    }
     return this.callFixedRepl(`s.lsp.find_symbol(name_path_pattern=${pythonString(namePath)}, relative_path=${pythonString(relativePath ?? "")}, include_body=False, max_matches=20, max_answer_chars=12000)`, 180_000);
   }
 
-  async findReferences(namePath: string, relativePath: string): Promise<unknown> {
+  async findReferences(namePath: string, relativePath: string, bounded = false): Promise<unknown> {
     try {
-      if (this.mode === "direct") return (await this.upstream.callReadTool("find_referencing_symbols", { name_path: namePath, relative_path: relativePath }, { timeout: 180_000 })).structuredContent;
-      const code = `__import__("json").dumps([{"name_path": ref.symbol.get_name_path(), "name": ref.symbol.name, "relative_path": ref.symbol.relative_path, "line": ref.line, "column": ref.character} for ref in s.lsp.find_referencing_symbols(name_path=${pythonString(namePath)}, relative_path=${pythonString(relativePath)}).references])`;
+      if (this.mode === "direct") {
+        const properties=this.upstream.inputSchema("find_referencing_symbols")?.properties??{};
+        return this.callDirect("find_referencing_symbols",{name_path:namePath,relative_path:relativePath,...(Object.hasOwn(properties,"max_answer_chars")?{max_answer_chars:24000}:{})},180_000);
+      }
+      const references = `s.lsp.find_referencing_symbols(name_path=${pythonString(namePath)}, relative_path=${pythonString(relativePath)}).references`;
+      const serialize = (items: string) => `[{"name_path": ref.symbol.get_name_path(), "name": ref.symbol.name, "relative_path": ref.symbol.relative_path, "line": ref.line, "column": ref.character} for ref in ${items}]`;
+      const code = bounded
+        ? `refs = list(__import__("itertools").islice(${references}, 101))\n__import__("json").dumps({"references": ${serialize("refs[:100]")}, "truncated": len(refs) > 100})`
+        : `__import__("json").dumps(${serialize(references)})`;
       return await this.callFixedRepl(code, 180_000);
     } catch (error) {
       if (error instanceof Error && /timed?\s*out|timeout/i.test(error.message)) throw new Error("SERENA_REFERENCES_TIMEOUT");
@@ -66,13 +84,60 @@ export class SerenaReadAdapter {
     }
   }
 
+  async findSymbolAndReferences(projectId: string, namePath: string, relativePath: string) {
+    const target = await resolveProjectFilePath(projectId, relativePath);
+    const before = await lstat(target.realFile, { bigint: true });
+    if (!before.isFile()) throw Error("NOT_A_FILE");
+
+    const symbol = await this.findSymbol(namePath, target.normalized);
+    let references: unknown;
+    try {
+      references = await this.findReferences(namePath, target.normalized, true);
+    } catch (error) {
+      if (!(error instanceof Error) || error.message !== "SERENA_REFERENCE_OUTPUT_LIMIT") throw error;
+      references = { status: "unavailable", reason: error.message };
+    }
+
+    const current = await resolveProjectFilePath(projectId, relativePath);
+    const after = await lstat(current.realFile, { bigint: true });
+    if (
+      current.realFile !== target.realFile || current.project.approval_id !== target.project.approval_id ||
+      before.dev !== after.dev || before.ino !== after.ino || before.size !== after.size ||
+      before.mtimeNs !== after.mtimeNs || before.ctimeNs !== after.ctimeNs
+    ) throw Error("SERENA_SOURCE_CHANGED");
+
+    return {
+      provider: "serena",
+      symbol,
+      references,
+      reference_completeness: "provider_reported",
+      usable_as_current_fact: false,
+    };
+  }
+
   async inspectFile(mode: "overview" | "diagnostics", relativePath: string): Promise<unknown> {
     const name = mode === "overview" ? "get_symbols_overview" : "get_diagnostics_for_file";
-    if (this.mode === "direct") return (await this.upstream.callReadTool(name, { relative_path: relativePath })).structuredContent;
+    if (this.mode === "direct") return this.callDirect(name,{relative_path:relativePath});
     const code = mode === "overview"
       ? `s.lsp.get_symbols_overview(relative_path=${pythonString(relativePath)}, depth=1, max_answer_chars=10000)`
       : `__import__("json").dumps({file: {severity: {symbol: [{"message": diagnostic.get("message"), "range": diagnostic.get("range"), "severity": diagnostic.get("severity"), "code": diagnostic.get("code"), "source": diagnostic.get("source")} for diagnostic in diagnostics] for symbol, diagnostics in symbols.items()} for severity, symbols in severities.items()} for file, severities in s.lsp.get_diagnostics_for_file(relative_path=${pythonString(relativePath)}, start_line=0, end_line=-1).grouped.get_dict().items()})`;
     return this.callFixedRepl(code);
+  }
+
+  private async callDirect(name:string,args:Record<string,unknown>,timeout?:number):Promise<unknown>{
+    const response=await this.upstream.callReadTool(name,args,{timeout:timeout??30_000}).catch(e=>{if(e instanceof Error&&/timed?\s*out|timeout/i.test(e.message))throw Error("SERENA_"+(name==="find_symbol"?"SYMBOL":name==="find_referencing_symbols"?"REFERENCES":"INSPECTION")+"_TIMEOUT");throw e;});
+    if(response.isError)throw Error("SERENA_UPSTREAM_ERROR");
+    const data=response.structuredContent;
+    if(data&&typeof data==="object"&&"result" in data&&typeof data.result==="string"){
+      if (/^The answer is too long\b/i.test(data.result)) throw Error("SERENA_REFERENCE_OUTPUT_LIMIT");
+      // Modern Serena wraps the JSON payload in a string. Validate the decoded
+      // paths, not merely the outer MCP envelope. Reject opaque/compacted prose
+      // rather than returning unvalidated source locations as trusted results.
+      const parsed=structuredResult(data);
+      await this.upstream.validateReturnedPaths(parsed);
+    }
+    if(data===undefined)throw Error("SERENA_RESULT_INVALID");
+    return data;
   }
 
   private async callFixedRepl(code: string, timeout?: number): Promise<unknown> {
@@ -89,5 +154,12 @@ export class SerenaReadAdapter {
 export async function connectSerena(projectId: string): Promise<SerenaReadAdapter> {
   const command = process.env.CODEPILOT_SERENA_COMMAND;
   if (!command) throw new Error("SERENA_NOT_CONFIGURED");
-  return SerenaReadAdapter.connect(projectId, command, configuredArgs());
+  const home = process.env.CODEPILOT_SERENA_HOME;
+  if (!home) return SerenaReadAdapter.connect(projectId, command, configuredArgs());
+  if (!isAbsolute(home) || process.getuid === undefined) throw Error("SERENA_HOME_UNSAFE");
+  const info = await lstat(home);
+  if (!info.isDirectory() || info.uid !== process.getuid() || (info.mode & 0o077) !== 0) {
+    throw Error("SERENA_HOME_UNSAFE");
+  }
+  return SerenaReadAdapter.connect(projectId, command, configuredArgs(), { SERENA_HOME: await realpath(home) });
 }

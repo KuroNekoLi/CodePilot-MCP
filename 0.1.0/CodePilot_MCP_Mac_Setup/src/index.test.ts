@@ -11,6 +11,7 @@ import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 import { approvePatch, getPatchPreview, previewCodePatch } from "./patch/proposals.js";
 import { approveProjectRegistration } from "./workspace/registry.js";
 import { buildDockerRunArgs } from "./runner/docker-runner.js";
+import { SerenaReadAdapter } from "./adapters/serena.js";
 import { ScopedMcpAdapter } from "./adapters/scoped-mcp.js";
 import { connectCodebaseMemory, indexApprovedProject } from "./adapters/codebase-memory.js";
 import { isPathWithinJetBrainsProject } from "./adapters/jetbrains.js";
@@ -155,6 +156,14 @@ test("MCP stdio scopes files, approves patches, and resumes persisted tasks", as
     } finally {
       await adapter.close();
     }
+    const modern=await SerenaReadAdapter.connect(project.project_id,process.execPath,[resolve("dist/adapters/fake-upstream.js"),"--modern-serena"]);
+    try{
+      const found=await modern.findSymbol("LoginService.login","sample.txt") as {result:string};
+      assert.deepEqual(JSON.parse(found.result),[{name_path:"LoginService.login",relative_path:"sample.txt"}]);
+      await assert.rejects(modern.findSymbol("evil"),/ADAPTER_SCOPE_DENIED/);
+      await assert.rejects(modern.findSymbol("opaque"),/SERENA_RESULT_INVALID/);
+      await assert.rejects(modern.findSymbol("LoginService.login","../outside.txt"),/ADAPTER_SCOPE_DENIED/);
+    }finally{await modern.close();}
     const graphCommand = process.env.CODEPILOT_GRAPH_COMMAND;
     const graphArgs = process.env.CODEPILOT_GRAPH_ARGS_JSON;
       const graphInit = process.env.CODEPILOT_GRAPH_SKIP_SETTINGS_INIT;

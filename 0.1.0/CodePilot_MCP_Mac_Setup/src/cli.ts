@@ -1,3 +1,4 @@
+import { relationReviewPreview, reviewRelation, type RelationReview } from "./memory/relationships/store.js";
 import { discoverOracleProfile } from "./oracle/profile.js";
 import {startTrustUi} from "./trust/local-ui.js";
 import {discoverTrustAccounts} from "./trust/connected-accounts.js";
@@ -9,7 +10,11 @@ import { approveProjectRegistration, denyProjectRegistration, getRegistrationReq
 import { approvePatch, getPatchPreview } from "./patch/proposals.js";
 import { approveRun, getRunPreview } from "./runner/docker-runner.js";
 import { getHealth } from "./health.js";
-import { backupMemoryDatabase, getMemoryCandidate, getMemoryForReview, reviewMemory } from "./memory/decisions.js";
+import { validateMemories } from "./memory/evidence/freshness.js";
+import { manageEmbeddings } from "./memory/embedding/maintenance.js";
+import { repairLegacyIndex, backfillLexicalIndex, importMemoryAliases, readLexicalIndexStatus } from "./memory/retrieval/maintenance.js";
+import { memoryHealth, stageRecovery } from "./memory/safety.js";
+import { memoryReviewDigest, backupMemoryDatabase, getMemoryCandidate, getMemoryForReview, reviewMemory } from "./memory/decisions.js";
 import { approveChangeSet, applyApprovedChangeSet, getChangeSetPreview } from "./patch/change-sets.js";
 import { applyGitCommit, applyGitStage, getGitCommitPreview, getGitStagePreview } from "./git/workflow.js";
 
@@ -30,9 +35,79 @@ async function main(args: string[]): Promise<void> {
     process.stdout.write(`${JSON.stringify(await getHealth(), null, 2)}\n`);
     return;
   }
+  if (group === "memory" && value && (command === "validate" || command === "validate-refresh")) {
+    const memoryId = args[3];
+    if (!memoryId || args.length !== 4) throw new Error("Usage: npm run cli -- memory validate|validate-refresh <project_id> <memory_id>");
+    if (command === "validate-refresh") {
+      await validateMemories(value, [memoryId]);
+      const rl = createInterface({ input: stdin, output: stdout });
+      try {
+        if (await rl.question("Append evidence observations? Type REFRESH EVIDENCE: ") !== "REFRESH EVIDENCE") {
+          process.exitCode = 2;
+          return;
+        }
+      } finally { rl.close(); }
+    }
+    const result = await validateMemories(value, [memoryId], command === "validate-refresh" ? "refresh" : "check");
+    process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
+    return;
+  }
+  if (group === "memory" && value && ["embedding-status", "embedding-backfill", "embedding-discard"].includes(command ?? "")) {
+    if (args.length !== 3) throw new Error("Usage: npm run cli -- memory embedding-status|embedding-backfill|embedding-discard <project_id>");
+    const stop = new AbortController();
+    const cancel = () => stop.abort();
+    process.once("SIGINT", cancel);
+    try {
+      const action = command === "embedding-status" ? "status" : command === "embedding-backfill" ? "backfill" : "discard";
+      process.stdout.write(`${JSON.stringify(await manageEmbeddings(value, action, stop.signal), null, 2)}\n`);
+    } finally { process.removeListener("SIGINT", cancel); }
+    return;
+  }
+  if (group === "memory" && value && ["index-status", "index-backfill", "index-reset", "aliases-import"].includes(command ?? "")) {
+    const extra = args[3];
+    if (command === "aliases-import" ? !extra || args.length !== 4 : args.length !== 3) {
+      throw new Error("Usage: npm run cli -- memory index-status|index-backfill|index-reset <project_id> | memory aliases-import <project_id> <project_relative_glossary>");
+    }
+    const result = command === "index-status" ? await readLexicalIndexStatus(value)
+      : command === "aliases-import" ? await importMemoryAliases(value, extra!)
+      : await backfillLexicalIndex(value, command === "index-reset");
+    process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
+    return;
+  }
+  if(group==="memory"&&value&&["relation-approve","relation-reject","relation-deprecate"].includes(command??"")){
+    const id=args[3],action=command!.slice("relation-".length) as RelationReview;
+    if(!id||args.length!==4)throw Error("Usage: memory relation-approve|relation-reject|relation-deprecate <project_id> <relation_id>");
+    const preview=await relationReviewPreview(value,id,action);
+    stdout.write(JSON.stringify(preview,null,2)+"\n");
+    const rl=createInterface({input:stdin,output:stdout});
+    try{
+      const phrase=action.toUpperCase()+" RELATION "+id;
+      if(await rl.question("Confirm relation review? Type "+phrase+": ")!==phrase){process.exitCode=2;return;}
+      stdout.write(JSON.stringify(await reviewRelation(value,id,action,"local-cli",preview.snapshot),null,2)+"\n");
+    }finally{rl.close();}
+    return;
+  }
+  if(group==="memory"&&command==="recovery-stage"&&value){
+    const sha=args[3];if(!sha||args.length!==4)throw Error("Usage: memory recovery-stage <backup_filename> <sha256>");
+    stdout.write(JSON.stringify(await stageRecovery(value,sha),null,2)+"\n");return;
+  }
+  if(group==="memory"&&command==="repair-legacy-index"&&value){
+    const apply=args[3]==="--apply";
+    if(args.length!==(apply?4:3))throw Error("Usage: memory repair-legacy-index <project_id> [--apply]");
+    const preview=await repairLegacyIndex(value);
+    stdout.write(JSON.stringify(preview,null,2)+"\n");
+    if(!apply)return;
+    const rl=createInterface({input:stdin,output:stdout});
+    try{
+      if(await rl.question("Rebuild only this project's legacy FTS index? Type REPAIR LEGACY INDEX: ")!=="REPAIR LEGACY INDEX"){process.exitCode=2;return;}
+      stdout.write(JSON.stringify(await repairLegacyIndex(value,true),null,2)+"\n");
+    }finally{rl.close();}
+    return;
+  }
   if (group === "memory" && command && value) {
     if (!["approve", "reject", "deprecate", "delete"].includes(command)) throw new Error("Usage: npm run cli -- memory approve|reject|deprecate|delete <memory_id> | memory backup");
     const memory = command === "deprecate" || command === "delete" ? await getMemoryForReview(value) : await getMemoryCandidate(value);
+    const snapshot=await memoryReviewDigest(value,memory.project_id,memory);
     process.stdout.write(`${JSON.stringify({ memory_id: memory.id, category: memory.category, title: memory.title, body: memory.body, status: memory.status, source_kind: memory.source_kind, source_ref: memory.source_ref, scope: memory.scope, branch: memory.branch_scope }, null, 2)}\n`);
     const rl = createInterface({ input: stdin, output: stdout });
     try {
@@ -43,9 +118,12 @@ async function main(args: string[]): Promise<void> {
         process.exitCode = 2;
         return;
       }
-      process.stdout.write(`${JSON.stringify(await reviewMemory(value, command as "approve" | "reject" | "deprecate" | "delete"), null, 2)}\n`);
+      process.stdout.write(`${JSON.stringify(await reviewMemory(value, command as "approve" | "reject" | "deprecate" | "delete","local-cli",{projectId:memory.project_id,snapshot}), null, 2)}\n`);
     } finally { rl.close(); }
     return;
+  }
+  if(group==="memory"&&command==="health"&&!value){
+    const report=await memoryHealth();stdout.write(JSON.stringify(report,null,2)+"\n");if(!report.ready)process.exitCode=2;return;
   }
   if (group === "memory" && command === "backup" && !value) {
     process.stdout.write(`${JSON.stringify(await backupMemoryDatabase(), null, 2)}\n`);

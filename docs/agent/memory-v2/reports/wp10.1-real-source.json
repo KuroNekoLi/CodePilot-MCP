@@ -1,0 +1,277 @@
+{
+  "date": "2026-11-28",
+  "scope": "CodePilot source working tree; isolated local MCP clients and temporary memory DB",
+  "serena": {
+    "symbol": {
+      "name_path": "queryMemories",
+      "kind": "Function",
+      "relative_path": "0.1.0/CodePilot_MCP_Mac_Setup/src/memory/decisions.ts",
+      "body_location": {
+        "start_line": 308,
+        "end_line": 411
+      }
+    },
+    "find_symbol_ms": 885.9405830000001,
+    "references_ms": 2417.408583,
+    "references_returned_compact": true,
+    "memory_query_caller_found": true,
+    "find_symbol_required_arg": "name_path_pattern"
+  },
+  "gitnexus": {
+    "context": {
+      "status": "found",
+      "symbol": {
+        "uid": "Function:0.1.0/CodePilot_MCP_Mac_Setup/src/memory/decisions.ts:queryMemories",
+        "name": "queryMemories",
+        "kind": "Function",
+        "filePath": "0.1.0/CodePilot_MCP_Mac_Setup/src/memory/decisions.ts",
+        "startLine": 184,
+        "endLine": 217
+      },
+      "epistemic": "exact",
+      "incoming": {
+        "calls": [
+          {
+            "uid": "Function:0.1.0/CodePilot_MCP_Mac_Setup/src/index.ts:createServer",
+            "name": "createServer",
+            "filePath": "0.1.0/CodePilot_MCP_Mac_Setup/src/index.ts"
+          }
+        ]
+      },
+      "outgoing": {
+        "calls": [
+          {
+            "uid": "Function:0.1.0/CodePilot_MCP_Mac_Setup/src/memory/decisions.ts:isStale",
+            "name": "isStale",
+            "filePath": "0.1.0/CodePilot_MCP_Mac_Setup/src/memory/decisions.ts"
+          },
+          {
+            "uid": "Function:0.1.0/CodePilot_MCP_Mac_Setup/src/memory/decisions.ts:revision",
+            "name": "revision",
+            "filePath": "0.1.0/CodePilot_MCP_Mac_Setup/src/memory/decisions.ts"
+          },
+          {
+            "uid": "Function:0.1.0/CodePilot_MCP_Mac_Setup/src/memory/decisions.ts:staleReason",
+            "name": "staleReason",
+            "filePath": "0.1.0/CodePilot_MCP_Mac_Setup/src/memory/decisions.ts"
+          },
+          {
+            "uid": "Function:0.1.0/CodePilot_MCP_Mac_Setup/src/memory/tasks.ts:openDatabase",
+            "name": "openDatabase",
+            "filePath": "0.1.0/CodePilot_MCP_Mac_Setup/src/memory/tasks.ts"
+          },
+          {
+            "uid": "Function:0.1.0/CodePilot_MCP_Mac_Setup/src/workspace/registry.ts:getApprovedProject",
+            "name": "getApprovedProject",
+            "filePath": "0.1.0/CodePilot_MCP_Mac_Setup/src/workspace/registry.ts"
+          }
+        ],
+        "accesses": [
+          {
+            "uid": "Property:0.1.0/CodePilot_MCP_Mac_Setup/src/memory/decisions.ts:Revision.head",
+            "name": "head",
+            "filePath": "0.1.0/CodePilot_MCP_Mac_Setup/src/memory/decisions.ts"
+          },
+          {
+            "uid": "Property:0.1.0/CodePilot_MCP_Mac_Setup/src/workspace/registry.ts:ApprovedProject.canonical_root",
+            "name": "canonical_root",
+            "filePath": "0.1.0/CodePilot_MCP_Mac_Setup/src/workspace/registry.ts"
+          }
+        ]
+      },
+      "processes": [
+        {
+          "id": "proc_101_querymemories",
+          "name": "QueryMemories → Run",
+          "step_index": 1,
+          "step_count": 3
+        },
+        {
+          "id": "proc_174_querymemories",
+          "name": "QueryMemories → Backfill",
+          "step_index": 1,
+          "step_count": 3
+        },
+        {
+          "id": "proc_217_querymemories",
+          "name": "QueryMemories → GetDataDirectory",
+          "step_index": 1,
+          "step_count": 5
+        },
+        {
+          "id": "proc_81_querymemories",
+          "name": "QueryMemories → StaleReason",
+          "step_index": 1,
+          "step_count": 3
+        }
+      ],
+      "staleness": {
+        "status": "behind",
+        "commitsBehind": 18,
+        "hint": "⚠️ Index is 18 commits behind HEAD. Run analyze tool to update."
+      }
+    },
+    "impact": {
+      "target": {
+        "id": "Function:0.1.0/CodePilot_MCP_Mac_Setup/src/memory/decisions.ts:queryMemories",
+        "name": "queryMemories",
+        "type": "Function",
+        "filePath": "0.1.0/CodePilot_MCP_Mac_Setup/src/memory/decisions.ts"
+      },
+      "direction": "upstream",
+      "impactedCount": 2,
+      "risk": "LOW",
+      "riskSharedAxes": "LOW",
+      "riskScale": {
+        "comparableAcrossKinds": true,
+        "unusedAxes": []
+      },
+      "epistemic": "exact",
+      "summary": {
+        "direct": 1,
+        "processes_affected": 1,
+        "modules_affected": 1
+      },
+      "byDepthCounts": {
+        "1": 1,
+        "2": 1
+      },
+      "affected_processes": [
+        {
+          "name": "createServer",
+          "type": "Function",
+          "filePath": "0.1.0/CodePilot_MCP_Mac_Setup/src/index.ts",
+          "affected_process_count": 7,
+          "total_hits": 7,
+          "earliest_broken_step": 1
+        }
+      ],
+      "affected_modules": [
+        {
+          "name": "Adapters",
+          "hits": 2,
+          "impact": "direct"
+        }
+      ],
+      "byDepth": {
+        "1": [
+          {
+            "depth": 1,
+            "id": "Function:0.1.0/CodePilot_MCP_Mac_Setup/src/index.ts:createServer",
+            "name": "createServer",
+            "filePath": "0.1.0/CodePilot_MCP_Mac_Setup/src/index.ts",
+            "relationType": "CALLS",
+            "confidence": 0.85,
+            "processes": [
+              {
+                "id": "proc_10_createserver",
+                "label": "CreateServer → AddEvent",
+                "processType": "cross_community",
+                "step": 1
+              },
+              {
+                "id": "proc_59_createserver",
+                "label": "CreateServer → Backfill",
+                "processType": "cross_community",
+                "step": 1
+              },
+              {
+                "id": "proc_43_createserver",
+                "label": "CreateServer → Record",
+                "processType": "cross_community",
+                "step": 1
+              },
+              {
+                "id": "proc_70_createserver",
+                "label": "CreateServer → ScopedMcpAdapter",
+                "processType": "cross_community",
+                "step": 1
+              },
+              {
+                "id": "proc_102_createserver",
+                "label": "CreateServer → GetDataDirectory",
+                "processType": "cross_community",
+                "step": 1
+              },
+              {
+                "id": "proc_44_createserver",
+                "label": "CreateServer → Now",
+                "processType": "cross_community",
+                "step": 1
+              },
+              {
+                "id": "proc_11_createserver",
+                "label": "CreateServer → Scrub",
+                "processType": "cross_community",
+                "step": 1
+              }
+            ]
+          }
+        ],
+        "2": [
+          {
+            "depth": 2,
+            "id": "Function:0.1.0/CodePilot_MCP_Mac_Setup/src/index.ts:main",
+            "name": "main",
+            "filePath": "0.1.0/CodePilot_MCP_Mac_Setup/src/index.ts",
+            "relationType": "CALLS",
+            "confidence": 0.85,
+            "processes": []
+          }
+        ]
+      },
+      "staleness": {
+        "status": "behind",
+        "commitsBehind": 18,
+        "hint": "⚠️ Index is 18 commits behind HEAD. Run analyze tool to update."
+      }
+    },
+    "context_ms": 475.30566699999997,
+    "impact_ms": 73.09991600000012
+  },
+  "memory": {
+    "mode": "actual_source_isolated_memory",
+    "head": "022e8203602faf9d8435a910e88b7b9db56b98ab",
+    "index": {
+      "provider": "gitnexus",
+      "indexed_commit": "3207849fef205b0230a681df14d6ae30e34a016f",
+      "indexed_at": "2026-11-05T15:59:49.959Z",
+      "provider_attested": false,
+      "usable_as_current_fact": false,
+      "state": "stale",
+      "reason": "INDEX_REVISION_MISMATCH",
+      "changed_fields": [
+        "commit"
+      ]
+    },
+    "source_sha256": {
+      "0.1.0/CodePilot_MCP_Mac_Setup/src/memory/decisions.ts": "bd64dfa59bee634aa5719519a8df3925853489ab3e06cfa6805b43aaa9c263bd",
+      "0.1.0/CodePilot_MCP_Mac_Setup/src/index.ts": "8e71ab35edc0671f0e2fd02fa882311d2ab94015537c5ee1afd592fa36ec0bb8"
+    },
+    "query_hit_verified": true,
+    "forward_links": 2,
+    "reverse_links": 2,
+    "anchor_results": [
+      {
+        "path": "0.1.0/CodePilot_MCP_Mac_Setup/src/index.ts",
+        "line_start": 1540,
+        "line_end": 1547,
+        "source_anchor": "unchanged",
+        "code_locator_verified": false
+      },
+      {
+        "path": "0.1.0/CodePilot_MCP_Mac_Setup/src/memory/decisions.ts",
+        "line_start": 309,
+        "line_end": 412,
+        "source_anchor": "unchanged",
+        "code_locator_verified": false
+      }
+    ],
+    "context_tokens": 2691,
+    "context_fact_verified": true,
+    "production_db_accessed": false,
+    "isolated_memory_discarded": true
+  },
+  "provider_live_host_exposed": false,
+  "gitnexus_fresh_graph_verified": false
+}

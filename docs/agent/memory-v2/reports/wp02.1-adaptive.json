@@ -1,0 +1,77 @@
+{
+  "mode": "synthetic_router_contract_not_real_model",
+  "samples": 90,
+  "semantic_pipeline_calls": 30,
+  "fast_path_calls": 60,
+  "fast_path_p95_ms": 0.6887079999999912,
+  "semantic_fixture_p95_ms": 3.2709999999999866,
+  "foreign_hits": 0,
+  "outcomes": [
+    {
+      "query": "LEDGER_API_002",
+      "expected": "m3",
+      "result": [
+        "m3"
+      ],
+      "diagnostics": {
+        "strategy_used": "lexical",
+        "semantic_invoked": false,
+        "semantic_ready": false,
+        "reason": "EXACT_IDENTIFIER_FAST_PATH",
+        "degraded": false,
+        "expansion_count": 0
+      }
+    },
+    {
+      "query": "Authorization Matrix",
+      "expected": "m2",
+      "result": [
+        "m2"
+      ],
+      "diagnostics": {
+        "strategy_used": "lexical",
+        "semantic_invoked": false,
+        "semantic_ready": false,
+        "reason": "SUFFICIENT_LEXICAL_RELEVANCE",
+        "degraded": false,
+        "expansion_count": 0
+      }
+    },
+    {
+      "query": "如何避免交易重複執行？",
+      "expected": "m1",
+      "result": [
+        "m1"
+      ],
+      "diagnostics": {
+        "strategy_used": "hybrid",
+        "semantic_invoked": true,
+        "semantic_ready": true,
+        "reason": "HYBRID_COMPLETED",
+        "degraded": false,
+        "expansion_count": 0,
+        "index_coverage": 1
+      }
+    }
+  ],
+  "expanded_without_model": {
+    "hits": [
+      {
+        "id": "m1",
+        "match_kind": "expansion",
+        "matched_terms": [
+          "host execution idempotency"
+        ]
+      }
+    ],
+    "diagnostics": {
+      "strategy_used": "lexical",
+      "semantic_invoked": false,
+      "semantic_ready": false,
+      "reason": "SEMANTIC_DISABLED",
+      "degraded": false,
+      "expansion_count": 1
+    }
+  },
+  "quality_metrics": null
+}

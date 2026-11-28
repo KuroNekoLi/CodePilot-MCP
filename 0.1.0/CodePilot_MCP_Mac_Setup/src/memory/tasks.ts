@@ -1,10 +1,16 @@
 import Database from "better-sqlite3";
 import { randomUUID } from "node:crypto";
-import { mkdirSync } from "node:fs";
+import { mkdirSync, lstatSync, openSync, closeSync, chmodSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { resolve } from "node:path";
 import { getApprovedProject, type ApprovedProject } from "../workspace/registry.js";
 import { getDataDirectory } from "../storage.js";
+import { migrateRelations } from "./migrations/relations.js";
+import { migrateEvidence } from "./migrations/evidence.js";
+import { migrateSemantic } from "./migrations/semantic.js";
+import { migrateLexical } from "./migrations/lexical.js";
+import { MEMORY_SCHEMA_MAX } from "./safety.js";
+import { applyMigration } from "./migrations/runner.js";
 
 export type TaskStatus = "IN_PROGRESS" | "COMPLETED" | "BLOCKED" | "CANCELLED";
 export type TaskMode = "inspect" | "implement" | "diagnose";
@@ -33,131 +39,166 @@ export function getDatabasePath(): string {
 function databasePath(): string {
   const path = getDatabasePath();
   mkdirSync(resolve(path, ".."), { recursive: true, mode: 0o700 });
+  // Create owner-only before SQLite can open it, including on a permissive umask.
+  try {closeSync(openSync(path,"wx",0o600));}
+  catch(error){if((error as {code?:string}).code!=="EEXIST")throw error;}
+  for(const file of [path,path+"-wal",path+"-shm"]){
+    try{
+      const info=lstatSync(file);
+      if(!info.isFile()||info.isSymbolicLink()||info.nlink!==1)throw Error("MEMORY_DATABASE_PATH_UNSAFE");
+      if(process.platform!=="win32"&&(info.mode&0o077)!==0)chmodSync(file,0o600);
+    }catch(error){if(file===path||(error as {code?:string}).code!=="ENOENT")throw error;}
+  }
   return path;
 }
 
 export function openDatabase(): Database.Database {
+  // SQLite can reject concurrent first-time WAL initialization immediately
+  // despite busy_timeout. Retry the whole idempotent migration/open sequence,
+  // with a bounded overall retry window, only for lock contention.
+  const deadline=Date.now()+5000;
+  for(;;){
+    try{return openDatabaseOnce();}
+    catch(error){
+      const code=(error as {code?:string}).code??"";
+      if(!/^SQLITE_(BUSY|LOCKED)(?:_|$)/.test(code)||Date.now()>=deadline)throw error;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,Math.min(50,Math.max(1,deadline-Date.now())));
+    }
+  }
+}
+function openDatabaseOnce(): Database.Database {
   const db = new Database(databasePath(), { timeout: 5000 });
-  db.pragma("journal_mode = WAL");
-  db.pragma("foreign_keys = ON");
-  db.pragma("busy_timeout = 5000");
-  db.exec(`
-    CREATE TABLE IF NOT EXISTS schema_migrations (
-      version INTEGER PRIMARY KEY,
-      applied_at TEXT NOT NULL
-    ) STRICT;
-    CREATE TABLE IF NOT EXISTS tasks (
-      id TEXT PRIMARY KEY,
-      project_id TEXT NOT NULL,
-      root_identity TEXT NOT NULL,
-      goal TEXT NOT NULL,
-      mode TEXT NOT NULL CHECK (mode IN ('inspect','implement','diagnose')),
-      status TEXT NOT NULL CHECK (status IN ('IN_PROGRESS','COMPLETED','BLOCKED','CANCELLED')),
-      starting_branch TEXT,
-      starting_head TEXT,
-      next_action TEXT,
-      created_at TEXT NOT NULL,
-      updated_at TEXT NOT NULL
-    ) STRICT;
-    CREATE INDEX IF NOT EXISTS tasks_project_updated ON tasks(project_id, updated_at DESC);
-    CREATE TABLE IF NOT EXISTS task_events (
-      task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
-      seq INTEGER NOT NULL,
-      kind TEXT NOT NULL,
-      payload_json TEXT NOT NULL,
-      occurred_at TEXT NOT NULL,
-      PRIMARY KEY (task_id, seq)
-    ) STRICT;
-    INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (1, datetime('now'));
-    CREATE TABLE IF NOT EXISTS memories (
-      id TEXT PRIMARY KEY,
-      project_id TEXT NOT NULL,
-      category TEXT NOT NULL CHECK (category IN ('decision','constraint','bug_cause','api_fact','postman_sync')),
-      title TEXT NOT NULL,
-      body TEXT NOT NULL,
-      status TEXT NOT NULL CHECK (status IN ('candidate','approved','active','stale','superseded','rejected')),
-      confidence REAL NOT NULL CHECK (confidence >= 0 AND confidence <= 1),
-      sensitivity TEXT NOT NULL CHECK (sensitivity IN ('public','internal')),
-      source_kind TEXT NOT NULL CHECK (source_kind IN ('user','file','commit','task')),
-      source_ref TEXT NOT NULL,
-      scope TEXT NOT NULL CHECK (scope IN ('project','branch')),
-      branch_scope TEXT,
-      valid_from_sha TEXT,
-      last_verified_sha TEXT,
-      supersedes_id TEXT REFERENCES memories(id),
-      created_at TEXT NOT NULL,
-      updated_at TEXT NOT NULL
-    ) STRICT;
-    CREATE INDEX IF NOT EXISTS memories_project_status_updated ON memories(project_id, status, updated_at DESC);
-    CREATE INDEX IF NOT EXISTS memories_project_branch ON memories(project_id, branch_scope, status);
-    CREATE TABLE IF NOT EXISTS memory_evidence (
-      id TEXT PRIMARY KEY,
-      memory_id TEXT NOT NULL REFERENCES memories(id) ON DELETE CASCADE,
-      path TEXT,
-      line_start INTEGER,
-      line_end INTEGER,
-      commit_sha TEXT,
-      file_hash TEXT,
-      evidence_json TEXT NOT NULL
-    ) STRICT;
-    CREATE TABLE IF NOT EXISTS memory_events (
-      id TEXT PRIMARY KEY,
-      memory_id TEXT NOT NULL REFERENCES memories(id) ON DELETE CASCADE,
-      project_id TEXT NOT NULL,
-      action TEXT NOT NULL,
-      actor TEXT NOT NULL,
-      occurred_at TEXT NOT NULL
-    ) STRICT;
-    CREATE TABLE IF NOT EXISTS activity_events (
-      id TEXT PRIMARY KEY,
-      project_id TEXT NOT NULL,
-      task_id TEXT REFERENCES tasks(id) ON DELETE SET NULL,
-      kind TEXT NOT NULL,
-      payload_json TEXT NOT NULL,
-      occurred_at TEXT NOT NULL
-    ) STRICT;
-    CREATE TABLE IF NOT EXISTS audit_events (
-      id TEXT PRIMARY KEY,
-      project_id TEXT NOT NULL,
-      actor TEXT NOT NULL,
-      action TEXT NOT NULL,
-      target TEXT NOT NULL,
-      decision TEXT NOT NULL,
-      metadata_json TEXT NOT NULL,
-      occurred_at TEXT NOT NULL
-    ) STRICT;
-    CREATE TABLE IF NOT EXISTS graph_index_state (
-      project_id TEXT PRIMARY KEY,
-      root_identity TEXT NOT NULL,
-      branch TEXT NOT NULL,
-      head TEXT NOT NULL,
-      working_tree_sha256 TEXT NOT NULL,
-      indexed_at TEXT NOT NULL
-    ) STRICT;
-    CREATE INDEX IF NOT EXISTS activity_events_project_time ON activity_events(project_id, occurred_at DESC);
-    CREATE INDEX IF NOT EXISTS activity_events_task_time ON activity_events(task_id, occurred_at DESC);
-    CREATE VIRTUAL TABLE IF NOT EXISTS memories_fts USING fts5(memory_id UNINDEXED, project_id UNINDEXED, title, body, tokenize='unicode61');
-    CREATE VIRTUAL TABLE IF NOT EXISTS task_events_fts USING fts5(task_id UNINDEXED, project_id UNINDEXED, seq UNINDEXED, kind, payload, tokenize='unicode61');
-    CREATE VIRTUAL TABLE IF NOT EXISTS activity_events_fts USING fts5(event_id UNINDEXED, project_id UNINDEXED, kind, payload, tokenize='unicode61');
-    INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (2, datetime('now'));
-    INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (3, datetime('now'));
-    INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (4, datetime('now'));
-  `);
-  const taskColumns = db.pragma("table_info(tasks)") as Array<{ name: string }>;
-  if (!taskColumns.some((column) => column.name === "next_action")) db.exec("ALTER TABLE tasks ADD COLUMN next_action TEXT");
-  db.prepare("INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (5, datetime('now'))").run();
-  const indexed = db.prepare("SELECT 1 AS present FROM schema_migrations WHERE version = 6").get() as { present: number } | undefined;
-  if (!indexed) {
-    const backfill = db.transaction(() => {
+  try {
+    if(db.prepare("SELECT 1 FROM sqlite_master WHERE name='schema_migrations' AND type='table'").get() &&
+      db.prepare("SELECT 1 FROM schema_migrations WHERE version>? LIMIT 1").get(MEMORY_SCHEMA_MAX))throw Error("MEMORY_DATABASE_NEWER_SCHEMA");
+    db.pragma("busy_timeout = 5000");
+    if(db.pragma("journal_mode",{simple:true})!=="wal")db.pragma("journal_mode = WAL");
+    db.pragma("foreign_keys = ON");
+    db.pragma("secure_delete = ON");
+    db.pragma("busy_timeout = 5000");
+    db.exec(`CREATE TABLE IF NOT EXISTS schema_migrations (
+      version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL
+    ) STRICT`);
+    // Historical versions 1–4 describe one baseline schema. If v4 is present,
+    // all of its preceding tables were created by the legacy initializer.
+    applyMigration(db, { version: 4, apply: (db) => {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS tasks (
+          id TEXT PRIMARY KEY,
+          project_id TEXT NOT NULL,
+          root_identity TEXT NOT NULL,
+          goal TEXT NOT NULL,
+          mode TEXT NOT NULL CHECK (mode IN ('inspect','implement','diagnose')),
+          status TEXT NOT NULL CHECK (status IN ('IN_PROGRESS','COMPLETED','BLOCKED','CANCELLED')),
+          starting_branch TEXT,
+          starting_head TEXT,
+          next_action TEXT,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        ) STRICT;
+        CREATE INDEX IF NOT EXISTS tasks_project_updated ON tasks(project_id, updated_at DESC);
+        CREATE TABLE IF NOT EXISTS task_events (
+          task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+          seq INTEGER NOT NULL,
+          kind TEXT NOT NULL,
+          payload_json TEXT NOT NULL,
+          occurred_at TEXT NOT NULL,
+          PRIMARY KEY (task_id, seq)
+        ) STRICT;
+        INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (1, datetime('now'));
+        CREATE TABLE IF NOT EXISTS memories (
+          id TEXT PRIMARY KEY,
+          project_id TEXT NOT NULL,
+          category TEXT NOT NULL CHECK (category IN ('decision','constraint','bug_cause','api_fact','postman_sync')),
+          title TEXT NOT NULL,
+          body TEXT NOT NULL,
+          status TEXT NOT NULL CHECK (status IN ('candidate','approved','active','stale','superseded','rejected')),
+          confidence REAL NOT NULL CHECK (confidence >= 0 AND confidence <= 1),
+          sensitivity TEXT NOT NULL CHECK (sensitivity IN ('public','internal')),
+          source_kind TEXT NOT NULL CHECK (source_kind IN ('user','file','commit','task')),
+          source_ref TEXT NOT NULL,
+          scope TEXT NOT NULL CHECK (scope IN ('project','branch')),
+          branch_scope TEXT,
+          valid_from_sha TEXT,
+          last_verified_sha TEXT,
+          supersedes_id TEXT REFERENCES memories(id),
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        ) STRICT;
+        CREATE INDEX IF NOT EXISTS memories_project_status_updated ON memories(project_id, status, updated_at DESC);
+        CREATE INDEX IF NOT EXISTS memories_project_branch ON memories(project_id, branch_scope, status);
+        CREATE TABLE IF NOT EXISTS memory_evidence (
+          id TEXT PRIMARY KEY,
+          memory_id TEXT NOT NULL REFERENCES memories(id) ON DELETE CASCADE,
+          path TEXT,
+          line_start INTEGER,
+          line_end INTEGER,
+          commit_sha TEXT,
+          file_hash TEXT,
+          evidence_json TEXT NOT NULL
+        ) STRICT;
+        CREATE TABLE IF NOT EXISTS memory_events (
+          id TEXT PRIMARY KEY,
+          memory_id TEXT NOT NULL REFERENCES memories(id) ON DELETE CASCADE,
+          project_id TEXT NOT NULL,
+          action TEXT NOT NULL,
+          actor TEXT NOT NULL,
+          occurred_at TEXT NOT NULL
+        ) STRICT;
+        CREATE TABLE IF NOT EXISTS activity_events (
+          id TEXT PRIMARY KEY,
+          project_id TEXT NOT NULL,
+          task_id TEXT REFERENCES tasks(id) ON DELETE SET NULL,
+          kind TEXT NOT NULL,
+          payload_json TEXT NOT NULL,
+          occurred_at TEXT NOT NULL
+        ) STRICT;
+        CREATE TABLE IF NOT EXISTS audit_events (
+          id TEXT PRIMARY KEY,
+          project_id TEXT NOT NULL,
+          actor TEXT NOT NULL,
+          action TEXT NOT NULL,
+          target TEXT NOT NULL,
+          decision TEXT NOT NULL,
+          metadata_json TEXT NOT NULL,
+          occurred_at TEXT NOT NULL
+        ) STRICT;
+        CREATE TABLE IF NOT EXISTS graph_index_state (
+          project_id TEXT PRIMARY KEY,
+          root_identity TEXT NOT NULL,
+          branch TEXT NOT NULL,
+          head TEXT NOT NULL,
+          working_tree_sha256 TEXT NOT NULL,
+          indexed_at TEXT NOT NULL
+        ) STRICT;
+        CREATE INDEX IF NOT EXISTS activity_events_project_time ON activity_events(project_id, occurred_at DESC);
+        CREATE INDEX IF NOT EXISTS activity_events_task_time ON activity_events(task_id, occurred_at DESC);
+        CREATE VIRTUAL TABLE IF NOT EXISTS memories_fts USING fts5(memory_id UNINDEXED, project_id UNINDEXED, title, body, tokenize='unicode61');
+        CREATE VIRTUAL TABLE IF NOT EXISTS task_events_fts USING fts5(task_id UNINDEXED, project_id UNINDEXED, seq UNINDEXED, kind, payload, tokenize='unicode61');
+        CREATE VIRTUAL TABLE IF NOT EXISTS activity_events_fts USING fts5(event_id UNINDEXED, project_id UNINDEXED, kind, payload, tokenize='unicode61');
+        INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (2, datetime('now'));
+        INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (3, datetime('now'));
+      `);
+    } });
+    applyMigration(db, { version: 5, apply: (db) => {
+      const taskColumns = db.pragma("table_info(tasks)") as Array<{ name: string }>;
+      if (!taskColumns.some((column) => column.name === "next_action")) db.exec("ALTER TABLE tasks ADD COLUMN next_action TEXT");
+    } });
+    applyMigration(db, { version: 6, apply: (db) => {
       db.exec(`INSERT INTO task_events_fts(task_id, project_id, seq, kind, payload)
         SELECT e.task_id, t.project_id, e.seq, e.kind, e.payload_json FROM task_events e JOIN tasks t ON t.id = e.task_id`);
       db.exec(`INSERT INTO activity_events_fts(event_id, project_id, kind, payload)
         SELECT id, project_id, kind, payload_json FROM activity_events`);
-      db.prepare("INSERT INTO schema_migrations(version, applied_at) VALUES (6, datetime('now'))").run();
-    });
-    backfill();
+    } });
+    migrateLexical(db);
+    migrateSemantic(db);
+    migrateEvidence(db);
+    migrateRelations(db);
+    return db;
+  } catch (error) {
+    db.close();
+    throw error;
   }
-  return db;
 }
 
 function gitIdentity(project: ApprovedProject): { branch: string | null; head: string | null } {

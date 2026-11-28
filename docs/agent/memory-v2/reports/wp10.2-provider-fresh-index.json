@@ -1,0 +1,660 @@
+{
+  "date": "2026-11-28",
+  "provider": {
+    "serena": {
+      "symbol": {
+        "result": "[{\"name_path\": \"queryMemories\", \"kind\": \"Function\", \"relative_path\": \"0.1.0/CodePilot_MCP_Mac_Setup/src/memory/decisions.ts\", \"body_location\": {\"start_line\": 308, \"end_line\": 411}}]"
+      },
+      "symbol_ms": 260.06137499999977,
+      "refs_ms": 2756.4288330000004,
+      "memory_query_reference_found": true
+    },
+    "gitnexus": {
+      "queryMemories": {
+        "data": {
+          "status": "found",
+          "symbol": {
+            "uid": "Function:0.1.0/CodePilot_MCP_Mac_Setup/src/memory/decisions.ts:queryMemories",
+            "name": "queryMemories",
+            "kind": "Function",
+            "filePath": "0.1.0/CodePilot_MCP_Mac_Setup/src/memory/decisions.ts",
+            "startLine": 309,
+            "endLine": 412
+          },
+          "epistemic": "exact",
+          "incoming": {
+            "calls": [
+              {
+                "uid": "File:0.1.0/CodePilot_MCP_Mac_Setup/src/memory/evidence.test.ts",
+                "name": "evidence.test.ts",
+                "filePath": "0.1.0/CodePilot_MCP_Mac_Setup/src/memory/evidence.test.ts"
+              },
+              {
+                "uid": "File:0.1.0/CodePilot_MCP_Mac_Setup/src/memory/retrieval.test.ts",
+                "name": "retrieval.test.ts",
+                "filePath": "0.1.0/CodePilot_MCP_Mac_Setup/src/memory/retrieval.test.ts"
+              },
+              {
+                "uid": "File:0.1.0/CodePilot_MCP_Mac_Setup/src/memory/security.test.ts",
+                "name": "security.test.ts",
+                "filePath": "0.1.0/CodePilot_MCP_Mac_Setup/src/memory/security.test.ts"
+              },
+              {
+                "uid": "Function:0.1.0/CodePilot_MCP_Mac_Setup/src/index.ts:createServer",
+                "name": "createServer",
+                "filePath": "0.1.0/CodePilot_MCP_Mac_Setup/src/index.ts"
+              }
+            ]
+          },
+          "outgoing": {
+            "calls": [
+              {
+                "uid": "Function:0.1.0/CodePilot_MCP_Mac_Setup/src/memory/decisions.ts:issueRelevanceReceipt",
+                "name": "issueRelevanceReceipt",
+                "filePath": "0.1.0/CodePilot_MCP_Mac_Setup/src/memory/decisions.ts"
+              },
+              {
+                "uid": "Function:0.1.0/CodePilot_MCP_Mac_Setup/src/memory/decisions.ts:loadEvidence",
+                "name": "loadEvidence",
+                "filePath": "0.1.0/CodePilot_MCP_Mac_Setup/src/memory/decisions.ts"
+              },
+              {
+                "uid": "Function:0.1.0/CodePilot_MCP_Mac_Setup/src/memory/decisions.ts:memoryResult",
+                "name": "memoryResult",
+                "filePath": "0.1.0/CodePilot_MCP_Mac_Setup/src/memory/decisions.ts"
+              },
+              {
+                "uid": "Function:0.1.0/CodePilot_MCP_Mac_Setup/src/memory/decisions.ts:recallEvents",
+                "name": "recallEvents",
+                "filePath": "0.1.0/CodePilot_MCP_Mac_Setup/src/memory/decisions.ts"
+              },
+              {
+                "uid": "Function:0.1.0/CodePilot_MCP_Mac_Setup/src/memory/evidence/freshness.ts:fallbackFreshness",
+                "name": "fallbackFreshness",
+                "filePath": "0.1.0/CodePilot_MCP_Mac_Setup/src/memory/evidence/freshness.ts"
+              },
+              {
+                "uid": "Function:0.1.0/CodePilot_MCP_Mac_Setup/src/memory/evidence/freshness.ts:readEvidenceRows",
+                "name": "readEvidenceRows",
+                "filePath": "0.1.0/CodePilot_MCP_Mac_Setup/src/memory/evidence/freshness.ts"
+              },
+              {
+                "uid": "Function:0.1.0/CodePilot_MCP_Mac_Setup/src/memory/evidence/freshness.ts:verifyMemoryEvidence",
+                "name": "verifyMemoryEvidence",
+                "filePath": "0.1.0/CodePilot_MCP_Mac_Setup/src/memory/evidence/freshness.ts"
+              },
+              {
+                "uid": "Function:0.1.0/CodePilot_MCP_Mac_Setup/src/memory/retrieval/adaptive.ts:routeAdaptive",
+                "name": "routeAdaptive",
+                "filePath": "0.1.0/CodePilot_MCP_Mac_Setup/src/memory/retrieval/adaptive.ts"
+              },
+              {
+                "uid": "Function:0.1.0/CodePilot_MCP_Mac_Setup/src/memory/retrieval/candidates.ts:candidateLeads",
+                "name": "candidateLeads",
+                "filePath": "0.1.0/CodePilot_MCP_Mac_Setup/src/memory/retrieval/candidates.ts"
+              },
+              {
+                "uid": "Function:0.1.0/CodePilot_MCP_Mac_Setup/src/memory/retrieval/lexical-index.ts:syncLexicalIndex",
+                "name": "syncLexicalIndex",
+                "filePath": "0.1.0/CodePilot_MCP_Mac_Setup/src/memory/retrieval/lexical-index.ts"
+              },
+              {
+                "uid": "Function:0.1.0/CodePilot_MCP_Mac_Setup/src/memory/retrieval/normalize.ts:normalizeQuery",
+                "name": "normalizeQuery",
+                "filePath": "0.1.0/CodePilot_MCP_Mac_Setup/src/memory/retrieval/normalize.ts"
+              },
+              {
+                "uid": "Function:0.1.0/CodePilot_MCP_Mac_Setup/src/memory/retrieval/policy.ts:memoryIsVisible",
+                "name": "memoryIsVisible",
+                "filePath": "0.1.0/CodePilot_MCP_Mac_Setup/src/memory/retrieval/policy.ts"
+              },
+              {
+                "uid": "Function:0.1.0/CodePilot_MCP_Mac_Setup/src/memory/retrieval/policy.ts:memoryVisibility",
+                "name": "memoryVisibility",
+                "filePath": "0.1.0/CodePilot_MCP_Mac_Setup/src/memory/retrieval/policy.ts"
+              },
+              {
+                "uid": "Function:0.1.0/CodePilot_MCP_Mac_Setup/src/memory/retrieval/policy.ts:staleReason",
+                "name": "staleReason",
+                "filePath": "0.1.0/CodePilot_MCP_Mac_Setup/src/memory/retrieval/policy.ts"
+              },
+              {
+                "uid": "Function:0.1.0/CodePilot_MCP_Mac_Setup/src/memory/retrieval/redaction.ts:scrubMemoryText",
+                "name": "scrubMemoryText",
+                "filePath": "0.1.0/CodePilot_MCP_Mac_Setup/src/memory/retrieval/redaction.ts"
+              },
+              {
+                "uid": "Function:0.1.0/CodePilot_MCP_Mac_Setup/src/memory/retrieval/revision.ts:memoryRevision",
+                "name": "memoryRevision",
+                "filePath": "0.1.0/CodePilot_MCP_Mac_Setup/src/memory/retrieval/revision.ts"
+              },
+              {
+                "uid": "Function:0.1.0/CodePilot_MCP_Mac_Setup/src/memory/retrieval/search.ts:legacyMatch",
+                "name": "legacyMatch",
+                "filePath": "0.1.0/CodePilot_MCP_Mac_Setup/src/memory/retrieval/search.ts"
+              },
+              {
+                "uid": "Function:0.1.0/CodePilot_MCP_Mac_Setup/src/memory/retrieval/search.ts:searchLegacy",
+                "name": "searchLegacy",
+                "filePath": "0.1.0/CodePilot_MCP_Mac_Setup/src/memory/retrieval/search.ts"
+              },
+              {
+                "uid": "Function:0.1.0/CodePilot_MCP_Mac_Setup/src/memory/retrieval/search.ts:searchLexical",
+                "name": "searchLexical",
+                "filePath": "0.1.0/CodePilot_MCP_Mac_Setup/src/memory/retrieval/search.ts"
+              },
+              {
+                "uid": "Function:0.1.0/CodePilot_MCP_Mac_Setup/src/memory/tasks.ts:openDatabase",
+                "name": "openDatabase",
+                "filePath": "0.1.0/CodePilot_MCP_Mac_Setup/src/memory/tasks.ts"
+              },
+              {
+                "uid": "Function:0.1.0/CodePilot_MCP_Mac_Setup/src/workspace/registry.ts:getApprovedProject",
+                "name": "getApprovedProject",
+                "filePath": "0.1.0/CodePilot_MCP_Mac_Setup/src/workspace/registry.ts"
+              }
+            ],
+            "accesses": [
+              {
+                "uid": "Property:0.1.0/CodePilot_MCP_Mac_Setup/src/memory/decisions.ts:MemoryQueryOptions.debug",
+                "name": "debug",
+                "filePath": "0.1.0/CodePilot_MCP_Mac_Setup/src/memory/decisions.ts"
+              },
+              {
+                "uid": "Property:0.1.0/CodePilot_MCP_Mac_Setup/src/memory/decisions.ts:MemoryQueryOptions.detail",
+                "name": "detail",
+                "filePath": "0.1.0/CodePilot_MCP_Mac_Setup/src/memory/decisions.ts"
+              },
+              {
+                "uid": "Property:0.1.0/CodePilot_MCP_Mac_Setup/src/memory/decisions.ts:MemoryQueryOptions.include_historical",
+                "name": "include_historical",
+                "filePath": "0.1.0/CodePilot_MCP_Mac_Setup/src/memory/decisions.ts"
+              },
+              {
+                "uid": "Property:0.1.0/CodePilot_MCP_Mac_Setup/src/memory/decisions.ts:MemoryQueryOptions.include_historical",
+                "name": "include_historical",
+                "filePath": "0.1.0/CodePilot_MCP_Mac_Setup/src/memory/decisions.ts"
+              },
+              {
+                "uid": "Property:0.1.0/CodePilot_MCP_Mac_Setup/src/memory/decisions.ts:MemoryQueryOptions.include_historical",
+                "name": "include_historical",
+                "filePath": "0.1.0/CodePilot_MCP_Mac_Setup/src/memory/decisions.ts"
+              },
+              {
+                "uid": "Property:0.1.0/CodePilot_MCP_Mac_Setup/src/memory/decisions.ts:MemoryQueryOptions.mode",
+                "name": "mode",
+                "filePath": "0.1.0/CodePilot_MCP_Mac_Setup/src/memory/decisions.ts"
+              },
+              {
+                "uid": "Property:0.1.0/CodePilot_MCP_Mac_Setup/src/memory/decisions.ts:MemoryQueryOptions.mode",
+                "name": "mode",
+                "filePath": "0.1.0/CodePilot_MCP_Mac_Setup/src/memory/decisions.ts"
+              },
+              {
+                "uid": "Property:0.1.0/CodePilot_MCP_Mac_Setup/src/memory/decisions.ts:MemoryQueryOptions.query_expansions",
+                "name": "query_expansions",
+                "filePath": "0.1.0/CodePilot_MCP_Mac_Setup/src/memory/decisions.ts"
+              },
+              {
+                "uid": "Property:0.1.0/CodePilot_MCP_Mac_Setup/src/memory/retrieval/normalize.ts:normalizeQuery.terms@81:17",
+                "name": "terms",
+                "filePath": "0.1.0/CodePilot_MCP_Mac_Setup/src/memory/retrieval/normalize.ts"
+              }
+            ]
+          },
+          "processes": [
+            {
+              "id": "proc_40_querymemories",
+              "name": "QueryMemories → CjkTokens",
+              "step_index": 1,
+              "step_count": 4
+            },
+            {
+              "id": "proc_487_querymemories",
+              "name": "QueryMemories → Hash",
+              "step_index": 1,
+              "step_count": 9
+            },
+            {
+              "id": "proc_500_querymemories",
+              "name": "QueryMemories → GetDataDirectory",
+              "step_index": 1,
+              "step_count": 9
+            },
+            {
+              "id": "proc_537_querymemories",
+              "name": "QueryMemories → ParseTrustState",
+              "step_index": 1,
+              "step_count": 8
+            },
+            {
+              "id": "proc_90_querymemories",
+              "name": "QueryMemories → NormalizeText",
+              "step_index": 1,
+              "step_count": 6
+            }
+          ]
+        },
+        "ms": 510.415833,
+        "isError": false
+      },
+      "impact": {
+        "data": {
+          "target": {
+            "id": "Function:0.1.0/CodePilot_MCP_Mac_Setup/src/memory/decisions.ts:queryMemories",
+            "name": "queryMemories",
+            "type": "Function",
+            "filePath": "0.1.0/CodePilot_MCP_Mac_Setup/src/memory/decisions.ts"
+          },
+          "direction": "upstream",
+          "impactedCount": 2,
+          "risk": "LOW",
+          "riskSharedAxes": "LOW",
+          "riskScale": {
+            "comparableAcrossKinds": true,
+            "unusedAxes": []
+          },
+          "epistemic": "exact",
+          "summary": {
+            "direct": 1,
+            "processes_affected": 1,
+            "modules_affected": 2
+          },
+          "byDepthCounts": {
+            "1": 1,
+            "2": 1
+          },
+          "affected_processes": [
+            {
+              "name": "createServer",
+              "type": "Function",
+              "filePath": "0.1.0/CodePilot_MCP_Mac_Setup/src/index.ts",
+              "affected_process_count": 7,
+              "total_hits": 7,
+              "earliest_broken_step": 1
+            }
+          ],
+          "affected_modules": [
+            {
+              "name": "Cluster_10",
+              "hits": 1,
+              "impact": "indirect"
+            },
+            {
+              "name": "Memory",
+              "hits": 1,
+              "impact": "direct"
+            }
+          ],
+          "byDepth": {
+            "1": [
+              {
+                "depth": 1,
+                "id": "Function:0.1.0/CodePilot_MCP_Mac_Setup/src/index.ts:createServer",
+                "name": "createServer",
+                "filePath": "0.1.0/CodePilot_MCP_Mac_Setup/src/index.ts",
+                "relationType": "CALLS",
+                "confidence": 0.85,
+                "processes": [
+                  {
+                    "id": "proc_87_createserver",
+                    "label": "CreateServer → Identity",
+                    "processType": "cross_community",
+                    "step": 1
+                  },
+                  {
+                    "id": "proc_589_createserver",
+                    "label": "CreateServer → Hash",
+                    "processType": "cross_community",
+                    "step": 1
+                  },
+                  {
+                    "id": "proc_608_createserver",
+                    "label": "CreateServer → GetDataDirectory",
+                    "processType": "cross_community",
+                    "step": 1
+                  },
+                  {
+                    "id": "proc_56_createserver",
+                    "label": "CreateServer → Now",
+                    "processType": "intra_community",
+                    "step": 1
+                  },
+                  {
+                    "id": "proc_85_createserver",
+                    "label": "CreateServer → SameIdentity",
+                    "processType": "cross_community",
+                    "step": 1
+                  },
+                  {
+                    "id": "proc_615_createserver",
+                    "label": "CreateServer → ParseTrustState",
+                    "processType": "cross_community",
+                    "step": 1
+                  },
+                  {
+                    "id": "proc_5_createserver",
+                    "label": "CreateServer → ReadTrustState",
+                    "processType": "cross_community",
+                    "step": 1
+                  }
+                ]
+              }
+            ],
+            "2": [
+              {
+                "depth": 2,
+                "id": "Function:0.1.0/CodePilot_MCP_Mac_Setup/src/index.ts:main",
+                "name": "main",
+                "filePath": "0.1.0/CodePilot_MCP_Mac_Setup/src/index.ts",
+                "relationType": "CALLS",
+                "confidence": 0.85,
+                "processes": []
+              }
+            ]
+          }
+        },
+        "ms": 66.73645899999997,
+        "isError": false
+      },
+      "routeAdaptive": {
+        "data": {
+          "status": "found",
+          "symbol": {
+            "uid": "Function:0.1.0/CodePilot_MCP_Mac_Setup/src/memory/retrieval/adaptive.ts:routeAdaptive",
+            "name": "routeAdaptive",
+            "kind": "Function",
+            "filePath": "0.1.0/CodePilot_MCP_Mac_Setup/src/memory/retrieval/adaptive.ts",
+            "startLine": 62,
+            "endLine": 132
+          },
+          "epistemic": "exact",
+          "incoming": {
+            "calls": [
+              {
+                "uid": "Function:0.1.0/CodePilot_MCP_Mac_Setup/src/memory/context/builder.ts:buildMemoryContext",
+                "name": "buildMemoryContext",
+                "filePath": "0.1.0/CodePilot_MCP_Mac_Setup/src/memory/context/builder.ts"
+              },
+              {
+                "uid": "Function:0.1.0/CodePilot_MCP_Mac_Setup/src/memory/decisions.ts:queryMemories",
+                "name": "queryMemories",
+                "filePath": "0.1.0/CodePilot_MCP_Mac_Setup/src/memory/decisions.ts"
+              }
+            ]
+          },
+          "outgoing": {
+            "accesses": [
+              {
+                "uid": "Const:0.1.0/CodePilot_MCP_Mac_Setup/src/memory/retrieval/candidates.ts:CANDIDATE_POOL_SIZE",
+                "name": "CANDIDATE_POOL_SIZE",
+                "filePath": "0.1.0/CodePilot_MCP_Mac_Setup/src/memory/retrieval/candidates.ts"
+              },
+              {
+                "uid": "Const:0.1.0/CodePilot_MCP_Mac_Setup/src/memory/retrieval/candidates.ts:CANDIDATE_POOL_SIZE",
+                "name": "CANDIDATE_POOL_SIZE",
+                "filePath": "0.1.0/CodePilot_MCP_Mac_Setup/src/memory/retrieval/candidates.ts"
+              },
+              {
+                "uid": "Const:0.1.0/CodePilot_MCP_Mac_Setup/src/memory/retrieval/candidates.ts:CANDIDATE_POOL_SIZE",
+                "name": "CANDIDATE_POOL_SIZE",
+                "filePath": "0.1.0/CodePilot_MCP_Mac_Setup/src/memory/retrieval/candidates.ts"
+              },
+              {
+                "uid": "Property:0.1.0/CodePilot_MCP_Mac_Setup/src/memory/retrieval/adaptive.ts:AdaptiveDiagnostics.candidate_count",
+                "name": "candidate_count",
+                "filePath": "0.1.0/CodePilot_MCP_Mac_Setup/src/memory/retrieval/adaptive.ts"
+              },
+              {
+                "uid": "Property:0.1.0/CodePilot_MCP_Mac_Setup/src/memory/retrieval/adaptive.ts:AdaptiveDiagnostics.degraded",
+                "name": "degraded",
+                "filePath": "0.1.0/CodePilot_MCP_Mac_Setup/src/memory/retrieval/adaptive.ts"
+              },
+              {
+                "uid": "Property:0.1.0/CodePilot_MCP_Mac_Setup/src/memory/retrieval/adaptive.ts:AdaptiveDiagnostics.degraded",
+                "name": "degraded",
+                "filePath": "0.1.0/CodePilot_MCP_Mac_Setup/src/memory/retrieval/adaptive.ts"
+              },
+              {
+                "uid": "Property:0.1.0/CodePilot_MCP_Mac_Setup/src/memory/retrieval/adaptive.ts:AdaptiveDiagnostics.expansion_count",
+                "name": "expansion_count",
+                "filePath": "0.1.0/CodePilot_MCP_Mac_Setup/src/memory/retrieval/adaptive.ts"
+              },
+              {
+                "uid": "Property:0.1.0/CodePilot_MCP_Mac_Setup/src/memory/retrieval/adaptive.ts:AdaptiveDiagnostics.expansions_skipped",
+                "name": "expansions_skipped",
+                "filePath": "0.1.0/CodePilot_MCP_Mac_Setup/src/memory/retrieval/adaptive.ts"
+              },
+              {
+                "uid": "Property:0.1.0/CodePilot_MCP_Mac_Setup/src/memory/retrieval/adaptive.ts:AdaptiveDiagnostics.expansions_skipped",
+                "name": "expansions_skipped",
+                "filePath": "0.1.0/CodePilot_MCP_Mac_Setup/src/memory/retrieval/adaptive.ts"
+              },
+              {
+                "uid": "Property:0.1.0/CodePilot_MCP_Mac_Setup/src/memory/retrieval/adaptive.ts:AdaptiveDiagnostics.index_coverage",
+                "name": "index_coverage",
+                "filePath": "0.1.0/CodePilot_MCP_Mac_Setup/src/memory/retrieval/adaptive.ts"
+              },
+              {
+                "uid": "Property:0.1.0/CodePilot_MCP_Mac_Setup/src/memory/retrieval/adaptive.ts:AdaptiveDiagnostics.reason",
+                "name": "reason",
+                "filePath": "0.1.0/CodePilot_MCP_Mac_Setup/src/memory/retrieval/adaptive.ts"
+              },
+              {
+                "uid": "Property:0.1.0/CodePilot_MCP_Mac_Setup/src/memory/retrieval/adaptive.ts:AdaptiveDiagnostics.reason",
+                "name": "reason",
+                "filePath": "0.1.0/CodePilot_MCP_Mac_Setup/src/memory/retrieval/adaptive.ts"
+              },
+              {
+                "uid": "Property:0.1.0/CodePilot_MCP_Mac_Setup/src/memory/retrieval/adaptive.ts:AdaptiveDiagnostics.reason",
+                "name": "reason",
+                "filePath": "0.1.0/CodePilot_MCP_Mac_Setup/src/memory/retrieval/adaptive.ts"
+              },
+              {
+                "uid": "Property:0.1.0/CodePilot_MCP_Mac_Setup/src/memory/retrieval/adaptive.ts:AdaptiveDiagnostics.reason",
+                "name": "reason",
+                "filePath": "0.1.0/CodePilot_MCP_Mac_Setup/src/memory/retrieval/adaptive.ts"
+              },
+              {
+                "uid": "Property:0.1.0/CodePilot_MCP_Mac_Setup/src/memory/retrieval/adaptive.ts:AdaptiveDiagnostics.reason",
+                "name": "reason",
+                "filePath": "0.1.0/CodePilot_MCP_Mac_Setup/src/memory/retrieval/adaptive.ts"
+              },
+              {
+                "uid": "Property:0.1.0/CodePilot_MCP_Mac_Setup/src/memory/retrieval/adaptive.ts:AdaptiveDiagnostics.reason",
+                "name": "reason",
+                "filePath": "0.1.0/CodePilot_MCP_Mac_Setup/src/memory/retrieval/adaptive.ts"
+              },
+              {
+                "uid": "Property:0.1.0/CodePilot_MCP_Mac_Setup/src/memory/retrieval/adaptive.ts:AdaptiveDiagnostics.relevance_review_required",
+                "name": "relevance_review_required",
+                "filePath": "0.1.0/CodePilot_MCP_Mac_Setup/src/memory/retrieval/adaptive.ts"
+              },
+              {
+                "uid": "Property:0.1.0/CodePilot_MCP_Mac_Setup/src/memory/retrieval/adaptive.ts:AdaptiveDiagnostics.semantic_invoked",
+                "name": "semantic_invoked",
+                "filePath": "0.1.0/CodePilot_MCP_Mac_Setup/src/memory/retrieval/adaptive.ts"
+              },
+              {
+                "uid": "Property:0.1.0/CodePilot_MCP_Mac_Setup/src/memory/retrieval/adaptive.ts:AdaptiveDiagnostics.semantic_ready",
+                "name": "semantic_ready",
+                "filePath": "0.1.0/CodePilot_MCP_Mac_Setup/src/memory/retrieval/adaptive.ts"
+              },
+              {
+                "uid": "Property:0.1.0/CodePilot_MCP_Mac_Setup/src/memory/retrieval/adaptive.ts:AdaptiveDiagnostics.strategy_used",
+                "name": "strategy_used",
+                "filePath": "0.1.0/CodePilot_MCP_Mac_Setup/src/memory/retrieval/adaptive.ts"
+              },
+              {
+                "uid": "Property:0.1.0/CodePilot_MCP_Mac_Setup/src/memory/retrieval/normalize.ts:normalizeQuery.phrase@81:68",
+                "name": "phrase",
+                "filePath": "0.1.0/CodePilot_MCP_Mac_Setup/src/memory/retrieval/normalize.ts"
+              },
+              {
+                "uid": "Property:0.1.0/CodePilot_MCP_Mac_Setup/src/memory/retrieval/normalize.ts:normalizeQuery.phrase@81:68",
+                "name": "phrase",
+                "filePath": "0.1.0/CodePilot_MCP_Mac_Setup/src/memory/retrieval/normalize.ts"
+              },
+              {
+                "uid": "Property:0.1.0/CodePilot_MCP_Mac_Setup/src/memory/retrieval/normalize.ts:normalizeQuery.phrase@81:68",
+                "name": "phrase",
+                "filePath": "0.1.0/CodePilot_MCP_Mac_Setup/src/memory/retrieval/normalize.ts"
+              },
+              {
+                "uid": "Property:0.1.0/CodePilot_MCP_Mac_Setup/src/memory/retrieval/normalize.ts:normalizeQuery.phrase@81:68",
+                "name": "phrase",
+                "filePath": "0.1.0/CodePilot_MCP_Mac_Setup/src/memory/retrieval/normalize.ts"
+              },
+              {
+                "uid": "Property:0.1.0/CodePilot_MCP_Mac_Setup/src/memory/retrieval/normalize.ts:normalizeQuery.phrase@81:68",
+                "name": "phrase",
+                "filePath": "0.1.0/CodePilot_MCP_Mac_Setup/src/memory/retrieval/normalize.ts"
+              }
+            ],
+            "calls": [
+              {
+                "uid": "Function:0.1.0/CodePilot_MCP_Mac_Setup/src/memory/retrieval/adaptive.ts:assessLexical",
+                "name": "assessLexical",
+                "filePath": "0.1.0/CodePilot_MCP_Mac_Setup/src/memory/retrieval/adaptive.ts"
+              },
+              {
+                "uid": "Function:0.1.0/CodePilot_MCP_Mac_Setup/src/memory/retrieval/candidates.ts:isExactLookup",
+                "name": "isExactLookup",
+                "filePath": "0.1.0/CodePilot_MCP_Mac_Setup/src/memory/retrieval/candidates.ts"
+              },
+              {
+                "uid": "Function:0.1.0/CodePilot_MCP_Mac_Setup/src/memory/retrieval/normalize.ts:normalizeQuery",
+                "name": "normalizeQuery",
+                "filePath": "0.1.0/CodePilot_MCP_Mac_Setup/src/memory/retrieval/normalize.ts"
+              },
+              {
+                "uid": "Function:0.1.0/CodePilot_MCP_Mac_Setup/src/memory/retrieval/redaction.ts:scrubMemoryText",
+                "name": "scrubMemoryText",
+                "filePath": "0.1.0/CodePilot_MCP_Mac_Setup/src/memory/retrieval/redaction.ts"
+              },
+              {
+                "uid": "Function:0.1.0/CodePilot_MCP_Mac_Setup/src/memory/retrieval/search.ts:searchLexical",
+                "name": "searchLexical",
+                "filePath": "0.1.0/CodePilot_MCP_Mac_Setup/src/memory/retrieval/search.ts"
+              }
+            ]
+          },
+          "processes": [
+            {
+              "id": "proc_25_routeadaptive",
+              "name": "RouteAdaptive → NormalizeText",
+              "step_index": 1,
+              "step_count": 7
+            },
+            {
+              "id": "proc_97_routeadaptive",
+              "name": "RouteAdaptive → CjkTokens",
+              "step_index": 1,
+              "step_count": 4
+            }
+          ]
+        },
+        "ms": 54.0491669999999,
+        "isError": false
+      }
+    }
+  },
+  "wrapper": {
+    "code_find": {
+      "ms": 2990.014292,
+      "has_queryMemories": true,
+      "has_memory_query": false,
+      "symbol": {
+        "result": "[{\"name_path\": \"queryMemories\", \"kind\": \"Function\", \"relative_path\": \"0.1.0/CodePilot_MCP_Mac_Setup/src/memory/decisions.ts\", \"body_location\": {\"start_line\": 308, \"end_line\": 411}}]"
+      }
+    },
+    "code_impact": {
+      "ms": 3088.336916,
+      "has_queryMemories": true,
+      "has_memory_query": true
+    },
+    "code_intelligence_plan": {
+      "ms": 143.24091599999974,
+      "index": {
+        "provider": "gitnexus",
+        "indexed_commit": "022e8203602faf9d8435a910e88b7b9db56b98ab",
+        "indexed_at": "2026-11-28T03:15:11.506Z",
+        "provider_attested": false,
+        "usable_as_current_fact": false,
+        "state": "unknown",
+        "reason": "WORKING_TREE_CHANGED_OR_UNATTESTED"
+      }
+    },
+    "index_snapshot": {
+      "commit": "022e8203602faf9d8435a910e88b7b9db56b98ab",
+      "indexed_at": "2026-11-28T03:15:11.506Z",
+      "stats": {
+        "files": 333,
+        "nodes": 7484,
+        "edges": 20458,
+        "communities": 162,
+        "processes": 650,
+        "embeddings": 0
+      },
+      "dirty_paths": 141,
+      "hashes": [
+        {
+          "path": "0.1.0/CodePilot_MCP_Mac_Setup/src/memory/decisions.ts",
+          "sha256": "bd64dfa59bee634aa5719519a8df3925853489ab3e06cfa6805b43aaa9c263bd",
+          "index_sha256": "bd64dfa59bee634aa5719519a8df3925853489ab3e06cfa6805b43aaa9c263bd",
+          "match": true
+        },
+        {
+          "path": "0.1.0/CodePilot_MCP_Mac_Setup/src/index.ts",
+          "sha256": "8e71ab35edc0671f0e2fd02fa882311d2ab94015537c5ee1afd592fa36ec0bb8",
+          "index_sha256": "8e71ab35edc0671f0e2fd02fa882311d2ab94015537c5ee1afd592fa36ec0bb8",
+          "match": true
+        },
+        {
+          "path": "0.1.0/CodePilot_MCP_Mac_Setup/src/memory/retrieval/adaptive.ts",
+          "sha256": "9e7f734e5de7f4ae2ea00164d9a4bb621e5068ae01390e0ccace466cd06518d7",
+          "index_sha256": "9e7f734e5de7f4ae2ea00164d9a4bb621e5068ae01390e0ccace466cd06518d7",
+          "match": true
+        },
+        {
+          "path": "0.1.0/CodePilot_MCP_Mac_Setup/src/memory/code-intelligence.ts",
+          "sha256": "37e0787a13ba334dda42e9a0e074b94c1cee13e1f720b4736301217c5b905ec5",
+          "index_sha256": "37e0787a13ba334dda42e9a0e074b94c1cee13e1f720b4736301217c5b905ec5",
+          "match": true
+        },
+        {
+          "path": "0.1.0/CodePilot_MCP_Mac_Setup/src/memory/context/builder.ts",
+          "sha256": "5f547db39678f1a5231a3cb5c9ed678eed7a5c598466f48f46d405c572f13d71",
+          "index_sha256": "5f547db39678f1a5231a3cb5c9ed678eed7a5c598466f48f46d405c572f13d71",
+          "match": true
+        },
+        {
+          "path": "0.1.0/CodePilot_MCP_Mac_Setup/src/memory/evidence/validators.ts",
+          "sha256": "92421dad9c879fc9f5ed4b5515d4ee72a23aef057b9457442250d33e6a78aeca",
+          "index_sha256": "92421dad9c879fc9f5ed4b5515d4ee72a23aef057b9457442250d33e6a78aeca",
+          "match": true
+        },
+        {
+          "path": "0.1.0/CodePilot_MCP_Mac_Setup/src/adapters/serena.ts",
+          "sha256": "4b5f4e5fa9e75a42f8ac2deb00524c57e7c885cb3f827cbccaf4fe02df2f54cc",
+          "index_sha256": "4b5f4e5fa9e75a42f8ac2deb00524c57e7c885cb3f827cbccaf4fe02df2f54cc",
+          "match": true
+        }
+      ]
+    },
+    "production_db_accessed": false
+  },
+  "old_index_backup": "/tmp/codepilot-wp10.2-index-backup.MB8OJT",
+  "old_index_db_sha256": "1a998adaec0b96312f3d7876a7c2393635871f2840df4fea08900fb134bdc3a2",
+  "old_commit": "3207849fef205b0230a681df14d6ae30e34a016f",
+  "old_commits_behind": 18,
+  "reindex_seconds": 16.6,
+  "git_status_unchanged_during_reindex": true,
+  "regression": {
+    "tests": 86,
+    "pass": 86,
+    "fail": 0,
+    "skipped": 0
+  },
+  "direct_chatgpt_host_verified": false
+}

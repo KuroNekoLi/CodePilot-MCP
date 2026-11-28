@@ -1,3 +1,4 @@
+import {getObservation} from "./observations.js";
 import { readOracleResult } from "./results.js";
 import type { McpServer, ServerContext } from "@modelcontextprotocol/server";
 import { z } from "zod";
@@ -161,6 +162,39 @@ export function registerOracleTools(
       }
     },
   );
+  server.registerTool("oracle_observation_get",{
+    title:"Inspect an existing Oracle observation receipt",
+    description:"Read digest-only observation metadata and its baseline link. Does not connect to Oracle or certify current database state.",
+    annotations:{readOnlyHint:true,destructiveHint:false},
+    inputSchema:z.strictObject({project_id,observation_id:z.string().uuid()})
+  },async({project_id,observation_id})=>{
+    try{
+      const {profile,decision}=await oracleDecision(project_id,"result_read");
+      if(decision.decision!=="allow")throw Error("ORACLE_APPROVAL_REQUIRED");
+      return result({ok:true,project_id,data:await getObservation(project_id,observation_id,profile.digest)});
+    }catch(e){return fail(e);}
+  });
+  server.registerTool("oracle_verify_evidence",{
+    title:"Capture or reverify a live Oracle observation",
+    description:"Explicit SELECT-only live evidence capture or comparison against a previous observation_id. Reuses normal Oracle authorization and identity assertion. Baseline binds exact query template, parameters, project approval, profile and account. Stores private digest-only receipt; no raw result or automatic Memory promotion. Use deterministic ORDER BY for multirow comparison.",
+    annotations:{readOnlyHint:false,destructiveHint:false,openWorldHint:true},
+    inputSchema:z.strictObject({project_id,sql_template:sql,parameters,baseline_id:z.string().uuid().optional()})
+  },async(input,context:ServerContext)=>{
+    try{
+      const {project_id,baseline_id,...args}=input;
+      const operation="run_readonly_query";
+      const {profile,decision}=await oracleDecision(project_id,operation);
+      let approval:OracleApproval|undefined;
+      if(decision.decision==="approval_required"){
+        const review=await prepareOracleApproval(project_id,operation,args,profile,decision.revision);
+        const answer=await requestChatApproval(context,extensions,{project_id,key:"oracle-observation-"+review.key+"-"+(baseline_id??"new"),requestState:review.key+"-"+(baseline_id??"new"),message:review.message+"\nCapture/compare a private digest-only evidence receipt. Baseline: "+(baseline_id??"new")});
+        if(answer.kind==="input_required")return answer.result;
+        if(answer.kind!=="approved")throw Error(answer.kind==="denied"?"APPROVAL_DENIED":"LOCAL_APPROVAL_REQUIRED");
+        approval=review.approval;
+      }
+      return result({ok:true,project_id,...await runOracleOperation(project_id,operation,args,approval,baseline_id?{baseline_id}:{})});
+    }catch(e){return fail(e);}
+  });
   for (const [operation, args] of Object.entries(operations))
     server.registerTool(
       "oracle_" + operation,

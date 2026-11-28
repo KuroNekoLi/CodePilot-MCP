@@ -1,3 +1,4 @@
+import {prepareObservation} from "./observations.js";
 import { createHash } from "node:crypto";
 import { packOracleResult } from "./results.js";
 import { centralTrust } from "../trust/manager.js";
@@ -97,6 +98,7 @@ export async function runOracleOperation(
   operation: string,
   args: Record<string, unknown>,
   approval?: OracleApproval,
+  observation?: {baseline_id?:string},
 ) {
   const { profile, decision } = await oracleDecision(projectId, operation);
   if (
@@ -119,6 +121,8 @@ export async function runOracleOperation(
     else identity = approval?.identity ?? null;
     if (!identity) throw Error("TRUST_ORACLE_IDENTITY_UNVERIFIED");
   }
+  if(observation&&(operation!=="run_readonly_query"||!identity))throw Error("ORACLE_OBSERVATION_OPERATION_DENIED");
+  const completeObservation=observation?await prepareObservation(projectId,args,profile.digest,identity!,decision.revision,observation.baseline_id):null;
   const data = requireOracleSuccess(
     await callOracleWorker(profile, {
       operation,
@@ -133,7 +137,7 @@ export async function runOracleOperation(
   if (decision.mode === "full" && data && typeof data === "object")
     delete data.save_prompt;
   return {
-    data: await packOracleResult(projectId, data, decision.revision),
+    data: completeObservation?await completeObservation(data):await packOracleResult(projectId, data, decision.revision),
     approval_mode:
       decision.mode === "full"
         ? "full_trust"

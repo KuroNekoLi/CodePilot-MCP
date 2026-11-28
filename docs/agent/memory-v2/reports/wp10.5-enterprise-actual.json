@@ -1,0 +1,22 @@
+{
+  "symbol_provider": "native_typescript_ast",
+  "symbol_count": 1,
+  "symbol_timings_ms": [
+    77.75066599999997,
+    14.559000000000026,
+    14.76808299999999,
+    10.834125000000029,
+    12.005665999999962
+  ],
+  "reverse_ms": 116.199208,
+  "forward_links": 1,
+  "reverse_links": 1,
+  "member_hash_match": true,
+  "production_db_written": false,
+  "build": "pass",
+  "diff_check": "pass",
+  "oracle_connection": "blocked_ORA-12541",
+  "receipt_fixture": "pass",
+  "actual_oracle_receipt": "not_verified",
+  "full_regression_rerun": false
+}

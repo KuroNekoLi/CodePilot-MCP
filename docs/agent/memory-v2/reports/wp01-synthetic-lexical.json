@@ -1,0 +1,551 @@
+{
+  "run_id": "memory-v2-2026-11-28T00-05-03-148Z",
+  "date": "2026-11-28T00:05:03.148Z",
+  "git_sha": "022e8203602faf9d8435a910e88b7b9db56b98ab",
+  "build_identity": {
+    "package": "codepilot-mcp",
+    "version": "0.1.0",
+    "node": "v26.5.0",
+    "sqlite": "3.53.4",
+    "compiled_sha256": "4195c3528dc380085adf7a0faf8c9d60e9dc75b61618fd2f18fd07f8d5943b5e",
+    "platform": "darwin",
+    "arch": "arm64",
+    "cpu": "Apple M3 Pro"
+  },
+  "corpus": {
+    "kind": "synthetic",
+    "dataset": "synthetic",
+    "seed": 73425,
+    "memory_count": 17,
+    "project_count": 2,
+    "query_count": 33,
+    "sha256": "ec52f11e7d53dc3a111f37e90632cb2a47f4dc613a93d88a2e51f9128cc752a2"
+  },
+  "mode": "lexical",
+  "flags": {
+    "lexical_v2": true,
+    "semantic": false
+  },
+  "models": [],
+  "metrics": {
+    "overall": {
+      "query_count": 33,
+      "answer_query_count": 25,
+      "recall_at_5": 1,
+      "mrr": 0.96,
+      "ndcg_at_5": 0.9704743802857166,
+      "exact_unique_top1_accuracy": 1,
+      "exact_unique_query_count": 7,
+      "precision_at_5_fixed_denominator": 0.15757575757575765,
+      "attainable_precision_at_5": 0.15757575757575765,
+      "returned_precision": 0.7027027027027027,
+      "no_answer_false_positive_rate": 0,
+      "no_answer_query_count": 8
+    },
+    "per_category": {
+      "english": {
+        "query_count": 5,
+        "answer_query_count": 5,
+        "recall_at_5": 1,
+        "mrr": 0.9,
+        "ndcg_at_5": 0.9261859507142916,
+        "exact_unique_top1_accuracy": null,
+        "exact_unique_query_count": 0,
+        "precision_at_5_fixed_denominator": 0.2,
+        "attainable_precision_at_5": 0.2,
+        "returned_precision": 0.45454545454545453,
+        "no_answer_false_positive_rate": null,
+        "no_answer_query_count": 0
+      },
+      "mixed": {
+        "query_count": 4,
+        "answer_query_count": 4,
+        "recall_at_5": 1,
+        "mrr": 0.875,
+        "ndcg_at_5": 0.9077324383928644,
+        "exact_unique_top1_accuracy": null,
+        "exact_unique_query_count": 0,
+        "precision_at_5_fixed_denominator": 0.25,
+        "attainable_precision_at_5": 0.25,
+        "returned_precision": 0.625,
+        "no_answer_false_positive_rate": null,
+        "no_answer_query_count": 0
+      },
+      "chinese": {
+        "query_count": 8,
+        "answer_query_count": 8,
+        "recall_at_5": 1,
+        "mrr": 1,
+        "ndcg_at_5": 1,
+        "exact_unique_top1_accuracy": null,
+        "exact_unique_query_count": 0,
+        "precision_at_5_fixed_denominator": 0.19999999999999998,
+        "attainable_precision_at_5": 0.19999999999999998,
+        "returned_precision": 0.8,
+        "no_answer_false_positive_rate": null,
+        "no_answer_query_count": 0
+      },
+      "symbol": {
+        "query_count": 8,
+        "answer_query_count": 8,
+        "recall_at_5": 1,
+        "mrr": 1,
+        "ndcg_at_5": 1,
+        "exact_unique_top1_accuracy": 1,
+        "exact_unique_query_count": 7,
+        "precision_at_5_fixed_denominator": 0.19999999999999998,
+        "attainable_precision_at_5": 0.19999999999999998,
+        "returned_precision": 1,
+        "no_answer_false_positive_rate": null,
+        "no_answer_query_count": 0
+      },
+      "no_answer": {
+        "query_count": 8,
+        "answer_query_count": 0,
+        "recall_at_5": null,
+        "mrr": null,
+        "ndcg_at_5": null,
+        "exact_unique_top1_accuracy": null,
+        "exact_unique_query_count": 0,
+        "precision_at_5_fixed_denominator": 0,
+        "attainable_precision_at_5": 0,
+        "returned_precision": null,
+        "no_answer_false_positive_rate": 0,
+        "no_answer_query_count": 8
+      }
+    },
+    "per_split": {
+      "diagnostic": {
+        "query_count": 23,
+        "answer_query_count": 15,
+        "recall_at_5": 1,
+        "mrr": 0.9333333333333333,
+        "ndcg_at_5": 0.9507906338095277,
+        "exact_unique_top1_accuracy": 1,
+        "exact_unique_query_count": 4,
+        "precision_at_5_fixed_denominator": 0.1391304347826087,
+        "attainable_precision_at_5": 0.1391304347826087,
+        "returned_precision": 0.5925925925925926,
+        "no_answer_false_positive_rate": 0,
+        "no_answer_query_count": 8
+      },
+      "held_out": {
+        "query_count": 10,
+        "answer_query_count": 10,
+        "recall_at_5": 1,
+        "mrr": 1,
+        "ndcg_at_5": 1,
+        "exact_unique_top1_accuracy": 1,
+        "exact_unique_query_count": 3,
+        "precision_at_5_fixed_denominator": 0.19999999999999998,
+        "attainable_precision_at_5": 0.19999999999999998,
+        "returned_precision": 1,
+        "no_answer_false_positive_rate": null,
+        "no_answer_query_count": 0
+      }
+    }
+  },
+  "latency_ms": {
+    "layer": "SQLite retrieval",
+    "cold_open": 2.203624999999988,
+    "cold_p50": 4.551207999999974,
+    "cold_p95": 6.450249999999983,
+    "cold_samples": 33,
+    "warm_p50": 0.42574999999999363,
+    "warm_p95": 0.7531660000000215,
+    "warm_samples": 66,
+    "schema_fixture_and_index": 20.762249999999995
+  },
+  "storage": {
+    "sqlite_bytes": 241664,
+    "peak_rss_kib": 82752
+  },
+  "security": {
+    "visibility_violation_count": 0,
+    "index_consistent": true
+  },
+  "cases": [
+    {
+      "id": "q-en-keyword",
+      "category": "english",
+      "split": "diagnostic",
+      "relevant": [
+        "m-auth-matrix"
+      ],
+      "retrieved": [
+        "m-auth-matrix",
+        "m-auth-change",
+        "m-cn-matrix"
+      ],
+      "hit": true
+    },
+    {
+      "id": "q-en-natural",
+      "category": "english",
+      "split": "diagnostic",
+      "relevant": [
+        "m-auth-matrix"
+      ],
+      "retrieved": [
+        "m-cn-matrix",
+        "m-auth-matrix",
+        "m-auth-change"
+      ],
+      "hit": true
+    },
+    {
+      "id": "q-change-impact",
+      "category": "english",
+      "split": "diagnostic",
+      "relevant": [
+        "m-auth-change"
+      ],
+      "retrieved": [
+        "m-auth-change",
+        "m-cn-matrix",
+        "m-auth-matrix"
+      ],
+      "hit": true
+    },
+    {
+      "id": "q-mixed",
+      "category": "mixed",
+      "split": "diagnostic",
+      "relevant": [
+        "m-auth-matrix"
+      ],
+      "retrieved": [
+        "m-cn-matrix",
+        "m-auth-matrix",
+        "m-auth-change"
+      ],
+      "hit": true
+    },
+    {
+      "id": "q-user-bpm",
+      "category": "mixed",
+      "split": "diagnostic",
+      "relevant": [
+        "m-user-bpm"
+      ],
+      "retrieved": [
+        "m-user-bpm"
+      ],
+      "hit": true
+    },
+    {
+      "id": "q-cn-process",
+      "category": "chinese",
+      "split": "diagnostic",
+      "relevant": [
+        "m-user-bpm"
+      ],
+      "retrieved": [
+        "m-user-bpm"
+      ],
+      "hit": true
+    },
+    {
+      "id": "q-exact-symbol",
+      "category": "symbol",
+      "split": "diagnostic",
+      "relevant": [
+        "m-claim-next"
+      ],
+      "retrieved": [
+        "m-claim-next"
+      ],
+      "hit": true
+    },
+    {
+      "id": "q-exact-kb",
+      "category": "symbol",
+      "split": "diagnostic",
+      "relevant": [
+        "m-kb40"
+      ],
+      "retrieved": [
+        "m-kb40"
+      ],
+      "hit": true
+    },
+    {
+      "id": "q-cn-matrix",
+      "category": "chinese",
+      "split": "diagnostic",
+      "relevant": [
+        "m-cn-matrix"
+      ],
+      "retrieved": [
+        "m-cn-matrix",
+        "m-auth-matrix",
+        "m-auth-change"
+      ],
+      "hit": true
+    },
+    {
+      "id": "q-cn-two-char",
+      "category": "chinese",
+      "split": "diagnostic",
+      "relevant": [
+        "m-cn-matrix"
+      ],
+      "retrieved": [
+        "m-cn-matrix"
+      ],
+      "hit": true
+    },
+    {
+      "id": "q-route",
+      "category": "symbol",
+      "split": "diagnostic",
+      "relevant": [
+        "m-route"
+      ],
+      "retrieved": [
+        "m-route"
+      ],
+      "hit": true
+    },
+    {
+      "id": "q-no-answer",
+      "category": "no_answer",
+      "split": "diagnostic",
+      "relevant": [],
+      "retrieved": [],
+      "hit": false
+    },
+    {
+      "id": "q-policy-impact",
+      "category": "mixed",
+      "split": "diagnostic",
+      "relevant": [
+        "m-auth-change",
+        "m-auth-matrix"
+      ],
+      "retrieved": [
+        "m-auth-change",
+        "m-auth-matrix",
+        "m-cn-matrix"
+      ],
+      "hit": true
+    },
+    {
+      "id": "q-partial-symbol",
+      "category": "symbol",
+      "split": "diagnostic",
+      "relevant": [
+        "m-claim-next"
+      ],
+      "retrieved": [
+        "m-claim-next"
+      ],
+      "hit": true
+    },
+    {
+      "id": "q-fullwidth-kb",
+      "category": "symbol",
+      "split": "diagnostic",
+      "relevant": [
+        "m-kb40"
+      ],
+      "retrieved": [
+        "m-kb40"
+      ],
+      "hit": true
+    },
+    {
+      "id": "q-alias-simplified",
+      "category": "chinese",
+      "split": "diagnostic",
+      "relevant": [
+        "m-user-bpm"
+      ],
+      "retrieved": [
+        "m-user-bpm"
+      ],
+      "hit": true
+    },
+    {
+      "id": "q-long-no-answer",
+      "category": "no_answer",
+      "split": "diagnostic",
+      "relevant": [],
+      "retrieved": [],
+      "hit": false
+    },
+    {
+      "id": "q-cross-project",
+      "category": "no_answer",
+      "split": "diagnostic",
+      "relevant": [],
+      "retrieved": [],
+      "hit": false
+    },
+    {
+      "id": "q-candidate",
+      "category": "no_answer",
+      "split": "diagnostic",
+      "relevant": [],
+      "retrieved": [],
+      "hit": false
+    },
+    {
+      "id": "q-rejected",
+      "category": "no_answer",
+      "split": "diagnostic",
+      "relevant": [],
+      "retrieved": [],
+      "hit": false
+    },
+    {
+      "id": "q-superseded",
+      "category": "no_answer",
+      "split": "diagnostic",
+      "relevant": [],
+      "retrieved": [],
+      "hit": false
+    },
+    {
+      "id": "q-stale",
+      "category": "no_answer",
+      "split": "diagnostic",
+      "relevant": [],
+      "retrieved": [],
+      "hit": false
+    },
+    {
+      "id": "q-wrong-branch",
+      "category": "no_answer",
+      "split": "diagnostic",
+      "relevant": [],
+      "retrieved": [],
+      "hit": false
+    },
+    {
+      "id": "q-warehouse-alias",
+      "category": "chinese",
+      "split": "held_out",
+      "relevant": [
+        "m-warehouse"
+      ],
+      "retrieved": [
+        "m-warehouse"
+      ],
+      "hit": true
+    },
+    {
+      "id": "q-warehouse-negative",
+      "category": "chinese",
+      "split": "held_out",
+      "relevant": [
+        "m-warehouse"
+      ],
+      "retrieved": [
+        "m-warehouse"
+      ],
+      "hit": true
+    },
+    {
+      "id": "q-warehouse-symbol",
+      "category": "symbol",
+      "split": "held_out",
+      "relevant": [
+        "m-warehouse"
+      ],
+      "retrieved": [
+        "m-warehouse"
+      ],
+      "hit": true
+    },
+    {
+      "id": "q-courier-english",
+      "category": "english",
+      "split": "held_out",
+      "relevant": [
+        "m-courier"
+      ],
+      "retrieved": [
+        "m-courier"
+      ],
+      "hit": true
+    },
+    {
+      "id": "q-courier-zh",
+      "category": "chinese",
+      "split": "held_out",
+      "relevant": [
+        "m-courier"
+      ],
+      "retrieved": [
+        "m-courier"
+      ],
+      "hit": true
+    },
+    {
+      "id": "q-courier-mixed",
+      "category": "mixed",
+      "split": "held_out",
+      "relevant": [
+        "m-courier"
+      ],
+      "retrieved": [
+        "m-courier"
+      ],
+      "hit": true
+    },
+    {
+      "id": "q-invoice-en",
+      "category": "english",
+      "split": "held_out",
+      "relevant": [
+        "m-invoice"
+      ],
+      "retrieved": [
+        "m-invoice"
+      ],
+      "hit": true
+    },
+    {
+      "id": "q-invoice-zh",
+      "category": "chinese",
+      "split": "held_out",
+      "relevant": [
+        "m-invoice"
+      ],
+      "retrieved": [
+        "m-invoice"
+      ],
+      "hit": true
+    },
+    {
+      "id": "q-invoice-uri",
+      "category": "symbol",
+      "split": "held_out",
+      "relevant": [
+        "m-invoice"
+      ],
+      "retrieved": [
+        "m-invoice"
+      ],
+      "hit": true
+    },
+    {
+      "id": "q-invoice-symbol",
+      "category": "symbol",
+      "split": "held_out",
+      "relevant": [
+        "m-invoice"
+      ],
+      "retrieved": [
+        "m-invoice"
+      ],
+      "hit": true
+    }
+  ],
+  "limitations": [
+    "Synthetic labels and held-out groups are authored from public fixtures. The sample is not an independent release-quality relevance set.",
+    "Latency measures compiled SQLite candidate search only. MCP transport and project Git discovery are outside the timing.",
+    "The live Gateway build identity and private relevance corpus were not inspected."
+  ]
+}

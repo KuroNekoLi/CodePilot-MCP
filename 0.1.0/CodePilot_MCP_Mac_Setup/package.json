@@ -13,7 +13,7 @@
     "cli": "node scripts/codepilot.mjs cli",
     "doctor": "node scripts/codepilot.mjs cli doctor",
     "smoke": "node dist/smoke.js",
-    "test": "npm run build && node --test --test-concurrency=1 dist/mcp-protocol-diagnostics.test.js dist/index.test.js dist/workspace/registry.test.js dist/api/fullstack-analyzer.test.js dist/adapters/java-dependencies.test.js dist/git/git.test.js dist/knowledge/store.test.js dist/knowledge/source.test.js dist/knowledge/engine.test.js dist/knowledge/recipes.test.js dist/knowledge/tools.test.js",
+    "test": "npm run build && node --test --test-concurrency=1 dist/mcp-protocol-diagnostics.test.js dist/index.test.js dist/memory/retrieval.test.js dist/memory/embedding.test.js dist/memory/evidence.test.js dist/memory/context.test.js dist/memory/relationships.test.js dist/memory/security.test.js dist/memory/code-intelligence.test.js dist/workspace/registry.test.js dist/api/fullstack-analyzer.test.js dist/adapters/java-dependencies.test.js dist/git/git.test.js dist/knowledge/store.test.js dist/knowledge/source.test.js dist/knowledge/engine.test.js dist/knowledge/recipes.test.js dist/knowledge/tools.test.js",
     "setup": "node scripts/codepilot.mjs setup",
     "connect": "node scripts/codepilot.mjs connect",
     "update": "node scripts/codepilot.mjs update",
@@ -37,7 +37,17 @@
     "trust:ui": "node scripts/codepilot.mjs cli trust ui",
     "trust:accept": "npm run build && node scripts/accept-unified-trust.mjs",
     "oracle:setup": "node scripts/setup-oracle.mjs",
-    "test:oracle": "npm run build && node --test --test-concurrency=1 dist/oracle/oracle.test.js"
+    "test:oracle": "npm run build && node --test --test-concurrency=1 dist/oracle/oracle.test.js",
+    "benchmark:memory": "node scripts/memory-benchmark.mjs",
+    "benchmark:memory:semantic": "node scripts/memory-semantic-benchmark.mjs",
+    "benchmark:memory:evidence": "node scripts/memory-evidence-benchmark.mjs",
+    "benchmark:memory:context": "node scripts/memory-context-benchmark.mjs",
+    "benchmark:memory:adaptive": "node scripts/memory-adaptive-benchmark.mjs",
+    "benchmark:memory:relationships": "node scripts/memory-relationship-benchmark.mjs",
+    "benchmark:memory:acceptance": "node scripts/memory-acceptance.mjs",
+    "benchmark:memory:strategy": "node scripts/memory-strategy-benchmark.mjs",
+    "benchmark:memory:strategy:mcp": "node scripts/memory-strategy-mcp.mjs",
+    "benchmark:memory:code-intelligence": "node scripts/memory-code-intelligence-benchmark.mjs"
   },
   "keywords": [],
   "author": "",
@@ -52,14 +62,14 @@
     "diff": "9.0.0",
     "sharp": "0.35.5",
     "web-tree-sitter": "0.27.1",
-    "yaml": "^2.9.1"
+    "yaml": "^2.9.1",
+    "typescript": "5.9.3"
   },
   "devDependencies": {
     "@modelcontextprotocol/client": "2.4.0",
     "@types/better-sqlite3": "9.6.0",
     "@types/node": "22.19.0",
-    "esbuild": "^0.28.2",
-    "typescript": "5.9.3"
+    "esbuild": "^0.28.2"
   },
   "overrides": {
     "zod": "^4.6.6"

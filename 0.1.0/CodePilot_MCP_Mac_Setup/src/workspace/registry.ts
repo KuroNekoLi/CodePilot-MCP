@@ -180,8 +180,9 @@ export async function readProjectFile(projectId: string, relativePath: string, s
   return { path: normalized, start_line: startLine, lines: redacted, total_lines: lines.length };
 }
 
-export async function resolveProjectFilePath(projectId: string, relativePath: string) {
+export async function resolveProjectFilePath(projectId: string, relativePath: string, options?: { maxBytes: number }) {
   const project = await getApprovedProject(projectId);
+  if (options && (!Number.isSafeInteger(options.maxBytes) || options.maxBytes < 1 || options.maxBytes > 64 * 1024 * 1024)) throw new Error("INVALID_FILE_RANGE");
   if (isAbsolute(relativePath) || relativePath.includes("\0")) {
     throw new Error("INVALID_FILE_RANGE");
   }
@@ -195,7 +196,7 @@ export async function resolveProjectFilePath(projectId: string, relativePath: st
   }
   const fileInfo = await stat(realFile);
   if (!fileInfo.isFile()) throw new Error("NOT_A_FILE");
-  if (fileInfo.size > 2 * 1024 * 1024) throw new Error("FILE_TOO_LARGE");
+  if (fileInfo.size > (options?.maxBytes ?? 2 * 1024 * 1024)) throw new Error("FILE_TOO_LARGE");
   const normalized = rel.split(sep).join("/");
   if (/(^|\/)(\.env(?:\..*)?|credentials(?:\.json)?|secrets?\.ya?ml|id_rsa|id_ed25519)$/i.test(normalized)) {
     throw new Error("SENSITIVE_FILE_DENIED");

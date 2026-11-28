@@ -1,0 +1,71 @@
+import {mkdtemp,mkdir,rm,writeFile,realpath} from "node:fs/promises";
+import {tmpdir} from "node:os";
+import {join,resolve} from "node:path";
+import {execFileSync} from "node:child_process";
+import assert from "node:assert/strict";
+import {Client} from "@modelcontextprotocol/client";
+import {StdioClientTransport} from "@modelcontextprotocol/client/stdio";
+import {approveProjectRegistration,requestProjectRegistration} from "../dist/workspace/registry.js";
+import {proposeMemory,reviewMemory} from "../dist/memory/decisions.js";
+import {configuredEmbeddingProvider} from "../dist/memory/embedding/llama.js";
+import {openDatabase} from "../dist/memory/tasks.js";
+import {memoryVisibility} from "../dist/memory/retrieval/policy.js";
+import {memoryRevision} from "../dist/memory/retrieval/revision.js";
+import {backfillEmbeddings} from "../dist/memory/embedding/store.js";
+const dir=await realpath(await mkdtemp(join(tmpdir(),"codepilot-strategy-mcp-")));
+process.env.CODEPILOT_DATA_DIR=join(dir,"data");
+process.env.CODEPILOT_MEMORY_LEXICAL_V2="1";
+process.env.CODEPILOT_MEMORY_FRESHNESS_V2="1";
+process.env.CODEPILOT_MEMORY_CONTEXT_V2="1";
+process.env.CODEPILOT_MEMORY_SEMANTIC="active";
+let client;
+try{
+ const root=join(dir,"fixture");await mkdir(root);execFileSync("git",["-C",root,"init","-q","-b","main"]);await writeFile(join(root,"evidence.txt"),"A maker and their approver must be two distinct people.");
+ execFileSync("git",["-C",root,"add","."]);execFileSync("git",["-C",root,"-c","user.name=Fixture","-c","user.email=fixture@example.invalid","commit","-qm","fixture"]);
+ const project_id=(await approveProjectRegistration((await requestProjectRegistration(root)).request_id)).project_id;
+ const input={project_id,category:"api_fact",title:"Separation of Duties",body:"A maker and their approver must be two distinct people.",source_kind:"file",source_ref:"fixture",confidence:1,sensitivity:"internal",scope:"project",evidence:[{path:"evidence.txt"}]};
+ const a=await proposeMemory(input);await reviewMemory(a.memory_id,"approve");
+ const hidden=await proposeMemory({...input,title:"Hidden candidate"});
+ const b=await proposeMemory({...input,title:"Routing Map",body:"Select a courier route from the regional delivery map."});await reviewMemory(b.memory_id,"approve");
+ const provider=await configuredEmbeddingProvider();assert.ok(provider);
+ const db=openDatabase();try{const index=await backfillEmbeddings(db,memoryVisibility(project_id,memoryRevision(root),false,true),provider);assert.equal(index.index.coverage,1);}finally{db.close();}
+ client=new Client({name:"strategy-fixture",version:"1"});
+ await client.connect(new StdioClientTransport({command:process.execPath,args:[resolve("dist/index.js")],cwd:process.cwd(),env:{...process.env,CODEPILOT_MCP_PROTOCOL_DIAGNOSTICS:"0"},stderr:"pipe"}));
+ const call=(name,args)=>client.callTool({name,arguments:args});
+ async function query(q){
+   const response=await call("memory_query",{project_id,query:q,mode:"auto",limit:5});
+   assert.equal(response.isError,undefined,JSON.stringify(response.structuredContent));
+   return response.structuredContent.data;
+ }
+ const q=await query("核決者可以核決自己的交易嗎？");
+ assert.equal(q.relevance_review.status,"required");
+ assert.equal(q.retrieval_candidates[0].memory_id,a.memory_id);
+ assert.ok(q.retrieval_candidates.every(c=>!c.usable_as_current_fact&&c.memory_id!==hidden.memory_id));
+ assert.equal(q.memories.length,0);
+ const args={project_id,receipt:q.relevance_review.receipt,selected_memory_ids:[a.memory_id]};
+ assert.equal((await call("memory_review_candidates",{...args,project_id:"foreign"})).isError,true);
+ assert.equal((await call("memory_review_candidates",{...args,selected_memory_ids:[hidden.memory_id]})).isError,true);
+ const selected=await call("memory_review_candidates",args);
+ assert.equal(selected.isError,undefined,JSON.stringify(selected.structuredContent));
+ assert.equal(selected.structuredContent.data.status,"agent_selected");
+ assert.equal(selected.structuredContent.data.relevance_verified_by_server,false);
+ assert.equal(selected.structuredContent.data.memories[0].memory_id,a.memory_id);
+ assert.equal(selected.structuredContent.data.memories[0].usable_as_current_fact,true);
+ assert.equal((await call("memory_review_candidates",args)).isError,true);
+ const assembled=await call("memory_context",{project_id,task_goal:"核決者可以核決自己的交易嗎？",selected_memory_ids:[a.memory_id],max_tokens:4000});
+ assert.equal(assembled.isError,undefined,JSON.stringify(assembled.structuredContent));
+ assert.deepEqual(assembled.structuredContent.data.sections.relevant_knowledge.map(m=>m.memory_id),[a.memory_id]);
+ assert.equal(assembled.structuredContent.data.sections.relevant_knowledge[0].match_kind,"agent_selected");
+ assert.ok(assembled.structuredContent.data.estimated_tokens<=4000);
+ const emptyContext=await call("memory_context",{project_id,task_goal:"No relevant knowledge",selected_memory_ids:[]});
+ assert.deepEqual(emptyContext.structuredContent.data.sections.relevant_knowledge,[]);
+ const negative=await query("Interpret a reading from a quantum telescope.");
+ const abstain=await call("memory_review_candidates",{project_id,receipt:negative.relevance_review.receipt,selected_memory_ids:[]});
+ assert.equal(abstain.structuredContent.data.status,"agent_abstained");assert.deepEqual(abstain.structuredContent.data.memories,[]);
+ const change=await query("核決者可以核決自己的交易嗎？");
+ const changedDb=openDatabase();try{changedDb.prepare("UPDATE memories SET title=? WHERE id=?").run("Separation of Duties updated",a.memory_id);}finally{changedDb.close();}
+ const changed=await call("memory_review_candidates",{project_id,receipt:change.relevance_review.receipt,selected_memory_ids:[a.memory_id]});
+ assert.equal(changed.structuredContent.error.code,"RELEVANCE_RECEIPT_CHANGED");
+ const exact=await query("MISSING_UNDEFINED_009");assert.equal(exact.adaptive.reason,"EXACT_IDENTIFIER_NOT_FOUND");assert.equal(exact.memories.length,0);
+ console.log(JSON.stringify({mode:"real_model_local_stdio_contract",agent_selection:"scripted selection using fixture ground truth, not independent relevance judgment",candidate_recall_fixture:true,unreviewed_fact_leaks:0,cross_project_rejected:true,noncandidate_rejected:true,receipt_replay_rejected:true,snapshot_change_rejected:true,agent_selected_evidence_verified:true,agent_abstention_empty:true,exact_missing_no_model:true,agent_selected_context:true,abstained_context_empty:true},null,2));
+}finally{await client?.close();await rm(dir,{recursive:true,force:true});}

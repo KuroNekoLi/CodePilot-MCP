@@ -1,0 +1,99 @@
+{
+  "date": "2026-11-28",
+  "regression": {
+    "tests": 89,
+    "pass": 89,
+    "fail": 0,
+    "skipped": 0
+  },
+  "isolated_real_artifact": {
+    "schema": 12,
+    "integrity": [
+      {
+        "quick_check": "ok"
+      }
+    ],
+    "fk": [],
+    "metadata_state": "stale",
+    "metadata_reason": "INDEX_REVISION_MISMATCH",
+    "metadata_bytes": 2540749,
+    "changed_fields": [
+      "commit",
+      "branch"
+    ],
+    "meta_ms": 175.718334,
+    "capture_ms": 193.93879099999998,
+    "approval_ms": 126.674083,
+    "artifact_verified": true,
+    "artifact_path_not_exposed": true,
+    "context_verified": true,
+    "context_ms": 769.7225840000001,
+    "context_tokens": 1892,
+    "open_question_reasons": [],
+    "omitted": [
+      "CONSTRAINT_BUDGET"
+    ],
+    "live_database_written": false
+  },
+  "isolated_alias_and_nested_artifact": {
+    "aliases": 6,
+    "chinese_before": 0,
+    "chinese_after": 5,
+    "queue_hit": true,
+    "semantic_invoked": false,
+    "nested_sha256_match": true,
+    "artifact_verified": true,
+    "capture_ms": 187.82049999999992,
+    "context_tokens": 2021,
+    "production_db_written": false
+  },
+  "live_readonly_inventory": {
+    "counts": [
+      {
+        "evidence_shape": "legacy_only",
+        "count": 38,
+        "external_anchors": 0
+      },
+      {
+        "evidence_shape": "missing",
+        "count": 55,
+        "external_anchors": 0
+      }
+    ],
+    "typed_schema_present": false,
+    "verification_performed": false
+  },
+  "serena_stage_probe": {
+    "stages": {
+      "initialize": {
+        "ok": true,
+        "ms": 1965.6789170000002
+      },
+      "discovery": {
+        "ok": true,
+        "ms": 7.029624999999669
+      },
+      "symbol": {
+        "ok": false,
+        "ms": 25052.281708,
+        "code": "TIMEOUT"
+      }
+    },
+    "timeout_ms": 25000
+  },
+  "context_synthetic_metrics": {
+    "recent_five_recall_at_5": 0,
+    "task_aware_recall_at_5": 1,
+    "constraint_preservation": 1,
+    "citation_correctness": 1,
+    "next_action_fidelity": 1,
+    "stale_or_unknown_as_fact": 0,
+    "duplicate_rate": 0,
+    "max_estimated_tokens": 2668,
+    "serialized_measurement": 1,
+    "truncated_rate": 0,
+    "degraded_rate": 0
+  },
+  "live_schema_after": 6,
+  "production_db_written": false
+}

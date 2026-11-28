@@ -1,0 +1,14 @@
+{
+  "mode": "synthetic_mcp_stdio",
+  "transport": "local stdio only; excludes Tunnel and ChatGPT",
+  "connect_ms": 451.964625,
+  "first_ms": 140.76712500000008,
+  "warm_samples": 30,
+  "warm_p50": 95.35024999999996,
+  "warm_p95": 100.50575000000026,
+  "warm_p99": 103.56183299999975,
+  "passed": 31,
+  "hidden_hits": 0,
+  "hybrid_no_model_fallback": true,
+  "semantic_invocations": 0
+}

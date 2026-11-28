@@ -1,0 +1,182 @@
+{
+  "run_id": "memory-context-2026-11-28T00:38:00.146Z",
+  "git_sha": "022e8203602faf9d8435a910e88b7b9db56b98ab",
+  "build": {
+    "node": "v26.5.0",
+    "sqlite": "3.53.4",
+    "cpu": "Apple M3 Pro",
+    "platform": "darwin",
+    "arch": "arm64"
+  },
+  "fixture": {
+    "query_count": 10,
+    "memory_count": 20,
+    "sha256": "523ff53246e949e40051a8ea6232c53be1ed2f48bbf781b84a8c4ad5a639d59c"
+  },
+  "flags": {
+    "lexical": true,
+    "freshness": true,
+    "semantic": false
+  },
+  "metrics": {
+    "recent_five_recall_at_5": 0,
+    "task_aware_recall_at_5": 1,
+    "constraint_preservation": 1,
+    "citation_correctness": 1,
+    "next_action_fidelity": 1,
+    "stale_or_unknown_as_fact": 0,
+    "duplicate_rate": 0,
+    "max_estimated_tokens": 2515,
+    "serialized_measurement": 1,
+    "truncated_rate": 0,
+    "degraded_rate": 0
+  },
+  "latency_ms": {
+    "first": 80.94841700000006,
+    "warm_p50": 47.570834000000104,
+    "warm_p95": 55.803249999999935,
+    "warm_samples": 30
+  },
+  "cases": [
+    {
+      "query": "WAREHOUSE_721",
+      "recent_five_recall": 0,
+      "task_aware_recall": 1,
+      "constraints_preserved": true,
+      "citation_correct": true,
+      "next_action_preserved": true,
+      "stale_or_unknown_fact": 0,
+      "duplicates": 0,
+      "tokens": 2351,
+      "serialized_measurement_correct": true,
+      "truncated": false,
+      "degraded": false
+    },
+    {
+      "query": "COURIER_611",
+      "recent_five_recall": 0,
+      "task_aware_recall": 1,
+      "constraints_preserved": true,
+      "citation_correct": true,
+      "next_action_preserved": true,
+      "stale_or_unknown_fact": 0,
+      "duplicates": 0,
+      "tokens": 2337,
+      "serialized_measurement_correct": true,
+      "truncated": false,
+      "degraded": false
+    },
+    {
+      "query": "LEDGER_304",
+      "recent_five_recall": 0,
+      "task_aware_recall": 1,
+      "constraints_preserved": true,
+      "citation_correct": true,
+      "next_action_preserved": true,
+      "stale_or_unknown_fact": 0,
+      "duplicates": 0,
+      "tokens": 2348,
+      "serialized_measurement_correct": true,
+      "truncated": false,
+      "degraded": false
+    },
+    {
+      "query": "ARCHIVE_182",
+      "recent_five_recall": 0,
+      "task_aware_recall": 1,
+      "constraints_preserved": true,
+      "citation_correct": true,
+      "next_action_preserved": true,
+      "stale_or_unknown_fact": 0,
+      "duplicates": 0,
+      "tokens": 2334,
+      "serialized_measurement_correct": true,
+      "truncated": false,
+      "degraded": false
+    },
+    {
+      "query": "SCHEDULE_927",
+      "recent_five_recall": 0,
+      "task_aware_recall": 1,
+      "constraints_preserved": true,
+      "citation_correct": true,
+      "next_action_preserved": true,
+      "stale_or_unknown_fact": 0,
+      "duplicates": 0,
+      "tokens": 2341,
+      "serialized_measurement_correct": true,
+      "truncated": false,
+      "degraded": false
+    },
+    {
+      "query": "ROUTING_492",
+      "recent_five_recall": 0,
+      "task_aware_recall": 1,
+      "constraints_preserved": true,
+      "citation_correct": true,
+      "next_action_preserved": true,
+      "stale_or_unknown_fact": 0,
+      "duplicates": 0,
+      "tokens": 2334,
+      "serialized_measurement_correct": true,
+      "truncated": false,
+      "degraded": false
+    },
+    {
+      "query": "FORM_735",
+      "recent_five_recall": 0,
+      "task_aware_recall": 1,
+      "constraints_preserved": true,
+      "citation_correct": true,
+      "next_action_preserved": true,
+      "stale_or_unknown_fact": 0,
+      "duplicates": 0,
+      "tokens": 2325,
+      "serialized_measurement_correct": true,
+      "truncated": false,
+      "degraded": false
+    },
+    {
+      "query": "PACKET_830",
+      "recent_five_recall": 0,
+      "task_aware_recall": 1,
+      "constraints_preserved": true,
+      "citation_correct": true,
+      "next_action_preserved": true,
+      "stale_or_unknown_fact": 0,
+      "duplicates": 0,
+      "tokens": 2515,
+      "serialized_measurement_correct": true,
+      "truncated": false,
+      "degraded": false
+    },
+    {
+      "query": "BILLING_468",
+      "recent_five_recall": 0,
+      "task_aware_recall": 1,
+      "constraints_preserved": true,
+      "citation_correct": true,
+      "next_action_preserved": true,
+      "stale_or_unknown_fact": 0,
+      "duplicates": 0,
+      "tokens": 2349,
+      "serialized_measurement_correct": true,
+      "truncated": false,
+      "degraded": false
+    },
+    {
+      "query": "CACHE_537",
+      "recent_five_recall": 0,
+      "task_aware_recall": 1,
+      "constraints_preserved": true,
+      "citation_correct": true,
+      "next_action_preserved": true,
+      "stale_or_unknown_fact": 0,
+      "duplicates": 0,
+      "tokens": 2314,
+      "serialized_measurement_correct": true,
+      "truncated": false,
+      "degraded": false
+    }
+  ]
+}

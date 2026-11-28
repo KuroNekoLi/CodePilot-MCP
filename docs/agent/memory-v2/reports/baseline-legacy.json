@@ -1,0 +1,242 @@
+{
+  "run_id": "memory-v2-2026-11-27T23-44-03-426Z",
+  "date": "2026-11-27T23:44:03.427Z",
+  "git_sha": "022e8203602faf9d8435a910e88b7b9db56b98ab",
+  "build_identity": {
+    "package": "codepilot-mcp",
+    "version": "0.1.0",
+    "node": "v26.5.0",
+    "sqlite": "3.53.3"
+  },
+  "corpus": {
+    "kind": "synthetic",
+    "memory_count": 8,
+    "project_count": 2,
+    "query_count": 12,
+    "sha256": "d22814cdb7d6ea2b84023609d4afe2b187f915d1146b2d84355aff9813d413eb"
+  },
+  "mode": "legacy",
+  "flags": {
+    "v2": false
+  },
+  "models": [],
+  "metrics": {
+    "overall": {
+      "query_count": 12,
+      "answer_query_count": 11,
+      "recall_at_5": 0.6363636363636364,
+      "mrr": 0.6363636363636364,
+      "exact_unique_top1_accuracy": 0.6363636363636364,
+      "precision_at_5_fixed_denominator": 0.11666666666666667,
+      "returned_precision": 0.875,
+      "no_answer_false_positive_rate": 0,
+      "no_answer_query_count": 1
+    },
+    "answerable_only": {
+      "query_count": 11,
+      "answer_query_count": 11,
+      "recall_at_5": 0.6363636363636364,
+      "mrr": 0.6363636363636364,
+      "exact_unique_top1_accuracy": 0.6363636363636364,
+      "precision_at_5_fixed_denominator": 0.12727272727272726,
+      "returned_precision": 0.875,
+      "no_answer_false_positive_rate": null,
+      "no_answer_query_count": 0
+    },
+    "per_category": {
+      "english": {
+        "query_count": 3,
+        "answer_query_count": 3,
+        "recall_at_5": 0.6666666666666666,
+        "mrr": 0.6666666666666666,
+        "exact_unique_top1_accuracy": 0.6666666666666666,
+        "precision_at_5_fixed_denominator": 0.13333333333333333,
+        "returned_precision": 0.6666666666666666,
+        "no_answer_false_positive_rate": null,
+        "no_answer_query_count": 0
+      },
+      "mixed": {
+        "query_count": 2,
+        "answer_query_count": 2,
+        "recall_at_5": 0.5,
+        "mrr": 0.5,
+        "exact_unique_top1_accuracy": 0.5,
+        "precision_at_5_fixed_denominator": 0.1,
+        "returned_precision": 1,
+        "no_answer_false_positive_rate": null,
+        "no_answer_query_count": 0
+      },
+      "chinese": {
+        "query_count": 3,
+        "answer_query_count": 3,
+        "recall_at_5": 0.3333333333333333,
+        "mrr": 0.3333333333333333,
+        "exact_unique_top1_accuracy": 0.3333333333333333,
+        "precision_at_5_fixed_denominator": 0.06666666666666667,
+        "returned_precision": 1,
+        "no_answer_false_positive_rate": null,
+        "no_answer_query_count": 0
+      },
+      "symbol": {
+        "query_count": 3,
+        "answer_query_count": 3,
+        "recall_at_5": 1,
+        "mrr": 1,
+        "exact_unique_top1_accuracy": 1,
+        "precision_at_5_fixed_denominator": 0.2,
+        "returned_precision": 1,
+        "no_answer_false_positive_rate": null,
+        "no_answer_query_count": 0
+      },
+      "no_answer": {
+        "query_count": 1,
+        "answer_query_count": 0,
+        "recall_at_5": null,
+        "mrr": null,
+        "exact_unique_top1_accuracy": null,
+        "precision_at_5_fixed_denominator": 0,
+        "returned_precision": null,
+        "no_answer_false_positive_rate": 0,
+        "no_answer_query_count": 1
+      }
+    }
+  },
+  "latency_ms": {
+    "query_count": 12,
+    "cold_first_query": 0.31483300000000014,
+    "warm_p50": 0.025583999999994944,
+    "warm_p95": 0.0783750000000012,
+    "samples": 12
+  },
+  "security": {
+    "cross_project_leak_count": 0
+  },
+  "cases": [
+    {
+      "id": "q-en-keyword",
+      "category": "english",
+      "relevant": [
+        "m-auth-matrix"
+      ],
+      "retrieved": [
+        "m-auth-matrix",
+        "m-auth-change"
+      ],
+      "hit": true
+    },
+    {
+      "id": "q-en-natural",
+      "category": "english",
+      "relevant": [
+        "m-auth-matrix"
+      ],
+      "retrieved": [],
+      "hit": false
+    },
+    {
+      "id": "q-change-impact",
+      "category": "english",
+      "relevant": [
+        "m-auth-change"
+      ],
+      "retrieved": [
+        "m-auth-change"
+      ],
+      "hit": true
+    },
+    {
+      "id": "q-mixed",
+      "category": "mixed",
+      "relevant": [
+        "m-auth-matrix"
+      ],
+      "retrieved": [],
+      "hit": false
+    },
+    {
+      "id": "q-user-bpm",
+      "category": "mixed",
+      "relevant": [
+        "m-user-bpm"
+      ],
+      "retrieved": [
+        "m-user-bpm"
+      ],
+      "hit": true
+    },
+    {
+      "id": "q-cn-process",
+      "category": "chinese",
+      "relevant": [
+        "m-user-bpm"
+      ],
+      "retrieved": [],
+      "hit": false
+    },
+    {
+      "id": "q-exact-symbol",
+      "category": "symbol",
+      "relevant": [
+        "m-claim-next"
+      ],
+      "retrieved": [
+        "m-claim-next"
+      ],
+      "hit": true
+    },
+    {
+      "id": "q-exact-kb",
+      "category": "symbol",
+      "relevant": [
+        "m-kb40"
+      ],
+      "retrieved": [
+        "m-kb40"
+      ],
+      "hit": true
+    },
+    {
+      "id": "q-cn-matrix",
+      "category": "chinese",
+      "relevant": [
+        "m-cn-matrix"
+      ],
+      "retrieved": [
+        "m-cn-matrix"
+      ],
+      "hit": true
+    },
+    {
+      "id": "q-cn-two-char",
+      "category": "chinese",
+      "relevant": [
+        "m-cn-matrix"
+      ],
+      "retrieved": [],
+      "hit": false
+    },
+    {
+      "id": "q-route",
+      "category": "symbol",
+      "relevant": [
+        "m-route"
+      ],
+      "retrieved": [
+        "m-route"
+      ],
+      "hit": true
+    },
+    {
+      "id": "q-no-answer",
+      "category": "no_answer",
+      "relevant": [],
+      "retrieved": [],
+      "hit": false
+    }
+  ],
+  "limitations": [
+    "Synthetic 12-query fixture is a diagnostic baseline, not a release-quality human relevance set.",
+    "Legacy API authorization and approved-project plumbing are covered by the existing MCP tests; this isolated harness evaluates FTS retrieval only.",
+    "The installed Gateway build identity and private GBP corpus were not inspected or modified."
+  ]
+}

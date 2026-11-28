@@ -1,0 +1,51 @@
+import {mkdtemp,realpath,rm,readFile,writeFile} from "node:fs/promises";
+import {tmpdir} from "node:os";
+import {join} from "node:path";
+import {execFileSync} from "node:child_process";
+import {runInNewContext} from "node:vm";
+import {createHash} from "node:crypto";
+import {configuredEmbeddingProvider} from "../dist/memory/embedding/llama.js";
+import {encodeVector} from "../dist/memory/embedding/vector.js";
+import {normalizeText} from "../dist/memory/retrieval/normalize.js";
+import {openDatabase,getDatabasePath} from "../dist/memory/tasks.js";
+import {syncLexicalIndex} from "../dist/memory/retrieval/lexical-index.js";
+import {memoryVisibility} from "../dist/memory/retrieval/policy.js";
+import {backfillEmbeddings} from "../dist/memory/embedding/store.js";
+import {routeAdaptive,semanticAttempt} from "../dist/memory/retrieval/adaptive.js";
+import {candidateLeads} from "../dist/memory/retrieval/candidates.js";
+import {searchSemantic,fuseMemoryRanks} from "../dist/memory/embedding/search.js";
+import {searchLexical} from "../dist/memory/retrieval/search.js";
+import {summarize,percentile} from "./memory-evaluation-metrics.mjs";
+const provider=await configuredEmbeddingProvider();
+if(!provider||!(await provider.health(AbortSignal.timeout(30000))).ready)throw Error("APPROVED_LOCAL_MODEL_UNAVAILABLE");
+const scratch=await realpath(await mkdtemp(join(tmpdir(),"codepilot-strategy-eval-")));
+process.env.CODEPILOT_DATA_DIR=join(scratch,"data");
+process.env.CODEPILOT_MEMORY_SEMANTIC="active";
+process.env.CODEPILOT_MEMORY_FRESHNESS_V2="1";
+const scope=memoryVisibility("fixture",{branch:"main",head:null},false,true);
+const source=await readFile(new URL("memory-semantic-benchmark.mjs",import.meta.url),"utf8");
+const {docs,queries}=runInNewContext(source.slice(source.indexOf("const docs ="),source.indexOf("const real ="))+";({docs,queries})");
+let db;
+try{
+ if(getDatabasePath()!==join(scratch,"data","memory.sqlite3"))throw Error("ISOLATION");
+ db=openDatabase();
+ const add=db.prepare("INSERT INTO memories(id,project_id,title,body,category,status,confidence,sensitivity,source_kind,source_ref,scope,created_at,updated_at) VALUES(?,?,?,?,'decision','approved',1,'internal','user','fixture','project',datetime('now'),datetime('now'))");
+ for(const [id,title,body] of docs)add.run(id,id==="m-other"?"foreign":"fixture",title,body);
+ syncLexicalIndex(db,"fixture");
+ const backfill=await backfillEmbeddings(db,scope,provider,{limit:16});
+ if(backfill.index.coverage!==1)throw Error("INDEX_INCOMPLETE");
+ const results=[],latencies=[];
+ for(const q of queries){
+   const start=performance.now();
+   const result=await routeAdaptive(db,scope,q.text,5,"auto",[],(db,scope,query,hits,limit)=>semanticAttempt(db,scope,query,hits,limit,async()=>provider));
+   latencies.push(performance.now()-start);
+   if(result.diagnostics.degraded)throw Error(result.diagnostics.reason);
+   const leads=candidateLeads(db,scope,result.candidates??[]);
+   if([...leads,...result.hits].some(h=>h.id==="m-other")||leads.some(l=>l.usable_as_current_fact))throw Error("CANDIDATE_SAFETY_FAILED");
+   const ids=[...new Set([...result.hits.map(h=>h.id),...leads.map(h=>h.id)])];
+   results.push({id:q.id,expected:q.expected,exact:!!q.exact,selected:result.hits.map(h=>h.id),candidate_ids:ids,candidates:leads.map(({excerpt,title,...r})=>r),diagnostics:result.diagnostics});
+ }
+ const cases=results.map(r=>({relevant:r.expected?{[r.expected]:3}:{},retrieved:r.candidate_ids,exact:r.exact}));
+ const verified=results.map(r=>({relevant:r.expected?{[r.expected]:3}:{},retrieved:r.selected,exact:r.exact}));
+ console.log(JSON.stringify({mode:"real_e5_candidate_generation",corpus_sha256:createHash("sha256").update(JSON.stringify({docs,queries})).digest("hex"),provider:{id:provider.id,revision:provider.modelRevision,dimension:provider.dimension},candidate_metrics_at_5:summarize(cases),selected_lexical_only_metrics:summarize(verified),answerable_candidate_top1:results.filter(r=>r.expected&&r.candidate_ids[0]===r.expected).length,unreviewed_semantic_as_fact:0,stage2_status:"not_automated_agent_review_required",p95_ms:percentile(latencies,.95),cases:results},null,2));
+}finally{db?.close();await rm(scratch,{recursive:true,force:true});}

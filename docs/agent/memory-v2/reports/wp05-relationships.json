@@ -1,0 +1,33 @@
+{
+  "mode": "synthetic_graph_contract",
+  "memories": 1002,
+  "relations": 1003,
+  "queries": 30,
+  "depth": 3,
+  "limit": 20,
+  "golden_paths": 30,
+  "golden_total": 30,
+  "expected_nodes": [
+    "n0",
+    "n1",
+    "n2",
+    "n3",
+    "n4",
+    "n5"
+  ],
+  "actual_nodes": [
+    "n0",
+    "n1",
+    "n2",
+    "n3",
+    "n4",
+    "n5"
+  ],
+  "conflicts": 1,
+  "p95_ms": 65.96620799999982,
+  "foreign_hits": 0,
+  "hidden_hits": 0,
+  "unverified_as_fact": 0,
+  "limit_truncated": true,
+  "foreign_key_violations": 0
+}
