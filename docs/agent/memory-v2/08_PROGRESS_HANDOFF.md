@@ -205,3 +205,16 @@ Owner explicitly adopted Agent-centric Retrieval Architecture. [09 architecture]
 - 使用者核准 Mac Gateway Core 切換。停機後製作 SHA-256 核對的 SQLite 備份並暫存恢復副本，離線遷移並核對五張歷史表原欄位雜湊。沿用原 Gateway 入口，以隔離驗證過的 build 切換，備份舊 dist、config 與資料供回復。
 - 正式 schema v12，GBP 建立 97 筆索引，待處理 0，SQLite quick check ok、FK 0，DB/WAL/SHM owner-only。Core 的 lexical、freshness、context、relations 啟用，semantic 停用。
 - ChatGPT Mac Tunnel 實測兩個 GBP 查詢走 lexical，分別回傳 4 與 3 筆記憶，含 freshness 欄位。未核准專案遭拒，Gateway ready。兩個查詢僅驗證上線可用性。Oracle 與完整企業研究品質驗收仍待執行。見 [切換紀錄](14_MEMORY_V2_RELEASE_RUNBOOK.md#mac-core-cutover-record)。
+
+## 2026-11-28 WP11 Enterprise Research Operationalization
+
+| 工作項目 | 驗收與交棒 |
+| --- | --- |
+| WP11.1 GitNexus | 沿用與 GBP 分支及 HEAD 相符的索引。狀態核對 14,082 個涵蓋檔案，代表性 Java、TypeScript、POM、XML 指紋及 Angular/BFF 的兩個 context 通過，工作樹狀態一致，原索引備份保留。大型全域設定超出 512 KiB 預設上限，透過 scoped source 補查。跨語言完整流程仍有缺口。 |
+| WP11.2 正式 Artifact Registry | 以私有正式 registry 登記 13 筆具版本、SHA-256 與 GBP scope 的資料，涵蓋 BAR Boot JAR、精確版本的 Maven source/binary JAR、BPMN、XML 及既有研究報告。巢狀成員沿用 archive locator。隔離驗收完成一筆 Memory 的正查，循同一版 BAR 指紋反查得到 8 筆證據關聯。 |
+| WP11.3 Memory 補證 | 正式盤點 93 筆核准知識，其中 55 筆缺證、31 筆僅 legacy、3 筆混合、4 筆全為型別化證據。建立涵蓋優先主題的 10 筆窄範圍候選與 28 個來源或封裝定位點。候選待人工審查，原核准內容及歷史保留。89 筆仍有盤點線索，涉及即時 Oracle 的部分繼續待驗。 |
+| WP11.4 GBP 詞彙與檢索 | 正式新增 9 組審查詞彙。四個實際中文查詢的候選數從 0、0、0、1 增至各 5 筆。兩個查詢亦經正式 Mac Tunnel 驗證，均走 lexical。相關性仍逐筆判斷，vectors 維持停用。 |
+| WP11.5 Oracle Observation | 型別化 `observation_id`、收據檔 SHA-256、同查詢參數及身份的直接後繼、有效期限、變更影響與降級在隔離驗收通過。歷史收據校驗與 Oracle 當前狀態各自回報。按既有指示暫停連線，未接觸 Listener。Live 驗收待原核准連線恢復。 |
+| WP11.6 企業研究 | 以 GBP Navigate 實查 Angular 路由、BFF 5.1.7 框架、BAR Boot 巢狀 JAR、設定 SQL、Service XML、Java 與 BPMN。IDE dependency resolver 不可用，改以本機同版本 Maven 封裝及成員指紋建立靜態證據。BPMN 執行個體與同一請求的即時 Oracle/EJ/Queue/Activiti/Audit 都還缺直接佐證。 |
+
+WP11 在隔離目錄通過 TypeScript build、22 項既有回歸及 GBP 案例驗收，`git diff --check` 通過。正式 Mac Gateway 保留既有 Core，SQLite 保持 v12。正式資料作業限於登記授權 Artifact、合併詞彙與建立待審候選。完整追蹤、逐筆補證清單及原始驗收輸出存於 owner-only 研究目錄，助理操作流程見 [Agent playbook](13_ENTERPRISE_RESEARCH_AGENT_PLAYBOOK.md)。

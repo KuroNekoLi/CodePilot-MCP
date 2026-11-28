@@ -63,13 +63,14 @@ async function main(args: string[]): Promise<void> {
     } finally { process.removeListener("SIGINT", cancel); }
     return;
   }
-  if (group === "memory" && value && ["index-status", "index-backfill", "index-reset", "aliases-import"].includes(command ?? "")) {
+  if (group === "memory" && value && ["index-status", "index-backfill", "index-reset", "aliases-import", "aliases-merge"].includes(command ?? "")) {
     const extra = args[3];
-    if (command === "aliases-import" ? !extra || args.length !== 4 : args.length !== 3) {
-      throw new Error("Usage: npm run cli -- memory index-status|index-backfill|index-reset <project_id> | memory aliases-import <project_id> <project_relative_glossary>");
+    const aliases=command==="aliases-import"||command==="aliases-merge";
+    if (aliases ? !extra || args.length !== 4 : args.length !== 3) {
+      throw new Error("Usage: npm run cli -- memory index-status|index-backfill|index-reset <project_id> | memory aliases-import|aliases-merge <project_id> <project_relative_glossary>");
     }
     const result = command === "index-status" ? await readLexicalIndexStatus(value)
-      : command === "aliases-import" ? await importMemoryAliases(value, extra!)
+      : aliases ? await importMemoryAliases(value, extra!,command==="aliases-merge"?"merge":"replace")
       : await backfillLexicalIndex(value, command === "index-reset");
     process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
     return;

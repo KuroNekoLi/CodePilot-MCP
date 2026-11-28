@@ -3,9 +3,10 @@ import {constants} from "node:fs";
 import {mkdir,open,realpath,stat,lstat} from "node:fs/promises";
 import {join} from "node:path";
 import {getDataDirectory} from "../storage.js";
-import {getApprovedProject} from "../workspace/registry.js";
+import {getApprovedProject,getProjectMetadata} from "../workspace/registry.js";
 import {centralTrust} from "../trust/manager.js";
-import type {OracleIdentity} from "./profile.js";
+import {oracleProfile,type OracleIdentity} from "./profile.js";
+import {stampOf} from "../memory/evidence/files.js";
 import {z} from "zod";
 const hash=(s:string)=>createHash("sha256").update(s).digest("hex");
 const hex=z.string().regex(/^[a-f0-9]{64}$/);
@@ -16,26 +17,37 @@ function canonical(value:unknown):string{
  if(value!==null&&typeof value==="object")return "{"+Object.entries(value).sort(([a],[b])=>a<b?-1:a>b?1:0).map(([k,v])=>JSON.stringify(k)+":"+canonical(v)).join(",")+"}";
  return JSON.stringify(value);
 }
-async function directory(projectId:string){
+async function directory(projectId:string,create=false){
  if(!process.getuid||process.platform==="win32")throw Error("ORACLE_OBSERVATION_PLATFORM_UNSUPPORTED");
  const root=await realpath(getDataDirectory()),info=await stat(root);
  if(info.uid!==process.getuid()||(info.mode&0o077)!==0)throw Error("ORACLE_OBSERVATION_DIRECTORY_UNSAFE");
  const parent=join(root,"oracle-observations"),dir=join(parent,projectId);
  for(const path of [parent,dir]){
-  await mkdir(path,{mode:0o700}).catch(e=>{if(e.code!=="EEXIST")throw e;});
+  if(create)await mkdir(path,{mode:0o700}).catch(e=>{if(e.code!=="EEXIST")throw e;});
   const s=await lstat(path);if(!s.isDirectory()||s.uid!==process.getuid()||(s.mode&0o077)!==0||await realpath(path)!==path)throw Error("ORACLE_OBSERVATION_DIRECTORY_UNSAFE");
  }
  return dir;
 }
-async function readReceipt(dir:string,id:string){
+async function readReceiptSnapshot(dir:string,id:string){
  z.string().uuid().parse(id);
- const h=await open(join(dir,id+".json"),constants.O_RDONLY|(constants.O_NOFOLLOW??0)|(constants.O_NONBLOCK??0));
- try{const s=await h.stat();if(!s.isFile()||s.nlink!==1||s.uid!==process.getuid!()||(s.mode&0o077)!==0||s.size>8192)throw Error("ORACLE_OBSERVATION_UNSAFE");
- const b=Buffer.alloc(s.size+1);const {bytesRead}=await h.read(b,0,b.length,0);const end=await h.stat();if(bytesRead!==s.size||end.size!==s.size||end.mtimeMs!==s.mtimeMs||end.ctimeMs!==s.ctimeMs)throw Error("ORACLE_OBSERVATION_UNSAFE");
- return schema.parse(JSON.parse(b.subarray(0,bytesRead).toString("utf8")));}finally{await h.close();}
+ const realFile=join(dir,id+".json");
+ const h=await open(realFile,constants.O_RDONLY|(constants.O_NOFOLLOW??0)|(constants.O_NONBLOCK??0));
+ try{
+  const s=await h.stat({bigint:true});
+  if(!s.isFile()||s.nlink!==1n||s.uid!==BigInt(process.getuid!())||(s.mode&0o077n)!==0n||s.size>8192n)throw Error("ORACLE_OBSERVATION_UNSAFE");
+  const stamp=stampOf(s), b=Buffer.alloc(Number(s.size)+1);
+  let n=0;
+  while(n<b.length){const r=await h.read(b,n,b.length-n,n);if(!r.bytesRead)break;n+=r.bytesRead;}
+  if(n!==Number(s.size)||stampOf(await h.stat({bigint:true}))!==stamp||
+    await realpath(realFile)!==realFile||stampOf(await lstat(realFile,{bigint:true}))!==stamp)throw Error("ORACLE_OBSERVATION_UNSAFE");
+  const bytes=b.subarray(0,n);
+  return {receipt:schema.parse(JSON.parse(bytes.toString("utf8"))),
+    receiptHash:createHash("sha256").update(bytes).digest("hex"),file:{realFile,stamp}};
+ }finally{await h.close();}
 }
+const readReceipt=async(dir:string,id:string)=>(await readReceiptSnapshot(dir,id)).receipt;
 export async function prepareObservation(projectId:string,args:Record<string,unknown>,profileDigest:string,identity:OracleIdentity,revision:number,baselineId?:string){
- const p=await getApprovedProject(projectId),dir=await directory(projectId);
+ const p=await getApprovedProject(projectId),dir=await directory(projectId,true);
  const binding={project_id:projectId,approval_id:p.approval_id,profile_digest:profileDigest,identity_digest:hash(canonical(identity)),query_digest:hash(canonical(args))};
  let baseline:Receipt|undefined;
  if(baselineId){
@@ -57,10 +69,39 @@ export async function prepareObservation(projectId:string,args:Record<string,unk
  };
 }
 
-export async function getObservation(projectId:string,id:string,profileDigest:string){
+async function scopedReceipt(projectId:string,id:string,profileDigest:string){
  const p=await getApprovedProject(projectId),revision=centralTrust.state().revision;
- const dir=await directory(projectId),r=await readReceipt(dir,id).catch(()=>{throw Error("ORACLE_OBSERVATION_BASELINE_UNAVAILABLE");});
+ const snapshot=await (async()=>readReceiptSnapshot(await directory(projectId),id))()
+  .catch(()=>{throw Error("ORACLE_OBSERVATION_BASELINE_UNAVAILABLE");});
+ const r=snapshot.receipt;
  const current=await getApprovedProject(projectId);
  if(r.observation_id!==id||r.project_id!==projectId||r.approval_id!==p.approval_id||r.profile_digest!==profileDigest||current.approval_id!==p.approval_id||current.canonical_root!==p.canonical_root||centralTrust.state().revision!==revision)throw Error("ORACLE_OBSERVATION_BINDING_MISMATCH");
- return {observation_id:r.observation_id,baseline_id:r.baseline_id,observed_at:r.observed_at,row_count:r.row_count,result_digest:r.result_digest,comparison_method:r.comparison,live_state_verified:false,usable_as_current_fact:false};
+ return snapshot;
+}
+
+const publicReceipt=(r:Receipt)=>({observation_id:r.observation_id,baseline_id:r.baseline_id,observed_at:r.observed_at,
+ row_count:r.row_count,result_digest:r.result_digest,comparison_method:r.comparison,live_state_verified:false,usable_as_current_fact:false});
+
+export async function getObservation(projectId:string,id:string,profileDigest:string){
+ return publicReceipt((await scopedReceipt(projectId,id,profileDigest)).receipt);
+}
+
+/** Resolve stored receipts under the existing Oracle read authorization, without a worker or listener. */
+export async function observationEvidence(projectId:string,id:string,comparisonId?:string){
+ const profile=oracleProfile();
+ const scope=await getProjectMetadata(projectId);
+ const authorize=()=>centralTrust.decision({project:scope,domain:"oracle",operation:"result_read",effect:"observe",
+  oracle:{profile_digest:profile.digest,requires_database:false}});
+ const decision=authorize();
+ if(decision.decision!=="allow")throw Error("ORACLE_APPROVAL_REQUIRED");
+ const baseline=await scopedReceipt(projectId,id,profile.digest);
+ const comparison=comparisonId?await scopedReceipt(projectId,comparisonId,profile.digest):undefined;
+ const b=baseline.receipt,n=comparison?.receipt;
+ if(n&&(n.baseline_id!==id||n.query_digest!==b.query_digest||n.identity_digest!==b.identity_digest||
+  Date.parse(n.observed_at)<Date.parse(b.observed_at)))throw Error("ORACLE_OBSERVATION_BINDING_MISMATCH");
+ const current=authorize();
+ if(current.decision!=="allow"||current.revision!==decision.revision||oracleProfile().digest!==profile.digest||
+  (await getProjectMetadata(projectId)).approval_id!==scope.approval_id)throw Error("TRUST_AUTHORIZATION_CHANGED");
+ return {observation:publicReceipt(b),receiptHash:baseline.receiptHash,file:baseline.file,
+  ...(n?{successor:publicReceipt(n),comparison:n.result_digest===b.result_digest?"unchanged" as const:"changed" as const}:{})};
 }

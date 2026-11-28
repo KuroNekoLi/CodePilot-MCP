@@ -6,6 +6,7 @@ import { scrubMemoryText } from "../retrieval/redaction.js";
 import { archiveEntriesSchema } from "./archive.js";
 import { artifactIdSchema,fingerprintExternalArtifact } from "./artifacts.js";
 import { fingerprintFile } from "./files.js";
+import { observationEvidence } from "../../oracle/observations.js";
 import { evidenceTypes, type EvidenceRow, type EvidenceSnapshot, type EvidenceResult, type MemoryEvidenceInput } from "./types.js";
 
 const exec = promisify(execFile);
@@ -25,6 +26,7 @@ export const evidenceInputSchema = z.strictObject({
   path: z.string().min(1).max(4096).optional(),
   code_locator:codeLocatorSchema.optional(),
   artifact_id:artifactIdSchema.optional(),
+  observation_id:z.string().uuid().optional(),
   archive_entries:archiveEntriesSchema.optional(),
   line_start: z.number().int().positive().optional(), line_end: z.number().int().positive().optional(),
   commit_sha: z.string().regex(sha).optional(), notes: z.string().max(1000).optional(),
@@ -35,7 +37,7 @@ export const evidenceInputSchema = z.strictObject({
 });
 const locatorSchema = z.strictObject({
   reference_id: z.string().regex(locatorId).nullable(), environment: z.string().regex(locatorId).nullable(),
-  version: z.string().regex(locatorId).nullable(), critical: z.boolean(), code_locator:codeLocatorSchema.optional(), artifact_id:artifactIdSchema.optional(), archive_entries:archiveEntriesSchema.optional(), member_sha256:z.string().regex(digest).optional(),
+  version: z.string().regex(locatorId).nullable(), critical: z.boolean(), code_locator:codeLocatorSchema.optional(), artifact_id:artifactIdSchema.optional(), archive_entries:archiveEntriesSchema.optional(), member_sha256:z.string().regex(digest).optional(),observation_id:z.string().uuid().optional(),receipt_sha256:z.string().regex(digest).optional(),
 });
 
 export function evidenceLocator(value: string | null) {
@@ -66,7 +68,7 @@ export async function captureEvidence(input: MemoryEvidenceInput, projectId: str
   const parsed = evidenceInputSchema.safeParse(input);
   if (!parsed.success) throw new Error("INVALID_MEMORY_EVIDENCE");
   const item = parsed.data;
-  const kind = item.evidence_type ?? (item.artifact_id ? "binary_artifact" : item.path ? "source_code" : item.commit_sha ? "git_commit" : null);
+  const kind = item.evidence_type ?? (item.observation_id ? "database_query" : item.artifact_id ? "binary_artifact" : item.path ? "source_code" : item.commit_sha ? "git_commit" : null);
   if ([item.notes, item.reference_id, item.environment, item.version].some((text) => text && scrubMemoryText(text) !== text)) {
     throw new Error("MEMORY_SENSITIVE_CONTENT_REJECTED");
   }
@@ -79,11 +81,20 @@ export async function captureEvidence(input: MemoryEvidenceInput, projectId: str
   }
   if(item.archive_entries&&!item.artifact_id)throw Error("INVALID_EXTERNAL_ARTIFACT_LOCATOR");
   if(item.artifact_id&&((!kind||!externalTypes.has(kind))||item.path||item.commit_sha||item.code_locator||item.line_start||item.line_end))throw Error("INVALID_EXTERNAL_ARTIFACT_LOCATOR");
+  if(item.observation_id&&(kind!=="database_query"||item.artifact_id||item.archive_entries||item.path||item.commit_sha||
+      item.code_locator||item.reference_id))throw Error("INVALID_ORACLE_OBSERVATION_LOCATOR");
   const manual = kind !== null && manualTypes.has(kind);
-  if (manual && (!item.reference_id || !item.environment || !item.observed_at || !item.expires_at || (!item.artifact_id&&!item.fingerprint) || item.path || item.commit_sha)) {
+  if (manual && (!item.environment || !item.expires_at || (!item.observation_id&&(!item.reference_id||!item.observed_at||
+      (!item.artifact_id&&!item.fingerprint))) || item.path || item.commit_sha)) {
     throw new Error("MEMORY_EVIDENCE_OBSERVATION_REQUIRED");
   }
-  const observed = item.observed_at ? Date.parse(item.observed_at) : null;
+  signal?.throwIfAborted();
+  const observation=item.observation_id?await observationEvidence(projectId,item.observation_id):undefined;
+  const receipt=observation?.observation;
+  signal?.throwIfAborted();
+  const observed = receipt ? Date.parse(receipt.observed_at) : item.observed_at ? Date.parse(item.observed_at) : null;
+  if(receipt&&((item.observed_at&&Date.parse(item.observed_at)!==observed)||
+      (item.fingerprint&&item.fingerprint.toLowerCase()!==receipt.result_digest)))throw Error("ORACLE_OBSERVATION_BINDING_MISMATCH");
   const expires = item.expires_at ? Date.parse(item.expires_at) : null;
   if ((observed !== null && observed > Date.now() + 5 * 60_000) ||
       (expires !== null && (observed === null || expires <= observed || expires - observed > 366 * 86_400_000))) {
@@ -112,16 +123,16 @@ export async function captureEvidence(input: MemoryEvidenceInput, projectId: str
   } else if (kind === "source_code" || kind === "binary_artifact" || kind === "configuration" || (kind === "git_commit" && !item.commit_sha)) {
     throw new Error("MEMORY_EVIDENCE_LOCATOR_REQUIRED");
   }
-  const fingerprint = fileHash ?? (manual ? item.fingerprint?.toLowerCase() ?? null : null);
+  const fingerprint = fileHash ?? receipt?.result_digest ?? (manual ? item.fingerprint?.toLowerCase() ?? null : null);
   return {
     path, line_start: item.line_start ?? null, line_end: item.line_end ?? null, commit_sha: item.commit_sha?.toLowerCase() ?? null,
     file_hash: fileHash, evidence_json: JSON.stringify({ notes: item.notes ?? "" }), evidence_type: kind,
     locator_json: kind ? JSON.stringify({ reference_id: item.reference_id ?? null, environment: item.environment ?? null,
-      version: item.version ?? null, critical: item.critical ?? true, ...(item.code_locator?{code_locator:item.code_locator}:{}), ...(item.artifact_id?{artifact_id:item.artifact_id}:{}), ...(item.archive_entries?{archive_entries:item.archive_entries,member_sha256:memberHash}:{}) }) : null,
+      version: item.version ?? null, critical: item.critical ?? true, ...(item.code_locator?{code_locator:item.code_locator}:{}), ...(item.artifact_id?{artifact_id:item.artifact_id}:{}), ...(item.archive_entries?{archive_entries:item.archive_entries,member_sha256:memberHash}:{}), ...(observation?{observation_id:observation.observation.observation_id,receipt_sha256:observation.receiptHash}:{}) }) : null,
     fingerprint_algorithm: fingerprint ? "sha256" : null, fingerprint,
     observed_at: observed === null ? (fileHash || item.commit_sha ? new Date().toISOString() : null) : new Date(observed).toISOString(),
     expires_at: expires === null ? null : new Date(expires).toISOString(),
-    verification_method: item.artifact_id ? "external_artifact_sha256" : fileHash ? "file_sha256" : kind === "git_commit" ? "git_ancestry" :
+    verification_method: receipt ? "oracle_observation_receipt" : item.artifact_id ? "external_artifact_sha256" : fileHash ? "file_sha256" : kind === "git_commit" ? "git_ancestry" :
       manual ? "manual_observation" : kind === "user_decision" ? "approval_history" : null,
     schema_version: kind ? 1 : null,
   };
@@ -142,6 +153,21 @@ export async function checkEvidence(row: EvidenceRow, context: {
   if (expires !== null && Number.isFinite(expires) && expires <= context.now) return result("expired", "OBSERVATION_TTL_EXPIRED");
   if (row.expires_at && !Number.isFinite(expires)) return result("unavailable", "EVIDENCE_TTL_INVALID");
   const externalLocator=evidenceLocator(row.locator_json);
+  const observationId=externalLocator?.observation_id;
+  if(observationId||row.verification_method==="oracle_observation_receipt"){
+    if(!observationId||type!=="database_query"||row.path||externalLocator.artifact_id||!externalLocator.environment||!externalLocator.receipt_sha256||
+      row.fingerprint_algorithm!=="sha256"||!row.fingerprint||!row.observed_at||expires===null) {
+      return result("unavailable","ORACLE_OBSERVATION_LOCATOR_INVALID");
+    }
+    try{
+      const {observation,receiptHash,file}=await observationEvidence(context.projectId,observationId);
+      if(context.signal?.aborted)return result("unavailable","VERIFICATION_BUDGET_EXCEEDED");
+      if(externalLocator.receipt_sha256!==receiptHash||row.fingerprint!==observation.result_digest||Date.parse(row.observed_at)!==Date.parse(observation.observed_at))
+        return result("changed","ORACLE_OBSERVATION_DIVERGED");
+      return {result:{...base,result:"unavailable",reason:"ORACLE_RECEIPT_VERIFIED_LIVE_STATE_UNVERIFIED",
+        method:"oracle_observation_receipt",fingerprint:observation.result_digest,observation_integrity:"verified"},file};
+    }catch{return result("unavailable","ORACLE_OBSERVATION_UNAVAILABLE");}
+  }
   const artifact=externalLocator?.artifact_id;
   if(artifact||row.verification_method==="external_artifact_sha256"){
     if(!artifact||Boolean(externalLocator?.archive_entries)!==Boolean(externalLocator?.member_sha256)||(!type||!externalTypes.has(type))||row.path||row.fingerprint_algorithm!=="sha256"||!row.fingerprint||!digest.test(row.fingerprint))return result("unavailable","ARTIFACT_LOCATOR_INVALID");

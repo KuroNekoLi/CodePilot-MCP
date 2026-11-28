@@ -1,6 +1,9 @@
 import {sourceSearch} from "../adapters/source-search.js";
 import {artifactLinks} from "./evidence/provenance.js";
 import {evidenceInventory} from "./evidence/inventory.js";
+import {observationLinks} from "./evidence/observation-links.js";
+import {artifactIdSchema,fingerprintExternalArtifact} from "./evidence/artifacts.js";
+import {archiveEntriesSchema} from "./evidence/archive.js";
 import type {McpServer} from "@modelcontextprotocol/server";
 import {z} from "zod";
 import {codeIntelligencePlan,memoryCodeLinks} from "./code-intelligence.js";
@@ -15,12 +18,31 @@ export function registerCodeIntelligenceTools(server:McpServer){
   annotations:{readOnlyHint:true,destructiveHint:false},
   inputSchema:z.strictObject({project_id:z.string().min(1).max(100),artifact_id:z.string().max(100).optional(),memory_id:z.string().max(100).optional(),fingerprint:z.string().regex(/^[a-f0-9]{64}$/).optional(),limit:z.number().int().min(1).max(50).default(20),after_id:z.string().max(100).default(""),include_related:z.boolean().default(false)}),
  },async(input)=>response(input.project_id,()=>artifactLinks({project_id:input.project_id,limit:input.limit,after_id:input.after_id,include_related:input.include_related,...(input.artifact_id===undefined?{}:{artifact_id:input.artifact_id}),...(input.memory_id===undefined?{}:{memory_id:input.memory_id}),...(input.fingerprint===undefined?{}:{fingerprint:input.fingerprint})})));
+ server.registerTool("memory_artifact_inspect",{
+  title:"Verify an approved artifact or exact archive member",
+  description:"Verify pinned local bytes by artifact ID and optional nested member chain. Use before proposing evidence. Reports hashes only and does not attest the IDE classpath or deployed version.",
+  annotations:{readOnlyHint:true,destructiveHint:false},
+  inputSchema:z.strictObject({project_id:z.string().min(1).max(100),artifact_id:artifactIdSchema,archive_entries:archiveEntriesSchema.optional()})
+ },async({project_id,artifact_id,archive_entries})=>response(project_id,async()=>{
+  const observed=await fingerprintExternalArtifact(project_id,artifact_id,AbortSignal.timeout(2500),archive_entries);
+  if(observed.hash!==observed.expected)throw Error("ARTIFACT_FINGERPRINT_CHANGED");
+  return {artifact_id,archive_entries:archive_entries??null,artifact_sha256:observed.hash,member_sha256:observed.memberHash??null,
+    evidence_class:"verified_static_bytes",usable_as_current_fact:false};
+ }));
  server.registerTool("memory_evidence_inventory",{
   title:"Inventory evidence structure for enrichment",
   description:"Read-only current project/branch evidence inventory, including legacy databases. Counts missing/legacy/mixed/typed shapes and returns paginated review leads; does not verify evidence or mutate records.",
   annotations:{readOnlyHint:true,destructiveHint:false},
   inputSchema:{project_id:z.string().min(1).max(100),limit:z.number().int().min(1).max(50).default(20),after_id:z.string().max(100).default("")}
  },async({project_id,limit,after_id})=>response(project_id,()=>evidenceInventory(project_id,limit,after_id)));
+ server.registerTool("memory_observation_links",{
+  title:"Trace Oracle receipt evidence and possible impact",
+  description:"Find historical receipt links by visible memory ID or observation ID. A direct successor receipt can be compared for possible impact without connecting to Oracle or changing memory.",
+  annotations:{readOnlyHint:true,destructiveHint:false},
+  inputSchema:z.strictObject({project_id:z.string().min(1).max(100),memory_id:z.string().min(1).max(100).optional(),
+    observation_id:z.string().uuid().optional(),comparison_id:z.string().uuid().optional(),
+    limit:z.number().int().min(1).max(50).default(20),after_id:z.string().max(100).default(""),include_related:z.boolean().default(false)}),
+ },async(input)=>response(input.project_id,()=>observationLinks(input)));
  server.registerTool("code_source_search",{
   title:"Search scoped source files by exact literal",
   description:"Cross-language Git source discovery for large enterprise projects: Java, TypeScript, XML, BPMN, YAML, SQL and configuration. Optional directory scope, paginated file paths only. No semantic or runtime claim.",

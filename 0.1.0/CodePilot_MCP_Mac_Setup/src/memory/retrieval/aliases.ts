@@ -6,7 +6,7 @@ const ALIAS_MAX_LENGTH = 80;
 const MAX_ALIAS_ROWS = 512;
 const MAX_ALIAS_LOOKUPS = 256;
 
-export function replaceProjectAliases(db: Database.Database, projectId: string, items: AliasInput[], source: string) {
+export function replaceProjectAliases(db: Database.Database, projectId: string, items: AliasInput[], source: string, mode: "replace" | "merge" = "replace") {
   if (items.length > MAX_ALIAS_ROWS) throw new Error("MEMORY_ALIAS_GLOSSARY_TOO_LARGE");
   const pairs = items.map((entry) => {
     const canonical = normalizeText(entry.canonical);
@@ -21,13 +21,16 @@ export function replaceProjectAliases(db: Database.Database, projectId: string, 
   });
   const updatedAt = new Date().toISOString();
   return db.transaction(() => {
-    db.prepare("DELETE FROM memory_aliases WHERE project_id = ?").run(projectId);
+    if (mode === "replace") db.prepare("DELETE FROM memory_aliases WHERE project_id = ?").run(projectId);
     const insert = db.prepare(`INSERT INTO memory_aliases(project_id, canonical, canonical_key, alias, alias_key, locale, status, source, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)${mode === "merge" ? " ON CONFLICT(project_id,canonical_key,alias_key,locale) DO NOTHING" : ""}`);
+    let inserted=0;
     for (const entry of pairs) {
-      insert.run(projectId, entry.canonical, entry.canonicalKey, entry.alias, entry.aliasKey, entry.locale, entry.status, source, updatedAt);
+      inserted+=insert.run(projectId, entry.canonical, entry.canonicalKey, entry.alias, entry.aliasKey, entry.locale, entry.status, source, updatedAt).changes;
     }
-    return { alias_count: pairs.length };
+    const total=mode==="replace"?pairs.length:Number(db.prepare("SELECT count(*) FROM memory_aliases WHERE project_id=?").pluck().get(projectId));
+    if(total>MAX_ALIAS_ROWS)throw Error("MEMORY_ALIAS_GLOSSARY_TOO_LARGE");
+    return { alias_count: total, ...(mode==="merge"?{inserted,preserved:total-inserted,skipped:pairs.length-inserted}:{}) };
   }).immediate();
 }
 

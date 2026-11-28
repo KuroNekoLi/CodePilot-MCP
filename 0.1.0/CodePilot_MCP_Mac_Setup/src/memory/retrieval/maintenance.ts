@@ -44,8 +44,8 @@ export async function backfillLexicalIndex(projectId: string, reset = false) {
   } finally { db.close(); }
 }
 
-export async function importMemoryAliases(projectId: string, glossaryPath: string) {
-  await requireProjectWriteAccess(projectId);
+export async function importMemoryAliases(projectId: string, glossaryPath: string, mode: "replace" | "merge" = "replace") {
+  const project=await requireProjectWriteAccess(projectId);
   const { realFile, normalized } = await resolveProjectFilePath(projectId, glossaryPath);
   if (scrubMemoryText(normalized) !== normalized) throw new Error("MEMORY_SENSITIVE_CONTENT_REJECTED");
   const file = await open(realFile, "r");
@@ -71,9 +71,11 @@ export async function importMemoryAliases(projectId: string, glossaryPath: strin
   if (glossary.aliases.some(({ canonical, alias }) => scrubMemoryText(canonical) !== canonical || scrubMemoryText(alias) !== alias)) {
     throw new Error("MEMORY_SENSITIVE_CONTENT_REJECTED");
   }
+  const confirmed=await requireProjectWriteAccess(projectId);
+  if(confirmed.approval_id!==project.approval_id||confirmed.canonical_root!==project.canonical_root)throw Error("MEMORY_ALIAS_SCOPE_CHANGED");
   const db = openDatabase();
   try {
-    return replaceProjectAliases(db, projectId, glossary.aliases, normalized);
+    return replaceProjectAliases(db, projectId, glossary.aliases, normalized, mode);
   } finally { db.close(); }
 }
 

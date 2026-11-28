@@ -12,6 +12,7 @@ export type CodeLocator = {
 export type MemoryEvidenceInput = {
   code_locator?: CodeLocator;
   artifact_id?: string;
+  observation_id?: string;
   archive_entries?: string[];
   path?: string;
   line_start?: number;
@@ -54,6 +55,7 @@ export type EvidenceResult = {
   fingerprint?: string;
   checked_at: string;
   artifact_integrity?: "verified";
+  observation_integrity?: "verified";
 };
 
 export type VerificationStatus = "verified" | "partial" | "unknown" | "needs_review" | "invalidated";

@@ -24,7 +24,10 @@ export function checkEvidencePath(path: string) {
 export async function fingerprintFile(projectId: string, path: string, kind: string, signal?: AbortSignal) {
   checkEvidencePath(path);
   signal?.throwIfAborted();
-  const limit = kind === "binary_artifact" ? ARTIFACT_LIMIT : SOURCE_FILE_LIMIT;
+  // Database configuration exports can be large. Stream their fingerprint and
+  // count lines, keeping the narrower cap for ordinary source and documents.
+  const limit = kind === "binary_artifact" || (kind === "configuration" && /\.sql$/i.test(path))
+    ? ARTIFACT_LIMIT : SOURCE_FILE_LIMIT;
   const resolved = await resolveProjectFilePath(projectId, path, { maxBytes: limit });
   const handle = await open(resolved.realFile, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
   try {

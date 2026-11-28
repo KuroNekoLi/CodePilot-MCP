@@ -94,9 +94,10 @@ export async function prepareApprovalRecheck(db: Database.Database, project: App
         throw new Error("MEMORY_EVIDENCE_REVIEW_REQUIRED");
       }
     }
-    if (!item.path && item.verification_method!=="external_artifact_sha256" && !(item.evidence_type === "git_commit" && item.commit_sha)) continue;
+    if (!item.path && !["external_artifact_sha256","oracle_observation_receipt"].includes(item.verification_method??"") && !(item.evidence_type === "git_commit" && item.commit_sha)) continue;
     const check = await checkEvidence(item, { projectId: row.project_id, root: project.canonical_root, independentDecisionSeen: false, now: Date.now(), signal });
-    if (!["unchanged", "verified_observation"].includes(check.result.result) && !(check.result.reason==="OBSERVATION_BYTES_VERIFIED_LIVE_STATE_UNVERIFIED"&&check.result.artifact_integrity==="verified"&&check.file)) throw new Error("MEMORY_EVIDENCE_REVIEW_REQUIRED");
+    const historicalBytes=check.file&&(check.result.artifact_integrity==="verified"||check.result.observation_integrity==="verified");
+    if (!["unchanged", "verified_observation"].includes(check.result.result) && !historicalBytes) throw new Error("MEMORY_EVIDENCE_REVIEW_REQUIRED");
     checks.push(check);
   }
   const approved = await getApprovedProject(row.project_id);
