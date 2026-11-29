@@ -229,3 +229,10 @@ WP11 在隔離目錄通過 TypeScript build、22 項既有回歸及 GBP 案例�
 - Reused lexical normalization, approved project aliases (read-only SQLite), pinned Artifact Registry and trust boundary. No schema change, vector model, Serena change or research document mutation.
 - Isolated TypeScript build and targeted real MCP tests passed (2/2 including project_knowledge regression). Staged Stdio MCP tools/list and tools/call on actual approved corpus: 78 Markdown docs, 1,448,088 bytes, 1,150 sections, no skips. Three queries 275/161/128ms; pinned range read 28ms; unapproved project denied. Full identifier matching reduced noise; not independent semantic relevance validation. Normal trust audit may record access.
 - Existing Gateway not restarted or deployed. Host schema refresh and full regression pending. Controlled release per 14_MEMORY_V2_RELEASE_RUNBOOK.md.
+
+
+## 2026-11-29 — Mandatory Research Knowledge Persistence
+- Added a mandatory research completion rule to root AGENTS.md and the enterprise research playbook for all approved CodePilot projects, explicitly including GBP BFF/BAR/BPM.
+- Every completed substantive research task/batch must save new or corrected reusable claims to the correct project's Memory Database using normal proposal/review/supersession and verify approved retrieval. Existing sufficient knowledge is reused without duplicates. Markdown and Artifact registration are complementary.
+- Require explicit incomplete persistence status for unavailable Gateway, failed readback, pending review or authorization restrictions. Preserve evidence/freshness distinctions, project isolation, historical versions and normal approval/security controls; no direct SQLite writes or private research in Git.
+- Documentation-only policy: no runtime interception, schema change, deployment or Gateway restart required.
