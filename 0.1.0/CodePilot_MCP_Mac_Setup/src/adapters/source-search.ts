@@ -17,7 +17,7 @@ export async function sourceSearch(projectId:string,needle:string,scope:string,l
  for(const p of remaining){
   if(paths.length>=limit||examined>=limit*4)break;
   signal?.throwIfAborted();last=p;examined++;
-  try{checkEvidencePath(p);if(scrubMemoryText(p)!==p)throw Error("SENSITIVE_PATH");const f=await resolveProjectFilePath(projectId,p,{maxBytes:16*1024*1024});paths.push(f.normalized);}catch(e){if(signal?.aborted)throw e;skipped++;}
+  try{checkEvidencePath(p);if(scrubMemoryText(p)!==p)throw Error("SENSITIVE_PATH");const f=await resolveProjectFilePath(projectId,p,{maxBytes:/\.sql$/i.test(p)?64*1024*1024:16*1024*1024});paths.push(f.normalized);}catch(e){if(signal?.aborted)throw e;skipped++;}
  }
  const latest=await getApprovedProject(projectId);
  if(latest.approval_id!==project.approval_id||latest.canonical_root!==project.canonical_root)throw Error("SOURCE_SEARCH_SCOPE_CHANGED");

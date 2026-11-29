@@ -189,7 +189,8 @@ export async function checkEvidence(row: EvidenceRow, context: {
       if (actual.hash !== row.fingerprint) return result("changed", "FILE_FINGERPRINT_CHANGED");
       if (row.commit_sha) {
         const commit = await gitCommitState(context.root, row.commit_sha, context.signal);
-        if (commit !== "verified_observation") return result(commit, "GIT_DEPENDENCY_UNAVAILABLE", "git_ancestry");
+        if (context.signal?.aborted) return result("unavailable","VERIFICATION_BUDGET_EXCEEDED","git_ancestry");
+        if (commit !== "verified_observation") return result(commit, commit==="changed"?"GIT_COMMIT_NOT_ANCESTOR":commit==="missing"?"GIT_COMMIT_MISSING":"GIT_DEPENDENCY_UNAVAILABLE", "git_ancestry");
       }
       return { result: { ...base, result: "unchanged", reason: "FILE_FINGERPRINT_UNCHANGED", method: "file_sha256", fingerprint: actual.hash },
         file: { realFile: actual.realFile, stamp: actual.stamp } };
@@ -203,7 +204,8 @@ export async function checkEvidence(row: EvidenceRow, context: {
   }
   if (type === "git_commit" && row.commit_sha) {
     const status = await gitCommitState(context.root, row.commit_sha, context.signal);
-    return result(status, status === "verified_observation" ? "GIT_COMMIT_IS_REACHABLE" : "GIT_DEPENDENCY_UNAVAILABLE", "git_ancestry");
+    if(context.signal?.aborted)return result("unavailable","VERIFICATION_BUDGET_EXCEEDED","git_ancestry");
+    return result(status, status === "verified_observation" ? "GIT_COMMIT_IS_REACHABLE" : status==="changed"?"GIT_COMMIT_NOT_ANCESTOR":status==="missing"?"GIT_COMMIT_MISSING":"GIT_DEPENDENCY_UNAVAILABLE", "git_ancestry");
   }
   if (type === "user_decision") {
     return context.independentDecisionSeen
