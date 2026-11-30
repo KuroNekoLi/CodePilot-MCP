@@ -93,6 +93,7 @@ test('reconnect builds before stopping, keeps secrets out of args/builds, and re
   assert.ok(f.calls.findIndex(c => c.args.includes('build')) < f.calls.findIndex(c => c.args[1] === 'stop'));
   const connect = f.calls.find(c => c.args[1] === 'connect');
   assert.equal(connect.env.CONTROL_PLANE_API_KEY, 'fake');
+  assert.equal(connect.env.MCP_STDIO_SEND_INITIALIZED_NOTIFICATION, 'true');
   assert.ok(connect.args.includes('env:CONTROL_PLANE_API_KEY'));
   assert.ok(!f.calls.some(c => c.args.join(' ').includes('fake')));
   for (const call of f.calls.filter(c => c.args[0] === 'mock-npm-cli.js')) {

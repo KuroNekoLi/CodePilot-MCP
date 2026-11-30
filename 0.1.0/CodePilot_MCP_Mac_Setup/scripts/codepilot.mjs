@@ -166,6 +166,9 @@ export function connectRuntime(config, { tunnel, npm, root = projectRoot, env = 
   let key = getKey(config);
   if (!key || /[\r\n\0]/.test(key)) throw new Error('Runtime key unavailable or invalid. The runtime was not stopped.');
   const childEnv = runtimeEnvironment(config, env);
+  // Some tunnel-client callers omit the MCP initialized notification after initialize.
+  // Keep CodePilot's stdio channel usable by enabling its compatible notification shim.
+  childEnv.MCP_STDIO_SEND_INITIALIZED_NOTIFICATION = 'true';
   delete childEnv.CONTROL_PLANE_API_KEY;
   if (process.platform === 'darwin') {
     const codex = findExecutable('codex', childEnv);
