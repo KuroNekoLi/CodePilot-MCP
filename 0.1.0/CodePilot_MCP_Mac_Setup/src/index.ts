@@ -36,8 +36,8 @@ import { McpServer } from "@modelcontextprotocol/server";
 import { registerAppResource, registerAppTool, RESOURCE_MIME_TYPE } from "@modelcontextprotocol/ext-apps/server";
 import { readFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
-import { StdioServerTransport } from "@modelcontextprotocol/server/stdio";
-import { instrumentMcpProtocol } from "./mcp-protocol-diagnostics.js";
+import { serveStdio, StdioServerTransport } from "@modelcontextprotocol/server/stdio";
+import { instrumentMcpServer, instrumentMcpTransport } from "./mcp-protocol-diagnostics.js";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
 import { denyProjectRegistration, listApprovedProjects, readProjectFile, requestProjectRegistration, requireProjectWriteAccess, requireProjectTrustedMode, setProjectTrustedMode } from "./workspace/registry.js";
@@ -1758,9 +1758,12 @@ export function createServer(): McpServer {
 }
 
 async function main(): Promise<void> {
-  const server = createServer();
-  const transport = instrumentMcpProtocol(server, new StdioServerTransport());
-  await server.connect(transport);
+  const transport = instrumentMcpTransport(new StdioServerTransport());
+  serveStdio(() => {
+    const server = createServer();
+    instrumentMcpServer(server, transport);
+    return server;
+  }, { transport });
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {

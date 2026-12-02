@@ -13,6 +13,7 @@ export type InitializationState =
   | "not_initialized"
   | "initializing"
   | "awaiting_initialized_notification"
+  | "discovered"
   | "initialized"
   | "closed";
 
@@ -215,7 +216,9 @@ export class ProtocolDiagnosticTransport implements Transport {
     const errorCode = responseErrorCode(message);
 
     if (isResponse(message) && id !== null) {
-      if (method === "initialize" && pending) {
+      if (method === "server/discover" && pending) {
+        this.state = errorCode === null ? "discovered" : pending.stateBefore;
+      } else if (method === "initialize" && pending) {
         this.state = errorCode === null
           ? "awaiting_initialized_notification"
           : pending.stateBefore;
@@ -253,12 +256,14 @@ export class ProtocolDiagnosticTransport implements Transport {
   }
 }
 
-export function instrumentMcpProtocol(
-  server: McpServer,
+export function instrumentMcpTransport(
   transport: Transport,
   write: ProtocolDiagnosticWriter = writeProtocolDiagnostic,
 ) {
-  const observed = new ProtocolDiagnosticTransport(transport, write);
+  return new ProtocolDiagnosticTransport(transport, write);
+}
+
+export function instrumentMcpServer(server: McpServer, observed: ProtocolDiagnosticTransport) {
   const previousInitialized = server.server.oninitialized;
   const previousError = server.server.onerror;
   server.server.oninitialized = () => {
@@ -269,5 +274,14 @@ export function instrumentMcpProtocol(
     observed.recordServerError(error);
     previousError?.(error);
   };
+}
+
+export function instrumentMcpProtocol(
+  server: McpServer,
+  transport: Transport,
+  write: ProtocolDiagnosticWriter = writeProtocolDiagnostic,
+) {
+  const observed = instrumentMcpTransport(transport, write);
+  instrumentMcpServer(server, observed);
   return observed;
 }
