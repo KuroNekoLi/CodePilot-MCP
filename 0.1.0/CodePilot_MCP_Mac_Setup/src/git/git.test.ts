@@ -1,3 +1,4 @@
+import {validateCommitSubject, COMMIT_MESSAGE_INSTRUCTIONS} from './commit-policy.js';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {mkdtemp,mkdir,writeFile,readFile,rm,rename} from 'node:fs/promises';
@@ -9,7 +10,7 @@ import {Client} from '@modelcontextprotocol/client';
 import {StdioClientTransport} from '@modelcontextprotocol/client/stdio';
 import {requestProjectRegistration,approveProjectRegistration} from '../workspace/registry.js';
 import {gitLog,gitShow,gitCompare,gitFile,gitBlame} from './inspect.js';
-import {gitStatus,previewGitStage,applyGitStage,previewGitCommit,applyGitCommit} from './workflow.js';
+import {gitStatus,previewGitStage,applyGitStage,previewGitCommit,getGitCommitPreview,applyGitCommit} from './workflow.js';
 import {previewGitOperation,applyGitOperation} from './operations.js';
 
 const command=(root:string,...args:string[])=>execFileSync('git',['-C',root,...args],{encoding:'utf8',stdio:['ignore','pipe','pipe']}).trim();
@@ -41,7 +42,7 @@ test('local operations enforce project access/state, preserve worktree on unstag
  const stale=await previewGitOperation(f.id,{operation:'branch_create',name:'stale'});await writeFile(resolve(f.root,'a.txt'),'two');await assert.rejects(()=>applyGitOperation(stale.proposal_id,f.id),/STATE_CHANGED/);
  const stage=await previewGitStage(f.id,['a.txt']);await applyGitStage(stage.proposal_id);const unstage=await previewGitOperation(f.id,{operation:'unstage',paths:['a.txt']});await applyGitOperation(unstage.proposal_id,f.id);assert.equal(command(f.root,'diff','--cached'),'');assert.equal(await readFile(resolve(f.root,'a.txt'),'utf8'),'two');
  const stash=await previewGitOperation(f.id,{operation:'stash_push',message:'save work'});await applyGitOperation(stash.proposal_id,f.id);assert.equal(await readFile(resolve(f.root,'a.txt'),'utf8'),'one');const restore=await previewGitOperation(f.id,{operation:'stash_apply',ref:'stash@{0}'});await applyGitOperation(restore.proposal_id,f.id);assert.equal(await readFile(resolve(f.root,'a.txt'),'utf8'),'two');assert.ok(command(f.root,'stash','list'));
- const s=await previewGitStage(f.id,['a.txt']);await applyGitStage(s.proposal_id);const c=await previewGitCommit(f.id,'CodePilot commit');await applyGitCommit(c.proposal_id);assert.equal(command(f.root,'log','-1','--format=%s'),'CodePilot commit');
+ const s=await previewGitStage(f.id,['a.txt']);await applyGitStage(s.proposal_id);const c=await previewGitCommit(f.id,'fix: 修正測試檔案內容');await applyGitCommit(c.proposal_id);assert.equal(command(f.root,'log','-1','--format=%s'),'fix: 修正測試檔案內容');
  for(const input of [{operation:'branch_switch' as const,name:'feature'},{operation:'tag_create' as const,name:'v-test'},{operation:'tag_delete' as const,name:'v-test'}]){const p=await previewGitOperation(f.id,input);await applyGitOperation(p.proposal_id,f.id);}
  }finally{await f.close();}
 });
@@ -73,4 +74,48 @@ test('MCP Git App refuses cross-project writes, denies safely, and executes each
 
 test('read-only projects can inspect commits but cannot stage or request other writes',async()=>{
  const f=await fixture();try{await writeFile(resolve(f.root,'a.txt'),'one');await commit(f.root,'init');const registration=await requestProjectRegistration(f.root);await approveProjectRegistration(registration.request_id,'read_only');assert.equal((await gitShow(f.id)).message,'init');await assert.rejects(()=>previewGitOperation(f.id,{operation:'branch_create',name:'denied'}),/PROJECT_READ_ONLY/);}finally{await f.close();}
+});
+
+
+test('global commit subject policy accepts Chinese conventional commits and rejects invalid subjects',()=>{
+ for(const message of ['fix: 修正錯誤','feat(player): 新增播放功能','refactor(core)!: 重構狀態','docs: 更新 README','test: 驗證回歸\n\n測試結果','revert: 還原變更']) assert.doesNotThrow(()=>validateCommitSubject(message));
+ for(const message of ['Fix playback','fix: Fix playback','fix:修正錯誤','fix:  修正錯誤','other: 修正錯誤','fix: ','fix: 修正錯誤 ','fix: fix playback\n\n中文內文']) assert.throws(()=>validateCommitSubject(message),/GIT_COMMIT_MESSAGE_POLICY_INVALID/);
+});
+
+test('commit preview and apply reject noncompliant messages without changing HEAD or staged files',async()=>{
+ const f=await fixture();try{
+ await writeFile(resolve(f.root,'a.txt'),'one');const head=await commit(f.root,'legacy English history');
+ await writeFile(resolve(f.root,'a.txt'),'two');command(f.root,'add','a.txt');
+ const before=command(f.root,'diff','--cached');
+ await assert.rejects(()=>previewGitCommit(f.id,'fix: English only'),/GIT_COMMIT_MESSAGE_POLICY_INVALID/);
+ assert.equal(command(f.root,'rev-parse','HEAD'),head);
+ assert.equal(command(f.root,'diff','--cached'),before);
+ const valid=await previewGitCommit(f.id,'fix: 修正測試內容');
+ const file=resolve(process.env.CODEPILOT_DATA_DIR!,'git-proposals.json');
+ const proposals=JSON.parse(await readFile(file,'utf8'));
+ proposals.find((item:any)=>item.proposal_id===valid.proposal_id).message='Legacy pending commit';
+ await writeFile(file,JSON.stringify(proposals));
+ await assert.rejects(()=>getGitCommitPreview(valid.proposal_id),/GIT_COMMIT_MESSAGE_POLICY_INVALID/);
+ await assert.rejects(()=>applyGitCommit(valid.proposal_id),/GIT_COMMIT_MESSAGE_POLICY_INVALID/);
+ assert.equal(command(f.root,'rev-parse','HEAD'),head);
+ assert.equal(command(f.root,'diff','--cached'),before);
+ const next=await previewGitCommit(f.id,'fix: 修正測試內容');
+ const applied=await applyGitCommit(next.proposal_id);
+ assert.equal(applied.message,'fix: 修正測試內容');
+ assert.equal(command(f.root,'log','-1','--format=%s'),applied.message);
+ assert.equal(command(f.root,'log','-2','--format=%s').split('\n')[1],'legacy English history');
+ }finally{await f.close();}
+});
+
+test('MCP initialization and git/terminal tool metadata expose the global policy',async()=>{
+ const f=await fixture();const client=new Client({name:'commit-policy-host',version:'1'});try{
+ const transport=new StdioClientTransport({command:process.execPath,args:[resolve('dist/index.js')],env:{...process.env as Record<string,string>,CODEPILOT_DATA_DIR:process.env.CODEPILOT_DATA_DIR!},stderr:'pipe'});
+ await client.connect(transport);
+ assert.ok(client.getInstructions()?.includes(COMMIT_MESSAGE_INSTRUCTIONS));
+ const tools=await client.listTools();
+ for(const name of ['git_manage','computer_shell']) assert.ok(tools.tools.find(t=>t.name===name)?.description?.includes(COMMIT_MESSAGE_INSTRUCTIONS));
+ const result=await client.callTool({name:'git_manage',arguments:{project_id:f.id,action:'commit_preview',message:'fix: English only'}});
+ assert.equal((result.structuredContent as any).error.code,'GIT_COMMIT_MESSAGE_POLICY_INVALID');
+ assert.match((result.structuredContent as any).error.message,/繁體中文摘要/);
+ }finally{await client.close();await f.close();}
 });

@@ -287,9 +287,11 @@ try {
   stage = "git";
   const alreadyCommitted =
     resumed &&
-    execFileSync("/usr/bin/git", ["-C", root, "log", "-1", "--format=%s"], {
-      encoding: "utf8",
-    }).trim() === "Verify shared Full Trust";
+    ["test: 驗證共用 Full Trust", "Verify shared Full Trust"].includes(
+      execFileSync("/usr/bin/git", ["-C", root, "log", "-1", "--format=%s"], {
+        encoding: "utf8",
+      }).trim(),
+    );
   if (!alreadyCommitted) {
     const preview = parse(
       await call("git_manage", {
@@ -304,7 +306,7 @@ try {
     const commit = parse(
       await call("git_manage", {
         action: "commit_preview",
-        message: "Verify shared Full Trust",
+        message: "test: 驗證共用 Full Trust",
       }),
     );
     await call("git_manage", {
@@ -315,7 +317,7 @@ try {
       execFileSync("/usr/bin/git", ["-C", root, "log", "-1", "--format=%s"], {
         encoding: "utf8",
       }),
-      /Verify shared Full Trust/,
+      /test: 驗證共用 Full Trust/,
     );
   }
   stage = collectionUid ? "postman_resume_readback" : "postman_create";

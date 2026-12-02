@@ -1,3 +1,4 @@
+import { validateCommitSubject } from "./commit-policy.js";
 import { randomUUID, createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { lstat, mkdir, readFile, realpath, rename, writeFile } from "node:fs/promises";
@@ -247,8 +248,13 @@ export async function applyGitStage(proposalId: string) {
   return { proposal_id: proposalId, status: "staged", project_id: proposal.project_id, files: proposal.files.map((file) => file.path), staged_diff_hash: sha256(git(root, ["diff", "--cached", "--binary", "--no-ext-diff", "--no-textconv"])) };
 }
 
-export async function previewGitCommit(projectId: string, message: string) {
+function validateCommitMessage(message: string): void {
   if (!message.trim() || message.length > 500 || SECRET_TEXT.test(message) || /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(message)) throw new Error("GIT_COMMIT_MESSAGE_INVALID");
+  validateCommitSubject(message);
+}
+
+export async function previewGitCommit(projectId: string, message: string) {
+  validateCommitMessage(message);
   const root = await projectRoot(projectId);
   const diff = clean(git(root, ["diff", "--cached", "--binary", "--no-ext-diff", "--no-textconv", "--unified=3"]).toString("utf8"));
   if (!diff.trim()) throw new Error("GIT_INDEX_EMPTY");
@@ -268,6 +274,7 @@ export async function getGitCommitPreview(proposalId: string) {
   const proposal = (await readProposals()).find((item) => item.proposal_id === proposalId && item.kind === "commit");
   if (!proposal || proposal.state !== "pending_approval" || !proposal.diff || !proposal.message) throw new Error("GIT_COMMIT_NOT_PENDING");
   assertFresh(proposal);
+  validateCommitMessage(proposal.message);
   return proposal;
 }
 
@@ -277,6 +284,7 @@ export async function applyGitCommit(proposalId: string) {
   const proposal = all[index];
   if (!proposal || proposal.state !== "pending_approval" || !proposal.message || !proposal.diff_hash) throw new Error("GIT_COMMIT_NOT_PENDING");
   assertFresh(proposal);
+  validateCommitMessage(proposal.message);
   await requireProjectWriteAccess(proposal.project_id);
   const root = await projectRoot(proposal.project_id);
   const currentDiff = clean(git(root, ["diff", "--cached", "--binary", "--no-ext-diff", "--no-textconv", "--unified=3"]).toString("utf8"));

@@ -1,3 +1,4 @@
+import { COMMIT_MESSAGE_INSTRUCTIONS } from "./commit-policy.js";
 import { executeGitMutation } from "./execute.js";
 import { McpServer } from "@modelcontextprotocol/server";
 import {
@@ -142,7 +143,7 @@ export function registerGitTools(
     {
       title: "Read Git history, compare commits and manage changes",
       description:
-        "READ: status, diff, log (paginated), show (full message/author/dates/parents + files + paginated full binary diff), commit_files, file_diff (path required), compare (base_ref to ref), file_show, blame, branches, tags, remotes (names only), reflog, stash_list. Merge show defaults to parent=1; root commits compare to the empty tree. Follow next_offset until null; output over 2 MiB is rejected explicitly, never silently truncated. WRITE: stage_preview/stage_apply, commit_preview/commit_apply; operation_preview/operation_apply for unstage, branch_create/switch/delete, tag_create/delete, stash_push/apply/drop, fetch, pull_ff, push. For reopening a pending card use git_approval_show instead of repeating apply. Full Trust authorizes scoped writes without approval cards. Restricted writes require effective project write access plus the Git MCP App Allow/Deny card; no CLI required. Use explicit remote and branch name for remote operations. No force push, hard reset, rebase, arbitrary commands or automatic conflict resolution. Hooks/signing disabled; restore operations with custom filters require local review. Read-only calls do not change repository state.",
+        "READ: status, diff, log (paginated), show (full message/author/dates/parents + files + paginated full binary diff), commit_files, file_diff (path required), compare (base_ref to ref), file_show, blame, branches, tags, remotes (names only), reflog, stash_list. Merge show defaults to parent=1; root commits compare to the empty tree. Follow next_offset until null; output over 2 MiB is rejected explicitly, never silently truncated. WRITE: stage_preview/stage_apply, commit_preview/commit_apply; operation_preview/operation_apply for unstage, branch_create/switch/delete, tag_create/delete, stash_push/apply/drop, fetch, pull_ff, push. For reopening a pending card use git_approval_show instead of repeating apply. Full Trust authorizes scoped writes without approval cards. Restricted writes require effective project write access plus the Git MCP App Allow/Deny card; no CLI required. Use explicit remote and branch name for remote operations. No force push, hard reset, rebase, arbitrary commands or automatic conflict resolution. Hooks/signing disabled; restore operations with custom filters require local review. Read-only calls do not change repository state. " + COMMIT_MESSAGE_INSTRUCTIONS,
       inputSchema: {
         project_id: z.string().min(1).max(100),
         action: z.enum([
@@ -179,7 +180,7 @@ export function registerGitTools(
         end_line: z.number().int().min(1).optional(),
         paths: z.array(z.string().min(1).max(4096)).max(100).optional(),
         proposal_id: z.string().max(100).optional(),
-        message: z.string().max(500).optional(),
+        message: z.string().max(500).optional().describe("For commit_preview: Conventional Commit type: 繁體中文摘要, e.g. fix: 修正播放器問題. For stash_push: optional stash label."),
         operation: z
           .enum([
             "unstage",
@@ -377,7 +378,9 @@ export function registerGitTools(
             message:
               code === "PROJECT_READ_ONLY"
                 ? "Request read/write access to this project through its project access App."
-                : "Git operation failed; inspect status before retrying a write.",
+                : code === "GIT_COMMIT_MESSAGE_POLICY_INVALID"
+                  ? COMMIT_MESSAGE_INSTRUCTIONS
+                  : "Git operation failed; inspect status before retrying a write.",
           },
         };
         return {

@@ -29,6 +29,12 @@ Examples:
 {"project_id":"PROJECT","action":"compare","base_ref":"main","ref":"feature"}
 ```
 
+## Global commit message policy
+
+All CodePilot-created commits use Conventional Commits with a Traditional Chinese (zh-TW) summary, for example `fix: 修正字幕跳轉與高亮不同步的問題`. Supported types: feat, fix, refactor, perf, test, docs, style, build, ci, chore, revert; optional scope and breaking-change ! are supported. The colon is followed by one space. Technical identifiers may remain English. An optional body is supported by the existing message length and secret checks.
+
+The shared runtime validates the subject during preview and again during apply, including pending proposals created before an update. Invalid subjects return GIT_COMMIT_MESSAGE_POLICY_INVALID and must be corrected with a new preview. Han script presence is a minimum structural check, not a reliable Traditional/Simplified language classifier; agents are instructed to use zh-TW. Existing history and stash labels are unchanged. MCP initialization and Terminal tool metadata carry the same authoring rule for native-shell fallback. Arbitrary native shell commands are not parsed or intercepted; this is not a system-wide Git hook. Do not bypass policy via Terminal.
+
 ## Writes and App approval
 
 Stage: `stage_preview` with paths; `stage_apply` with proposal_id. Commit: `commit_preview` with message; `commit_apply` with proposal_id. Existing CLI stage/commit remains a troubleshooting fallback.

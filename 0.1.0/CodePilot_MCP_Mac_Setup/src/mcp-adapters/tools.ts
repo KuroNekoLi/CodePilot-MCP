@@ -1,3 +1,4 @@
+import { COMMIT_MESSAGE_INSTRUCTIONS } from "../git/commit-policy.js";
 import { registerVpsTool } from "../vps/tools.js";
 import { nativeFileWriteInstructions } from "../approval-routing.js";
 import { centralTrust } from "../trust/manager.js";
@@ -206,7 +207,7 @@ export function registerAdapterTools(server: McpServer) {
     {
       title: "Run Terminal commands under central trust",
       description:
-        "The native Terminal tool. With Full Trust and scope.terminal=native_commands, pass command (executable path/name) plus args to run npm, git, ls, find or an explicit shell interpreter without per-command approval or registration. Query trust_manage status and start an interactive computer_session for a granted project first. This differs from dev_run, which runs fixed container test profiles. In Restricted mode or a registered_commands-only grant, use command_id from the local registry instead; arbitrary executables are then denied. Supply exactly one of command or command_id. Full Trust activation requires the trusted local UI once and persists across chats; agents cannot enable it themselves. Cancellation/revocation stops owned processes and suppresses stale output. Outputs are bounded/redacted; raw arguments/output are not audited. " + nativeFileWriteInstructions,
+        "The native Terminal tool. With Full Trust and scope.terminal=native_commands, pass command (executable path/name) plus args to run npm, git, ls, find or an explicit shell interpreter without per-command approval or registration. Query trust_manage status and start an interactive computer_session for a granted project first. This differs from dev_run, which runs fixed container test profiles. In Restricted mode or a registered_commands-only grant, use command_id from the local registry instead; arbitrary executables are then denied. Supply exactly one of command or command_id. Full Trust activation requires the trusted local UI once and persists across chats; agents cannot enable it themselves. Cancellation/revocation stops owned processes and suppresses stale output. Outputs are bounded/redacted; raw arguments/output are not audited. " + nativeFileWriteInstructions + " " + COMMIT_MESSAGE_INSTRUCTIONS,
       inputSchema: z.strictObject({
         project_id: project,
         session_id: z.string().uuid(),
