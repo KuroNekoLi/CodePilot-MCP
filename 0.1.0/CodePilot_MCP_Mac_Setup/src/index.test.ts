@@ -49,6 +49,18 @@ test("MCP stdio scopes files, approves patches, and resumes persisted tasks", as
     await client.connect(transport);
     const { tools } = await client.listTools();
     const toolNames = tools.map((tool) => tool.name);
+    const learning = tools.find(tool => tool.name === "learning_content_workflow");
+    assert.ok(learning, "fresh client discovers the learning skill");
+    assert.equal(learning.annotations?.readOnlyHint, true);
+    const skill = await client.callTool({name:"learning_content_workflow", arguments:{}});
+    assert.equal(skill.isError, undefined);
+    const skillResult = skill.structuredContent as {ok:boolean;skillVersion:string;kit:{distribution:string};workflow:string;workflowPath:string};
+    assert.equal(skillResult.ok,true);
+    assert.equal(skillResult.kit.distribution,"1.2");
+    assert.match(skillResult.workflow,/EVERY chunk/);
+    assert.match(skillResult.workflow,/review\.json/);
+    assert.match(await readFile(skillResult.workflowPath,"utf8"),/reviewDigestMismatch/);
+
     for (const required of ["workspace_register", "workspace_approval_decide", "workspace_list", "workspace_trusted_mode", "file_read", "code_change_set", "workspace_health", "fullstack_trace", "java_dependency_inspect", "jetbrains_get_run_configurations", "jetbrains_build_project", "jetbrains_execute_run_configuration", "ide_execution_list", "ide_console_read", "ide_error_summary"]) assert.ok(toolNames.includes(required), `missing tool ${required}`);
     for(const name of ["postman_approval_show","git_approval_show","change_approval_show","workspace_approval_show"]){const tool=tools.find(t=>t.name===name);assert.ok(tool);assert.equal(tool.annotations?.readOnlyHint,true);assert.equal(tool.annotations?.destructiveHint,false);}
     const registerTool = tools.find((tool) => tool.name === "workspace_register");

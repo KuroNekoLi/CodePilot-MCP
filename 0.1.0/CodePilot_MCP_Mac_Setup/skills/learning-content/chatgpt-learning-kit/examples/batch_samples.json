@@ -1,0 +1,417 @@
+[
+  {
+    "name": "news",
+    "srt": "1\n00:00:00,000 --> 00:00:05,000\nThe council has come under fire over its decision to cut bus services.\n議會因決定削減公車服務而受到批評。\n\n2\n00:00:05,000 --> 00:00:12,000\nResidents who rely on public transport say the changes will make their commute harder.\n仰賴大眾運輸的居民表示，這些變動會讓他們通勤更困難。\n",
+    "topics": [
+      "公共交通"
+    ],
+    "items": [
+      {
+        "kind": "vocabulary",
+        "subtype": "word",
+        "key": "commute-regular-journey",
+        "displayText": "commute",
+        "cefrEstimate": "B2",
+        "meaningZhTw": "通勤；通勤路程",
+        "explanationZhTw": "此處是名詞，指居民固定往返住家與工作或上學地點的路程，而非一般旅行。",
+        "occurrences": [
+          {
+            "sentenceId": "s1",
+            "matchedText": "commute"
+          }
+        ],
+        "details": {
+          "lemma": "commute",
+          "partOfSpeech": "noun",
+          "sense": "a regular journey between home and work or school",
+          "collocations": [
+            "daily commute",
+            "a long commute"
+          ],
+          "wordFamily": [
+            "commute (v.)",
+            "commuter"
+          ]
+        },
+        "generatedExamples": [
+          {
+            "english": "My daily commute takes forty minutes.",
+            "zhTw": "我每天通勤要花四十分鐘。"
+          }
+        ]
+      },
+      {
+        "kind": "expression",
+        "subtype": "idiom",
+        "key": "come-under-fire-criticism",
+        "displayText": "come under fire",
+        "cefrEstimate": "B2",
+        "meaningZhTw": "受到猛烈批評",
+        "explanationZhTw": "新聞語境中指政策或人物受到公開批評，不是實際遭到槍擊。",
+        "occurrences": [
+          {
+            "sentenceId": "s0",
+            "matchedText": "come under fire"
+          }
+        ],
+        "details": {
+          "usage": "come under fire over/for + 批評原因；也可用 came under fire 表達過去事件。",
+          "alternatives": [
+            "face criticism",
+            "be criticized"
+          ]
+        },
+        "generatedExamples": [
+          {
+            "english": "The proposal came under fire from local residents.",
+            "zhTw": "這項提案遭到當地居民猛烈批評。"
+          }
+        ]
+      },
+      {
+        "kind": "grammar",
+        "subtype": "tense",
+        "key": "present-perfect-result",
+        "displayText": "has/have + 過去分詞",
+        "cefrEstimate": "B1",
+        "meaningZhTw": "現在完成式",
+        "explanationZhTw": "has come 將先前發生的批評與現在的情況連結起來。原句沒有指定一個已結束的過去時間。",
+        "occurrences": [
+          {
+            "sentenceId": "s0",
+            "matchedText": "has come"
+          }
+        ],
+        "details": {
+          "rule": "單數第三人稱使用 has，其餘使用 have，後接過去分詞。come 的過去分詞仍是 come。",
+          "structure": "The council + has + come + under fire ...",
+          "rewrite": "The council is now facing criticism over its decision to cut bus services.",
+          "commonMistakes": [
+            {
+              "english": "The council has came under fire.",
+              "zhTw": "has 後須用過去分詞 come，而非過去式 came。"
+            }
+          ]
+        },
+        "generatedExamples": [
+          {
+            "english": "The committee has received several complaints.",
+            "zhTw": "委員會已收到數件投訴。"
+          }
+        ]
+      },
+      {
+        "kind": "sentenceAnalysis",
+        "subtype": "complexSentence",
+        "key": "residents-relative-say-complement",
+        "displayText": "關係子句與受詞子句",
+        "cefrEstimate": "B2",
+        "meaningZhTw": "居民說明政策影響",
+        "explanationZhTw": "先找 Residents say，再讀修飾居民的關係子句與 say 的內容。",
+        "occurrences": [
+          {
+            "sentenceId": "s1",
+            "matchedText": "Residents who rely on public transport say the changes will make their commute harder."
+          }
+        ],
+        "details": {
+          "mainClause": "Residents say the changes will make their commute harder.",
+          "steps": [
+            {
+              "text": "Residents",
+              "explanationZhTw": "主句主詞。"
+            },
+            {
+              "text": "who rely on public transport",
+              "explanationZhTw": "限定關係子句，限定哪些居民。"
+            },
+            {
+              "text": "say",
+              "explanationZhTw": "主句動詞。"
+            },
+            {
+              "text": "the changes will make their commute harder",
+              "explanationZhTw": "省略 that 的受詞子句；make + 受詞 + 形容詞表示使某事變得更難。"
+            }
+          ]
+        },
+        "generatedExamples": []
+      }
+    ]
+  },
+  {
+    "name": "lecture",
+    "srt": "1\n00:00:00,000 --> 00:00:05,000\nRetrieval practice helps learners retain information.\n提取練習能幫助學習者保留資訊。\n\n2\n00:00:05,000 --> 00:00:12,000\nRather than rereading a chapter, students try to recall what they have learned before checking their notes.\n學生不只是重讀章節，而是先嘗試回想已學過的內容，再查看筆記。\n",
+    "topics": [
+      "學習方法"
+    ],
+    "items": [
+      {
+        "kind": "vocabulary",
+        "subtype": "word",
+        "key": "retain-information",
+        "displayText": "retain",
+        "cefrEstimate": "B2",
+        "meaningZhTw": "記住；保留",
+        "explanationZhTw": "在學習語境中，retain information 指將資訊保留在記憶中。",
+        "occurrences": [
+          {
+            "sentenceId": "s0",
+            "matchedText": "retain"
+          }
+        ],
+        "details": {
+          "lemma": "retain",
+          "partOfSpeech": "verb",
+          "sense": "to keep information in memory",
+          "collocations": [
+            "retain information",
+            "retain knowledge"
+          ],
+          "wordFamily": [
+            "retention"
+          ]
+        },
+        "generatedExamples": [
+          {
+            "english": "Regular practice helps us retain new vocabulary.",
+            "zhTw": "定期練習有助於我們記住新單字。"
+          }
+        ]
+      },
+      {
+        "kind": "expression",
+        "subtype": "pattern",
+        "key": "rather-than-choice",
+        "displayText": "rather than",
+        "cefrEstimate": "B1",
+        "meaningZhTw": "而非；與其……不如……",
+        "explanationZhTw": "Rather than 引出被放棄的選項；後面的主句說明實際採用的方法。",
+        "occurrences": [
+          {
+            "sentenceId": "s1",
+            "matchedText": "Rather than"
+          }
+        ],
+        "details": {
+          "usage": "rather than + V-ing 可放句首，引出不採取的行為。亦可依句型接名詞或動詞原形。",
+          "alternatives": [
+            "instead of"
+          ]
+        },
+        "generatedExamples": [
+          {
+            "english": "Rather than waiting for an answer, she checked the reference book.",
+            "zhTw": "她沒有等待答案，而是查閱參考書。"
+          }
+        ]
+      },
+      {
+        "kind": "grammar",
+        "subtype": "tense",
+        "key": "present-perfect-prior-learning",
+        "displayText": "have learned",
+        "cefrEstimate": "B1",
+        "meaningZhTw": "現在完成式：已學過的內容",
+        "explanationZhTw": "現在完成式凸顯已累積的學習經驗與現在的回想活動相關。",
+        "occurrences": [
+          {
+            "sentenceId": "s1",
+            "matchedText": "have learned"
+          }
+        ],
+        "details": {
+          "rule": "have/has + 過去分詞；learned 是 learn 的過去分詞之一。",
+          "structure": "what + they + have + learned",
+          "rewrite": "Students try to recall the material they have already studied before checking their notes.",
+          "commonMistakes": [
+            {
+              "english": "what they have learn",
+              "zhTw": "have 後須使用 learned 或 learnt。"
+            }
+          ]
+        },
+        "generatedExamples": [
+          {
+            "english": "Try to explain what you have learned.",
+            "zhTw": "試著解釋你已經學到的內容。"
+          }
+        ]
+      },
+      {
+        "kind": "sentenceAnalysis",
+        "subtype": "complexSentence",
+        "key": "retrieval-practice-sentence",
+        "displayText": "對比與回想的句型",
+        "cefrEstimate": "B2",
+        "meaningZhTw": "先回想再查筆記",
+        "explanationZhTw": "主句描述學生嘗試回想，句首 rather than 表對比，句尾 before 表時序。",
+        "occurrences": [
+          {
+            "sentenceId": "s1",
+            "matchedText": "Rather than rereading a chapter, students try to recall what they have learned before checking their notes."
+          }
+        ],
+        "details": {
+          "mainClause": "Students try to recall what they have learned.",
+          "steps": [
+            {
+              "text": "Rather than rereading a chapter",
+              "explanationZhTw": "對比語，指出不採用的方式。"
+            },
+            {
+              "text": "students try to recall",
+              "explanationZhTw": "主詞、動詞與不定詞。"
+            },
+            {
+              "text": "what they have learned",
+              "explanationZhTw": "名詞子句，作 recall 的受詞。"
+            },
+            {
+              "text": "before checking their notes",
+              "explanationZhTw": "時間修飾語，說明查看筆記之前先回想。"
+            }
+          ]
+        },
+        "generatedExamples": []
+      }
+    ]
+  },
+  {
+    "name": "debate",
+    "srt": "1\n00:00:00,000 --> 00:00:05,000\nProponents argue that the policy would level the playing field.\n支持者主張，該政策能創造更公平的競爭環境。\n\n2\n00:00:05,000 --> 00:00:12,000\nEven if the initial cost is high, the long-term benefits may outweigh the expense.\n即使初期成本很高，長期效益也可能超過這筆支出。\n",
+    "topics": [
+      "政策辯論"
+    ],
+    "items": [
+      {
+        "kind": "vocabulary",
+        "subtype": "word",
+        "key": "outweigh-greater-importance",
+        "displayText": "outweigh",
+        "cefrEstimate": "B2",
+        "meaningZhTw": "比……更重要；大於",
+        "explanationZhTw": "辯論中用於比較利益與成本的相對分量。此處 may 表示可能性，並未斷定效益必然大於成本。",
+        "occurrences": [
+          {
+            "sentenceId": "s1",
+            "matchedText": "outweigh"
+          }
+        ],
+        "details": {
+          "lemma": "outweigh",
+          "partOfSpeech": "verb",
+          "sense": "to be greater in importance or value than something else",
+          "collocations": [
+            "benefits outweigh costs",
+            "risks outweigh benefits"
+          ],
+          "wordFamily": []
+        },
+        "generatedExamples": [
+          {
+            "english": "The advantages may outweigh the disadvantages.",
+            "zhTw": "優點可能大於缺點。"
+          }
+        ]
+      },
+      {
+        "kind": "expression",
+        "subtype": "idiom",
+        "key": "level-playing-field-fairness",
+        "displayText": "level the playing field",
+        "cefrEstimate": "C1",
+        "meaningZhTw": "創造公平競爭的條件",
+        "explanationZhTw": "不是字面上整平運動場，而是讓原本條件不同的人有更公平的機會。",
+        "occurrences": [
+          {
+            "sentenceId": "s0",
+            "matchedText": "level the playing field"
+          }
+        ],
+        "details": {
+          "usage": "level the playing field for + 群體，常見於政策、教育及經濟議題。",
+          "alternatives": [
+            "create fairer conditions",
+            "give people a fairer chance"
+          ]
+        },
+        "generatedExamples": [
+          {
+            "english": "Equal access to resources can help level the playing field.",
+            "zhTw": "平等取得資源有助於創造更公平的競爭條件。"
+          }
+        ]
+      },
+      {
+        "kind": "grammar",
+        "subtype": "clause",
+        "key": "even-if-concession",
+        "displayText": "even if + 子句",
+        "cefrEstimate": "B1",
+        "meaningZhTw": "即使……也……",
+        "explanationZhTw": "even if 引出假設性的讓步條件；主句的可能結果不因該條件而被直接否定。",
+        "occurrences": [
+          {
+            "sentenceId": "s1",
+            "matchedText": "Even if the initial cost is high"
+          }
+        ],
+        "details": {
+          "rule": "Even if + 主詞 + 動詞，主句。與 even though 不同，even if 可強調假設而非已知事實。",
+          "structure": "Even if + the initial cost + is high, the long-term benefits + may outweigh + the expense.",
+          "rewrite": "The long-term benefits may outweigh the expense even if the initial cost is high.",
+          "commonMistakes": [
+            {
+              "english": "Even if the initial cost is high, but the benefits may outweigh it.",
+              "zhTw": "已有 even if 連接讓步子句，主句不需要再加 but。"
+            }
+          ]
+        },
+        "generatedExamples": [
+          {
+            "english": "Even if the plan is expensive, it may be worth considering.",
+            "zhTw": "即使這項計畫成本很高，也可能值得考慮。"
+          }
+        ]
+      },
+      {
+        "kind": "sentenceAnalysis",
+        "subtype": "complexSentence",
+        "key": "debate-concession-cost-benefit",
+        "displayText": "讓步條件與效益比較",
+        "cefrEstimate": "B2",
+        "meaningZhTw": "即使成本高，效益仍可能更大",
+        "explanationZhTw": "主句是效益與支出的比較，前面的條件是讓步。",
+        "occurrences": [
+          {
+            "sentenceId": "s1",
+            "matchedText": "Even if the initial cost is high, the long-term benefits may outweigh the expense."
+          }
+        ],
+        "details": {
+          "mainClause": "The long-term benefits may outweigh the expense.",
+          "steps": [
+            {
+              "text": "Even if the initial cost is high",
+              "explanationZhTw": "讓步條件子句。"
+            },
+            {
+              "text": "the long-term benefits",
+              "explanationZhTw": "主句主詞，表示長期效益。"
+            },
+            {
+              "text": "may outweigh",
+              "explanationZhTw": "情態動詞 may + 原形動詞，表可能性。"
+            },
+            {
+              "text": "the expense",
+              "explanationZhTw": "outweigh 的受詞，表示支出。"
+            }
+          ]
+        },
+        "generatedExamples": []
+      }
+    ]
+  }
+]

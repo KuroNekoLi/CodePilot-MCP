@@ -1,0 +1,653 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "chunkId",
+    "topics",
+    "items"
+  ],
+  "properties": {
+    "chunkId": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "topics": {
+      "type": "array",
+      "minItems": 0,
+      "maxItems": 50,
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 256
+      }
+    },
+    "items": {
+      "type": "array",
+      "minItems": 0,
+      "maxItems": 1000,
+      "items": {
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "key": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 512
+              },
+              "displayText": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 512
+              },
+              "cefrEstimate": {
+                "enum": [
+                  null,
+                  "A1",
+                  "A2",
+                  "B1",
+                  "B2",
+                  "C1",
+                  "C2"
+                ]
+              },
+              "meaningZhTw": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 4000
+              },
+              "explanationZhTw": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 12000
+              },
+              "occurrences": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 5000,
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "sentenceId": {
+                      "type": "string"
+                    },
+                    "matchedText": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "matchIndex": {
+                      "type": "integer",
+                      "minimum": 0
+                    }
+                  },
+                  "required": [
+                    "sentenceId",
+                    "matchedText"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              "generatedExamples": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "english": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 4000
+                    },
+                    "zhTw": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 4000
+                    }
+                  },
+                  "required": [
+                    "english",
+                    "zhTw"
+                  ],
+                  "additionalProperties": false
+                },
+                "minItems": 0,
+                "maxItems": 20
+              },
+              "kind": {
+                "enum": [
+                  "vocabulary"
+                ]
+              },
+              "subtype": {
+                "enum": [
+                  "word"
+                ]
+              },
+              "details": {
+                "type": "object",
+                "properties": {
+                  "lemma": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 256
+                  },
+                  "partOfSpeech": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 64
+                  },
+                  "sense": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 512
+                  },
+                  "ipa": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 256
+                  },
+                  "collocations": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 512
+                    },
+                    "minItems": 0,
+                    "maxItems": 30
+                  },
+                  "wordFamily": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 512
+                    },
+                    "minItems": 0,
+                    "maxItems": 30
+                  }
+                },
+                "required": [
+                  "lemma",
+                  "partOfSpeech",
+                  "sense",
+                  "collocations",
+                  "wordFamily"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "required": [
+              "key",
+              "displayText",
+              "cefrEstimate",
+              "meaningZhTw",
+              "explanationZhTw",
+              "occurrences",
+              "generatedExamples",
+              "kind",
+              "subtype",
+              "details"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "key": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 512
+              },
+              "displayText": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 512
+              },
+              "cefrEstimate": {
+                "enum": [
+                  null,
+                  "A1",
+                  "A2",
+                  "B1",
+                  "B2",
+                  "C1",
+                  "C2"
+                ]
+              },
+              "meaningZhTw": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 4000
+              },
+              "explanationZhTw": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 12000
+              },
+              "occurrences": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 5000,
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "sentenceId": {
+                      "type": "string"
+                    },
+                    "matchedText": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "matchIndex": {
+                      "type": "integer",
+                      "minimum": 0
+                    }
+                  },
+                  "required": [
+                    "sentenceId",
+                    "matchedText"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              "generatedExamples": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "english": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 4000
+                    },
+                    "zhTw": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 4000
+                    }
+                  },
+                  "required": [
+                    "english",
+                    "zhTw"
+                  ],
+                  "additionalProperties": false
+                },
+                "minItems": 0,
+                "maxItems": 20
+              },
+              "kind": {
+                "enum": [
+                  "expression"
+                ]
+              },
+              "subtype": {
+                "enum": [
+                  "idiom",
+                  "phrasalVerb",
+                  "collocation",
+                  "fixedExpression",
+                  "discourseMarker",
+                  "pattern"
+                ]
+              },
+              "details": {
+                "type": "object",
+                "properties": {
+                  "usage": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 4000
+                  },
+                  "alternatives": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 512
+                    },
+                    "minItems": 0,
+                    "maxItems": 30
+                  }
+                },
+                "required": [
+                  "usage",
+                  "alternatives"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "required": [
+              "key",
+              "displayText",
+              "cefrEstimate",
+              "meaningZhTw",
+              "explanationZhTw",
+              "occurrences",
+              "generatedExamples",
+              "kind",
+              "subtype",
+              "details"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "key": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 512
+              },
+              "displayText": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 512
+              },
+              "cefrEstimate": {
+                "enum": [
+                  null,
+                  "A1",
+                  "A2",
+                  "B1",
+                  "B2",
+                  "C1",
+                  "C2"
+                ]
+              },
+              "meaningZhTw": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 4000
+              },
+              "explanationZhTw": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 12000
+              },
+              "occurrences": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 5000,
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "sentenceId": {
+                      "type": "string"
+                    },
+                    "matchedText": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "matchIndex": {
+                      "type": "integer",
+                      "minimum": 0
+                    }
+                  },
+                  "required": [
+                    "sentenceId",
+                    "matchedText"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              "generatedExamples": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "english": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 4000
+                    },
+                    "zhTw": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 4000
+                    }
+                  },
+                  "required": [
+                    "english",
+                    "zhTw"
+                  ],
+                  "additionalProperties": false
+                },
+                "minItems": 0,
+                "maxItems": 20
+              },
+              "kind": {
+                "enum": [
+                  "grammar"
+                ]
+              },
+              "subtype": {
+                "enum": [
+                  "rule",
+                  "structure",
+                  "tense",
+                  "clause",
+                  "pattern"
+                ]
+              },
+              "details": {
+                "type": "object",
+                "properties": {
+                  "rule": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 4000
+                  },
+                  "structure": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 4000
+                  },
+                  "rewrite": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 4000
+                  },
+                  "commonMistakes": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "english": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 4000
+                        },
+                        "zhTw": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 4000
+                        }
+                      },
+                      "required": [
+                        "english",
+                        "zhTw"
+                      ],
+                      "additionalProperties": false
+                    },
+                    "minItems": 0,
+                    "maxItems": 20
+                  }
+                },
+                "required": [
+                  "rule",
+                  "structure",
+                  "rewrite",
+                  "commonMistakes"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "required": [
+              "key",
+              "displayText",
+              "cefrEstimate",
+              "meaningZhTw",
+              "explanationZhTw",
+              "occurrences",
+              "generatedExamples",
+              "kind",
+              "subtype",
+              "details"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "key": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 512
+              },
+              "displayText": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 512
+              },
+              "cefrEstimate": {
+                "enum": [
+                  null,
+                  "A1",
+                  "A2",
+                  "B1",
+                  "B2",
+                  "C1",
+                  "C2"
+                ]
+              },
+              "meaningZhTw": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 4000
+              },
+              "explanationZhTw": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 12000
+              },
+              "occurrences": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 5000,
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "sentenceId": {
+                      "type": "string"
+                    },
+                    "matchedText": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "matchIndex": {
+                      "type": "integer",
+                      "minimum": 0
+                    }
+                  },
+                  "required": [
+                    "sentenceId",
+                    "matchedText"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              "generatedExamples": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "english": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 4000
+                    },
+                    "zhTw": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 4000
+                    }
+                  },
+                  "required": [
+                    "english",
+                    "zhTw"
+                  ],
+                  "additionalProperties": false
+                },
+                "minItems": 0,
+                "maxItems": 20
+              },
+              "kind": {
+                "enum": [
+                  "sentenceAnalysis"
+                ]
+              },
+              "subtype": {
+                "enum": [
+                  "complexSentence"
+                ]
+              },
+              "details": {
+                "type": "object",
+                "properties": {
+                  "mainClause": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 4000
+                  },
+                  "steps": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "text": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 4000
+                        },
+                        "explanationZhTw": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 4000
+                        }
+                      },
+                      "required": [
+                        "text",
+                        "explanationZhTw"
+                      ],
+                      "additionalProperties": false
+                    },
+                    "minItems": 1,
+                    "maxItems": 30
+                  }
+                },
+                "required": [
+                  "mainClause",
+                  "steps"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "required": [
+              "key",
+              "displayText",
+              "cefrEstimate",
+              "meaningZhTw",
+              "explanationZhTw",
+              "occurrences",
+              "generatedExamples",
+              "kind",
+              "subtype",
+              "details"
+            ],
+            "additionalProperties": false
+          }
+        ]
+      }
+    }
+  }
+}
