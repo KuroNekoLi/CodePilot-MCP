@@ -267,11 +267,29 @@ test("MCP memory tool contracts return the same not-found error for unknown or c
   assert.ok(getDatabasePath().startsWith(scratch));
   const transport = new StdioClientTransport({
     command: process.execPath, args: [resolve("dist/index.js")], cwd: process.cwd(),
-    env: { ...process.env as Record<string, string>, CODEPILOT_DATA_DIR: process.env.CODEPILOT_DATA_DIR!, CODEPILOT_MCP_PROTOCOL_DIAGNOSTICS: "0" }, stderr: "pipe",
+    env: { ...process.env as Record<string, string>, CODEPILOT_DATA_DIR: process.env.CODEPILOT_DATA_DIR!, CODEPILOT_MCP_PROTOCOL_DIAGNOSTICS: "0", CODEPILOT_MEMORY_SEMANTIC: "disabled", CODEPILOT_MEMORY_LEXICAL_V2: "1" }, stderr: "pipe",
   });
   const client = new Client({ name: "memory-lexical-test", version: "1" });
   try {
     await client.connect(transport);
+    // Assert host discovery as well as direct invocation.
+    const { tools } = await client.listTools();
+    const queryTool = tools.find(tool => tool.name === "memory_query");
+    assert.ok(queryTool);
+    const schema = queryTool.inputSchema as { properties?: Record<string, unknown>; required?: string[] };
+    for (const name of ["project_id", "query", "limit", "mode", "query_expansions", "detail"]) {
+      assert.ok(schema.properties?.[name], "memory_query schema missing " + name);
+    }
+    assert.deepEqual(new Set(schema.required), new Set(["project_id", "query"]));
+    const getTool = tools.find(tool => tool.name === "memory_get");
+    assert.ok(getTool);
+    assert.ok(getTool.inputSchema.properties?.memory_id);
+    assert.ok(tools.some(tool => tool.name === "memory_review_candidates"));
+    const compatible = await client.callTool({ name: "memory_query", arguments: { project_id: project, query: "LedgerKeeper", limit: 1 } });
+    assert.equal(compatible.isError, undefined);
+    assert.deepEqual((compatible.structuredContent as { data: { memories: Array<{ memory_id: string }> } }).data.memories.map(row => row.memory_id), [id]);
+    const tooManyExpansions = await client.callTool({ name: "memory_query", arguments: { project_id: project, query: "LedgerKeeper", mode: "auto", query_expansions: ["one", "two", "three", "four"] } });
+    assert.equal(tooManyExpansions.isError, true);
     const hit = await client.callTool({ name: "memory_query", arguments: { project_id: project, query: "LedgerKeeper", mode: "lexical", detail: "summary" } });
     assert.equal(hit.isError, undefined);
     assert.deepEqual((hit.structuredContent as { data: { memories: Array<{ memory_id: string }> } }).data.memories.map((row) => row.memory_id), [id]);
