@@ -29,6 +29,27 @@ const states = new WeakMap<
     capture?: { x: number; y: number; width: number; height: number };
   }
 >();
+export function desktopScreenshotTarget(session: Session) {
+  const state = states.get(session),
+    window = state?.window,
+    bounds = state?.capture;
+  if (
+    !window ||
+    !bounds ||
+    !Number.isSafeInteger(window.id) ||
+    window.id <= 0
+  )
+    return undefined;
+  return {
+    windowId: window.id as number,
+    bounds: {
+      x: Number(bounds.x),
+      y: Number(bounds.y),
+      width: Number(bounds.width),
+      height: Number(bounds.height),
+    },
+  };
+}
 const text = (r: CallToolResult) =>
   r.content
     .filter((c) => c.type === "text")

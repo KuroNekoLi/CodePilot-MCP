@@ -7,7 +7,7 @@ import {getDataDirectory} from '../storage.js';
 import {requireProjectWriteAccess} from '../workspace/registry.js';
 export type GitOperation='unstage'|'branch_create'|'branch_switch'|'branch_delete'|'tag_create'|'tag_delete'|'stash_push'|'stash_apply'|'stash_drop'|'fetch'|'pull_ff'|'push';
 export type GitOperationInput={operation:GitOperation;name?:string|undefined;ref?:string|undefined;remote?:string|undefined;paths?:string[]|undefined;message?:string|undefined};
-type Plan={id:string;project_id:string;created:number;state:'pending'|'executing'|'applied'|'failed';input:GitOperationInput;args:string[];baseline:string;summary:Record<string,unknown>;target_sha?:string;remote_url_hash?:string;remote_sha?:string};
+type Plan={id:string;project_id:string;repository_path?:string;created:number;state:'pending'|'executing'|'applied'|'failed';input:GitOperationInput;args:string[];baseline:string;summary:Record<string,unknown>;target_sha?:string;remote_url_hash?:string;remote_sha?:string};
 const digest=(s:string|Buffer)=>createHash('sha256').update(s).digest('hex');
 function file(id:string){if(!/^gitop_[a-f0-9]{32}$/.test(id))throw new Error('GIT_PROPOSAL_INVALID');return resolve(getDataDirectory(),'git-operations',id+'.json');}
 async function save(plan:Plan){const f=file(plan.id);await mkdir(dirname(f),{recursive:true,mode:0o700});const t=f+'.'+randomUUID()+'.tmp';await writeFile(t,JSON.stringify(plan),{mode:0o600,flag:'wx'});await rename(t,f);}
@@ -19,8 +19,8 @@ function cleanWorktree(root:string){if(git(root,['status','--porcelain=v1','-z',
 function remote(root:string,name:string|undefined){const names=git(root,['remote']).toString().trim().split('\n');if(!name||name.startsWith('-')||!names.includes(name))throw new Error('GIT_REMOTE_REQUIRED');return name;}
 function remoteHash(root:string,name:string){const urls=[git(root,['remote','get-url','--all',name]).toString(),git(root,['remote','get-url','--push','--all',name]).toString()];for(const url of urls.join('\n').split('\n').filter(Boolean)){if(/[\x00-\x1f\x7f]/.test(url)||(/^[a-z][\w+.-]*:/i.test(url)&&! /^(https?|ssh|git|file):/i.test(url)&&! /^[^@\s]+@[^:]+:/.test(url)&&! /^[a-z]:[\\/]/i.test(url)))throw new Error('GIT_REMOTE_PROTOCOL_DENIED');}return digest(JSON.stringify(urls));}
 function remoteBranch(root:string,name:string,branchName:string){return git(root,['ls-remote','--refs',name,'refs/heads/'+branchName]).toString().split(/\s/)[0]??'';}
-export async function previewGitOperation(project:string,input:GitOperationInput){
- const root=await projectRoot(project);await requireProjectWriteAccess(project);
+export async function previewGitOperation(project:string,input:GitOperationInput,repositoryPath="."){
+ const root=await projectRoot(project,repositoryPath);await requireProjectWriteAccess(project);
  const args:string[]=[];const summary:Record<string,unknown>={operation:input.operation};let target:string|undefined,remoteSha:string|undefined,remoteUrlHash:string|undefined;
  switch(input.operation){
  case 'unstage':{if(!input.paths?.length||input.paths.length>100)throw new Error('GIT_PATHS_REQUIRED');const paths=input.paths.map(normalizeGitPath);args.push('restore','--staged','--source=HEAD','--',...paths);summary.paths=paths;summary.worktree_preserved=true;break;}
@@ -35,11 +35,11 @@ export async function previewGitOperation(project:string,input:GitOperationInput
  case 'pull_ff':case 'push':{cleanWorktree(root);const name=remote(root,input.remote),branchName=branch(root,input.name);const current=git(root,['symbolic-ref','--short','HEAD']).toString().trim();if(current!==branchName)throw new Error('GIT_CURRENT_BRANCH_REQUIRED');remoteUrlHash=remoteHash(root,name);remoteSha=remoteBranch(root,name,branchName);args.push(...(input.operation==='push'?['push','--porcelain','--no-verify','--recurse-submodules=no',name,'refs/heads/'+branchName+':refs/heads/'+branchName]:['pull','--ff-only','--no-rebase','--no-tags','--recurse-submodules=no',name,branchName]));summary.remote=name;summary.branch=branchName;summary.remote_sha=remoteSha;summary.local_sha=currentHead(root);summary.force=false;break;}
  default:throw new Error('GIT_OPERATION_UNSUPPORTED');
  }
- const plan:Plan={id:'gitop_'+randomUUID().replaceAll('-',''),project_id:project,created:Date.now(),state:'pending',input,args,baseline:snapshot(root),summary,...(target?{target_sha:target}:{}),...(remoteUrlHash?{remote_url_hash:remoteUrlHash}:{}),...(remoteSha!==undefined?{remote_sha:remoteSha}:{})};await save(plan);return {proposal_id:plan.id,project_id:project,status:'preview',summary,head_sha:currentHead(root),expires_in_seconds:600};
+ const plan:Plan={id:'gitop_'+randomUUID().replaceAll('-',''),project_id:project,repository_path:repositoryPath,created:Date.now(),state:'pending',input,args,baseline:snapshot(root),summary,...(target?{target_sha:target}:{}),...(remoteUrlHash?{remote_url_hash:remoteUrlHash}:{}),...(remoteSha!==undefined?{remote_sha:remoteSha}:{})};await save(plan);return {proposal_id:plan.id,project_id:project,status:'preview',summary,head_sha:currentHead(root),expires_in_seconds:600};
 }
 export async function readGitOperation(id:string,project:string){const plan=JSON.parse(await readFile(file(id),'utf8')) as Plan;if(plan.project_id!==project)throw new Error('GIT_PROJECT_MISMATCH');if(Date.now()-plan.created>600000)throw new Error('GIT_PROPOSAL_EXPIRED');if(plan.state!=='pending')throw new Error('GIT_PROPOSAL_NOT_PENDING');return plan;}
 export async function applyGitOperation(id:string,project:string){
- const plan=await readGitOperation(id,project);await requireProjectWriteAccess(project);const root=await projectRoot(project);
+ const plan=await readGitOperation(id,project);await requireProjectWriteAccess(project);const root=await projectRoot(project,plan.repository_path);
  const lockPath=resolve(getDataDirectory(),'git-operations',digest(root)+'.lock');const lock=await open(lockPath,'wx',0o600).catch(()=>{throw new Error('GIT_OPERATION_BUSY');});
  try{
  if(snapshot(root)!==plan.baseline)throw new Error('GIT_STATE_CHANGED');

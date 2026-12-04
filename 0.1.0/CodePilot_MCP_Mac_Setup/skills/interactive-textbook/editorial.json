@@ -1,0 +1,422 @@
+{
+  "prerequisites": {
+    "10": [
+      7,
+      9
+    ],
+    "11": [
+      7,
+      10
+    ],
+    "12": [
+      6,
+      7,
+      8,
+      9
+    ],
+    "13": [
+      1,
+      5
+    ],
+    "14": [
+      13
+    ],
+    "15": [
+      5,
+      13,
+      14
+    ],
+    "16": [
+      13
+    ],
+    "17": [
+      15,
+      16
+    ],
+    "18": [
+      13,
+      14,
+      15,
+      17
+    ],
+    "19": [
+      3,
+      4,
+      15
+    ],
+    "20": [
+      4,
+      19
+    ],
+    "21": [
+      14,
+      15,
+      19,
+      20
+    ],
+    "22": [
+      19
+    ],
+    "23": [
+      21,
+      22
+    ],
+    "24": [
+      20,
+      22,
+      23
+    ],
+    "25": [
+      5,
+      15,
+      24
+    ],
+    "26": [
+      4,
+      25
+    ],
+    "27": [
+      25,
+      26
+    ],
+    "28": [
+      7,
+      8,
+      12,
+      25
+    ],
+    "29": [
+      19,
+      21,
+      24,
+      25
+    ],
+    "30": [
+      22,
+      23,
+      29
+    ],
+    "31": [
+      6,
+      17
+    ],
+    "32": [
+      16,
+      31
+    ],
+    "33": [
+      19,
+      20,
+      31
+    ],
+    "34": [
+      9,
+      12,
+      33
+    ],
+    "35": [
+      18,
+      28,
+      30,
+      32
+    ],
+    "36": [
+      18,
+      27,
+      28,
+      30,
+      34,
+      35
+    ],
+    "02": [
+      1
+    ],
+    "03": [
+      1,
+      2
+    ],
+    "04": [
+      3
+    ],
+    "05": [
+      1,
+      4
+    ],
+    "06": [
+      2,
+      5
+    ],
+    "07": [
+      5,
+      6
+    ],
+    "08": [
+      4,
+      5
+    ],
+    "09": [
+      5,
+      6
+    ]
+  },
+  "studies": {
+    "NIA_01": {
+      "summary": "先掌握誰擁有資料，再理解資料如何流到 UI。UI、Data、選用的 Domain 層與 Gradle module 不是同一個分類；依賴方向和執行時資料流也不同。",
+      "steps": [
+        "從 ForYouScreen 的 route / presentation 找出 state 與 callback 的分界。",
+        "沿 ForYouViewModel → UserNewsResourceRepository → NewsRepository / UserDataRepository 追查讀取。",
+        "從收藏 callback 反向追蹤 UserData 更新、Flow 重新組合與畫面。",
+        "對照 Hilt binding 與 module graph；本章是靜態研究，不是完整 App 實測。"
+      ],
+      "sim": "architecture",
+      "quiz": [
+        {
+          "q": "何者應封裝本機與遠端資料規則？",
+          "options": [
+            "Screen",
+            "Repository",
+            "NavKey"
+          ],
+          "answer": 1,
+          "why": "Repository 提供應用層級資料契約，畫面不直接依賴 DAO 或 Retrofit。",
+          "sourceSection": 3
+        },
+        {
+          "q": "依賴箭頭與執行時資料流是否等同？",
+          "options": [
+            "是",
+            "否"
+          ],
+          "answer": 1,
+          "why": "事件向下、狀態向上；編譯期依賴另有方向。",
+          "sourceSection": 2
+        },
+        {
+          "q": "Domain Layer 在 Android 官方架構中必須存在嗎？",
+          "options": [
+            "所有 App 都必須",
+            "依複雜度與重用需求選用"
+          ],
+          "answer": 1,
+          "why": "原始教材指出 Domain 是選用層。",
+          "sourceSection": 2
+        }
+      ]
+    },
+    "NIA_04": {
+      "summary": "將 Flow 的生產、消費、共享、scope 與停止策略分開。掌握 StateFlow 的最新狀態契約，而不是把 Flow 當背景執行緒。",
+      "steps": [
+        "先比較 cold builder 的兩次 collect 與共享 upstream。",
+        "查看 ForYou 的 stateIn 與 WhileSubscribed timeout。",
+        "辨識 combine、zip、flatMapLatest 的不同契約。",
+        "以 18/18 standalone Kotlin JVM 實驗對照原始碼，不當成完整 Android Runtime。"
+      ],
+      "sim": "flow",
+      "quiz": [
+        {
+          "q": "兩個 collector 收集同一 cold flow，builder 預設執行幾次？",
+          "options": [
+            "一次",
+            "兩次",
+            "零次"
+          ],
+          "answer": 1,
+          "why": "cold builder 每次收集啟動自己的上游。",
+          "sourceSection": 3
+        },
+        {
+          "q": "StateFlow 是否保證慢 collector 收到所有中間值？",
+          "options": [
+            "保證",
+            "不保證，可能合併更新"
+          ],
+          "answer": 1,
+          "why": "StateFlow 表達最新狀態且具有 equals conflation。",
+          "sourceSection": 3
+        },
+        {
+          "q": "WhileSubscribed 管理什麼？",
+          "options": [
+            "共享上游的啟停策略",
+            "強制切換 IO thread"
+          ],
+          "answer": 0,
+          "why": "共享策略與 dispatcher 是不同概念。",
+          "sourceSection": 3
+        }
+      ]
+    },
+    "NIA_20": {
+      "summary": "Composition identity、Activity Lifecycle、Coroutine Job 與 shared upstream 是四個不同邊界。Effect key 改變與離開 Composition 都可能造成取消。",
+      "steps": [
+        "進入 Composition 並啟動 key=A 的 LaunchedEffect。",
+        "重組但 key 不變，再切換 key=B，觀察 cancel/start。",
+        "對照 DisposableEffect cleanup、rememberUpdatedState 與 lifecycle-aware collection。",
+        "閱讀最終 36/36 報告：21 regression +15 new，區分原始邊界與 fixture。"
+      ],
+      "sim": "effect",
+      "quiz": [
+        {
+          "q": "LaunchedEffect(Unit) 是否保證整個 App 只執行一次？",
+          "options": [
+            "是",
+            "否，依 Composition instance"
+          ],
+          "answer": 1,
+          "why": "離開再進入時會建立新的 Effect。",
+          "sourceSection": 2
+        },
+        {
+          "q": "Effect key 改變時？",
+          "options": [
+            "舊 job 取消，啟動新 job",
+            "只更新文字，不取消 job"
+          ],
+          "answer": 0,
+          "why": "此行為由真實 Compose fixture 驗證。",
+          "sourceSection": 3
+        },
+        {
+          "q": "STOP 取消 collector 是否等於 upstream 立即停止？",
+          "options": [
+            "是",
+            "否，取決於共享策略及 scope"
+          ],
+          "answer": 1,
+          "why": "WhileSubscribed timeout 等是另一層。",
+          "sourceSection": 2
+        }
+      ]
+    },
+    "NIA_24": {
+      "summary": "把使用者互動看成資料契約、事件責任、生命週期與 OS 行為。原始 Undo 風險是真實 characterization，不是已修正的 bug。",
+      "steps": [
+        "用 stable key 比較列表重排，辨識 scroll anchor 與 index。",
+        "移除 1、再移除 2、Undo：觀察單一 Boolean 與 latest ID。",
+        "分別追查 StandardTestDispatcher、延遲 fake write；勿推論正式 DataStore 競態。",
+        "對照實際 IME 528px、字高36→63px、權限拒絕後 rationale；區分樣本與完整無障礙驗收。"
+      ],
+      "sim": "undo",
+      "quiz": [
+        {
+          "q": "原始同一 Snackbar 期間移除1再移除2，Undo 恢復哪個？",
+          "options": [
+            "1",
+            "2",
+            "兩個"
+          ],
+          "answer": 1,
+          "why": "原始 Screen/VM 實測同一請求且 lastRemovedBookmarkId 被覆寫。",
+          "sourceSection": 3
+        },
+        {
+          "q": "24dp ordinary padding 加24dp inset，正確 consume 後 child top？",
+          "options": [
+            "48dp",
+            "24dp"
+          ],
+          "answer": 1,
+          "why": "已消費 padding 不會再被同方向 inset 重複加入。",
+          "sourceSection": 3
+        },
+        {
+          "q": "40dp semantics bounds 是否證明只有40dp hitbox？",
+          "options": [
+            "是",
+            "否"
+          ],
+          "answer": 1,
+          "why": "原始 Toggle 左界外2dp 實際觸控成功，但尚未完整量測所有方向。",
+          "sourceSection": 3
+        }
+      ]
+    }
+  },
+  "glossary": [
+    [
+      "UDF",
+      "事件向 state owner 傳遞，UI 依狀態渲染。",
+      "NIA_03"
+    ],
+    [
+      "SSOT",
+      "資料由唯一權威來源提供；不是每個畫面各存一份真相。",
+      "NIA_01"
+    ],
+    [
+      "Repository",
+      "提供資料契約並封裝資料來源及相關規則。",
+      "NIA_05"
+    ],
+    [
+      "Cold Flow",
+      "每次 collector 啟動自己的上游 builder。",
+      "NIA_04"
+    ],
+    [
+      "StateFlow",
+      "有初始值及最新 value 的 hot flow，會合併相等更新。",
+      "NIA_04"
+    ],
+    [
+      "Room",
+      "SQLite 的 Android 持久化抽象，支援可觀察查詢。",
+      "NIA_07"
+    ],
+    [
+      "DataStore",
+      "以 Flow 暴露資料並提供交易式更新的資料儲存方案。",
+      "NIA_08"
+    ],
+    [
+      "Hilt",
+      "建立 Dagger dependency graph 的 Android 整合框架。",
+      "NIA_15"
+    ],
+    [
+      "State Hoisting",
+      "將狀態及事件所有權移往適當的上層。",
+      "NIA_19"
+    ],
+    [
+      "LaunchedEffect",
+      "由 Composition identity 與 key 管理 coroutine 的 effect。",
+      "NIA_20"
+    ],
+    [
+      "NavEntry",
+      "Navigation3 的 key 對應的內容及 metadata。",
+      "NIA_21"
+    ],
+    [
+      "CompositionLocal",
+      "在 Composition subtree 提供環境值。",
+      "NIA_22"
+    ],
+    [
+      "WindowAdaptiveInfo",
+      "視窗尺寸與姿態的 adaptive 資訊。",
+      "NIA_23"
+    ],
+    [
+      "Semantics",
+      "提供輔助技術與 UI 測試使用的語意資訊。",
+      "NIA_24"
+    ],
+    [
+      "Insets",
+      "描述系統列、IME 等區域對視窗內容的影響。",
+      "NIA_24"
+    ],
+    [
+      "Fake",
+      "可控的替代實作；與真實實作的契約一致性需要驗證。",
+      "NIA_25"
+    ],
+    [
+      "TestDispatcher",
+      "讓 coroutine 排程與虛擬時間可控的測試 dispatcher。",
+      "NIA_26"
+    ]
+  ]
+}

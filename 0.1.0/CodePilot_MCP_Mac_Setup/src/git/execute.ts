@@ -7,12 +7,13 @@ export async function executeGitMutation(
   project: string,
   kind: "stage" | "commit" | "operation",
   id: string,
+  repositoryPath = ".",
 ) {
   const result = await runOwnedProcess(
     process.execPath,
     [fileURLToPath(new URL("./worker.js", import.meta.url)), kind, project, id],
     {
-      cwd: await projectRoot(project),
+      cwd: await projectRoot(project, repositoryPath),
       timeout: 120000,
       ...(currentTrustSignal() ? { signal: currentTrustSignal()! } : {}),
       env: {

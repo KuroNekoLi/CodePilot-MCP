@@ -25,7 +25,8 @@ import {
 } from "./config.js";
 import { Sessions, type Session, type Scope } from "./sessions.js";
 import { forwardResult, resultJson } from "./forward.js";
-import { guardCall, filterResult } from "./guards.js";
+import { desktopScreenshotTarget, guardCall, filterResult } from "./guards.js";
+import { captureScopedWindow } from "./native-screenshot.js";
 export type Handle = {
   config: AdapterConfig;
   digest: string;
@@ -379,7 +380,31 @@ export class AdapterManager {
       const upstream = rule.upstream ?? tool;
       const guarded = await guardCall(h.config, session, upstream, args, raw);
       await this.sessions.require(project, sessionId, effect);
-      const result = await raw(upstream, guarded);
+      const screenshotTarget =
+        id === "mac" &&
+        h.config.kind === "desktop" &&
+        upstream === "screenshot" &&
+        guarded.mode === "window"
+          ? desktopScreenshotTarget(session)
+          : undefined;
+      if (
+        id === "mac" &&
+        h.config.kind === "desktop" &&
+        upstream === "screenshot" &&
+        guarded.mode === "window" &&
+        !screenshotTarget
+      )
+        throw new Error("MCP_SCREENSHOT_WINDOW_UNVERIFIED");
+      // Keep scoped window capture on the same macOS screencapture backend
+      // used by check_permissions; the upstream helper uses a separate Swift binary.
+      const result = screenshotTarget
+        ? await captureScopedWindow(
+            screenshotTarget.windowId,
+            screenshotTarget.bounds,
+            Number(guarded.max_dimension ?? 1280),
+            combined,
+          )
+        : await raw(upstream, guarded);
       const filtered = await filterResult(
         h.config,
         session,

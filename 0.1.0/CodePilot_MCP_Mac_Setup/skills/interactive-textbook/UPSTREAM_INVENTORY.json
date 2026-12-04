@@ -1,0 +1,96 @@
+{
+  "commit": "f2093782a2da476640209b458f8620a0b051d76f",
+  "activeSkills": [
+    {
+      "name": "add-xapi-events-to-microsim",
+      "path": "skills/add-xapi-events-to-microsim/SKILL.md",
+      "sha256": "485cf4f03b8ad6d64615025d0271c315ebfad4661e8a64336ef6122acdb3ae6a"
+    },
+    {
+      "name": "arxiv-paper-generator",
+      "path": "skills/arxiv-paper-generator/SKILL.md",
+      "sha256": "29a615cecf7947b90215225ce0b4456bed760560cf42ef6c38124ed46393ecc3"
+    },
+    {
+      "name": "book-chapter-generator",
+      "path": "skills/book-chapter-generator/SKILL.md",
+      "sha256": "ef9946b77916dfb1641192dca86d9e0b99da9ae97cfac2a3ce76cf2091920663"
+    },
+    {
+      "name": "book-installer",
+      "path": "skills/book-installer/SKILL.md",
+      "sha256": "233ce7cd888e1c14d28207594cecb1b2eb132bb6b78cd8d7ccc6f55594f609ef"
+    },
+    {
+      "name": "book-media-generator",
+      "path": "skills/book-media-generator/SKILL.md",
+      "sha256": "adb14a545ace9bd83d9159e13e4cda46a86f46cd3f425aff9522e16def2752f2"
+    },
+    {
+      "name": "book-publisher",
+      "path": "skills/book-publisher/SKILL.md",
+      "sha256": "d09fb14e8ca656e295f36b186d0f5108a832c84d52d4aefe4fe406fa6fcfbca9"
+    },
+    {
+      "name": "chapter-content-generator",
+      "path": "skills/chapter-content-generator/SKILL.md",
+      "sha256": "9dc88f885614b7a215b05dcdfe82a89534bee565daac2cbea22714036e53d88a"
+    },
+    {
+      "name": "course-description-analyzer",
+      "path": "skills/course-description-analyzer/SKILL.md",
+      "sha256": "15dcb55ad618cd72d3765fa5b2cf509309d9a1d6716fff3bddeca82cb7017f24"
+    },
+    {
+      "name": "docx-to-web-publisher",
+      "path": "skills/docx-to-web-publisher/SKILL.md",
+      "sha256": "f5ace31161bb9d7e38c0a6d4649a1daf7257ceafd638200d9d4290c8404ec165"
+    },
+    {
+      "name": "faq-generator",
+      "path": "skills/faq-generator/SKILL.md",
+      "sha256": "c1b7b990b87ae061b2f94972a6e9bc553740c3dea6d2b0cf8cd314f8f78b7268"
+    },
+    {
+      "name": "glossary-generator",
+      "path": "skills/glossary-generator/SKILL.md",
+      "sha256": "4f5d02a093947d96da72eab13926860ef1511a29f60f1ad63eda15f7a72e5761"
+    },
+    {
+      "name": "learning-graph-generator",
+      "path": "skills/learning-graph-generator/SKILL.md",
+      "sha256": "0b35115d4a1eee7f331270602d517b1100cc4218508d3ccaeeb46e7de7e61ee5"
+    },
+    {
+      "name": "linkedin-article",
+      "path": "skills/linkedin-article/SKILL.md",
+      "sha256": "f62c9b8419d8886cacc30bd2e0251f15e38f8f14ba5c3b9e845b0c0023e0a01d"
+    },
+    {
+      "name": "linkedin-post",
+      "path": "skills/linkedin-post/SKILL.md",
+      "sha256": "976d3e8ecf5fe062dd9ee1e0ab38850ecbf5de8a7ef2181f282f213591b98700"
+    },
+    {
+      "name": "microsim-generator",
+      "path": "skills/microsim-generator/SKILL.md",
+      "sha256": "8e9f92ef4b1b43001ff79c8ff376cd976db614e694218633ae2653a8f51ef49c"
+    },
+    {
+      "name": "microsim-utils",
+      "path": "skills/microsim-utils/SKILL.md",
+      "sha256": "960b9775b67229a1802ec23608bde1b2f33fbe3ecb4f3f3bee256a13bfb99273"
+    },
+    {
+      "name": "quiz-generator",
+      "path": "skills/quiz-generator/SKILL.md",
+      "sha256": "7631f214f52080e8ac3cd1dcc6e751f9ca504d21d07a4283a11bf628fae6a20b"
+    },
+    {
+      "name": "reference-generator",
+      "path": "skills/reference-generator/SKILL.md",
+      "sha256": "e6c4494fcc7842e300f15548719af27249d18bacb283797985d630be22587f6e"
+    }
+  ],
+  "licenseObservation": "README declares CC BY-NC-SA 4.0; no root LICENSE; no upstream code copied"
+}

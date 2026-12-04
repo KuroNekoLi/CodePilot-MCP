@@ -12,6 +12,7 @@ type GitProposal = {
   proposal_id: string;
   kind: "stage" | "commit";
   project_id: string;
+  repository_path?: string;
   created_at: string;
   head_sha: string;
   index_hash: string;
@@ -74,19 +75,31 @@ export function git(projectRoot: string, args: string[], input?: Buffer): Buffer
   return result.stdout ?? Buffer.alloc(0);
 }
 
-export async function projectRoot(projectId: string): Promise<string> {
+function within(root: string, candidate: string): boolean {
+  const rel = relative(root, candidate);
+  return rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
+}
+
+export async function projectRoot(projectId: string, repositoryPath = "."): Promise<string> {
   const project = await getApprovedProject(projectId);
   const root = await realpath(project.canonical_root);
   if (root !== project.canonical_root) throw new Error("PROJECT_ROOT_MISMATCH");
+  if (!repositoryPath || isAbsolute(repositoryPath) || repositoryPath.includes("\\") || repositoryPath.split("/").some((part) => part === ".." || part === "")) {
+    if (repositoryPath !== ".") throw new Error("GIT_REPOSITORY_PATH_INVALID");
+  }
+  let candidate: string;
+  try { candidate = await realpath(resolve(root, repositoryPath)); }
+  catch { throw new Error("GIT_REPOSITORY_PATH_INVALID"); }
+  if (!within(root, candidate)) throw new Error("GIT_REPOSITORY_OUTSIDE_PROJECT");
   try {
-    const gitRoot = await realpath(git(root, ["rev-parse", "--show-toplevel"]).toString("utf8").trim());
-    if (gitRoot !== root) throw new Error("GIT_ROOT_MISMATCH");
+    const gitRoot = await realpath(git(candidate, ["rev-parse", "--show-toplevel"]).toString("utf8").trim());
+    if (gitRoot !== candidate) throw new Error("GIT_ROOT_MISMATCH");
   }
   catch (error) {
     if (error instanceof Error && error.message === "GIT_ROOT_MISMATCH") throw error;
     throw new Error("NOT_A_GIT_REPOSITORY");
   }
-  return root;
+  return candidate;
 }
 
 export function currentHead(root: string): string {
@@ -95,8 +108,8 @@ export function currentHead(root: string): string {
 }
 export function currentIndexHash(root: string): string { return sha256(git(root, ["ls-files", "--stage", "-z"])); }
 
-export async function gitStatus(projectId: string) {
-  const root = await projectRoot(projectId);
+export async function gitStatus(projectId: string, repositoryPath = ".") {
+  const root = await projectRoot(projectId, repositoryPath);
   const raw = git(root, ["status", "--porcelain=v1", "--branch", "--untracked-files=all", "-z"]).toString("utf8");
   const records = raw.split("\0").filter(Boolean);
   const branch = records[0]?.startsWith("## ") ? clean(records.shift()!.slice(3)) : "(unknown)";
@@ -105,8 +118,8 @@ export async function gitStatus(projectId: string) {
   return { project_id: projectId, branch, files: all.slice(0,500), head_sha: currentHead(root), truncated: all.length > 500 };
 }
 
-export async function gitDiff(projectId: string) {
-  const root = await projectRoot(projectId);
+export async function gitDiff(projectId: string, repositoryPath = ".") {
+  const root = await projectRoot(projectId, repositoryPath);
   const unstaged = clean(git(root, ["diff", "--no-ext-diff", "--no-textconv", "--unified=3", "--"]).toString("utf8"));
   const staged = clean(git(root, ["diff", "--cached", "--no-ext-diff", "--no-textconv", "--unified=3", "--"]).toString("utf8"));
   checkDiff(unstaged + staged);
@@ -172,14 +185,9 @@ async function stageFilePreview(root: string, path: string): Promise<{ file: Sta
   return { file: { path: normalized, expected_hash: current ? sha256(current) : null, mode: current ? mode ?? "100644" : "delete" }, diff };
 }
 
-function within(root: string, candidate: string): boolean {
-  const rel = relative(root, candidate);
-  return rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
-}
-
-export async function previewGitStage(projectId: string, paths: string[]) {
+export async function previewGitStage(projectId: string, paths: string[], repositoryPath = ".") {
   if (!paths.length || paths.length > 100) throw new Error("GIT_STAGE_PATH_COUNT_INVALID");
-  const root = await projectRoot(projectId);
+  const root = await projectRoot(projectId, repositoryPath);
   const files: StageFile[] = [];
   const diffs: string[] = [];
   const seen = new Set<string>();
@@ -193,7 +201,7 @@ export async function previewGitStage(projectId: string, paths: string[]) {
   }
   const diff = diffs.join("\n");
   checkDiff(diff);
-  const proposal: GitProposal = { proposal_id: `stage_${randomUUID().replaceAll("-", "")}`, kind: "stage", project_id: projectId, created_at: new Date().toISOString(), head_sha: currentHead(root), index_hash: currentIndexHash(root), state: "pending_approval", files };
+  const proposal: GitProposal = { proposal_id: `stage_${randomUUID().replaceAll("-", "")}`, kind: "stage", project_id: projectId, repository_path: repositoryPath, created_at: new Date().toISOString(), head_sha: currentHead(root), index_hash: currentIndexHash(root), state: "pending_approval", files };
   const all = await readProposals();
   all.push(proposal);
   await saveProposals(all);
@@ -204,7 +212,7 @@ export async function getGitStagePreview(proposalId: string) {
   const proposal = (await readProposals()).find((item) => item.proposal_id === proposalId && item.kind === "stage");
   if (!proposal || proposal.state !== "pending_approval" || !proposal.files) throw new Error("GIT_STAGE_NOT_PENDING");
   assertFresh(proposal);
-  const root = await projectRoot(proposal.project_id);
+  const root = await projectRoot(proposal.project_id, proposal.repository_path);
   if (currentHead(root) !== proposal.head_sha || currentIndexHash(root) !== proposal.index_hash) throw new Error("GIT_STATE_CHANGED");
   const diffs: string[] = [];
   for (const file of proposal.files) {
@@ -224,7 +232,7 @@ export async function applyGitStage(proposalId: string) {
   if (!proposal || proposal.state !== "pending_approval" || !proposal.files) throw new Error("GIT_STAGE_NOT_PENDING");
   assertFresh(proposal);
   await requireProjectWriteAccess(proposal.project_id);
-  const root = await projectRoot(proposal.project_id);
+  const root = await projectRoot(proposal.project_id, proposal.repository_path);
   if (currentHead(root) !== proposal.head_sha || currentIndexHash(root) !== proposal.index_hash) throw new Error("GIT_STATE_CHANGED");
   const indexLines: Buffer[] = [];
   for (const file of proposal.files) {
@@ -253,9 +261,9 @@ function validateCommitMessage(message: string): void {
   validateCommitSubject(message);
 }
 
-export async function previewGitCommit(projectId: string, message: string) {
+export async function previewGitCommit(projectId: string, message: string, repositoryPath = ".") {
   validateCommitMessage(message);
-  const root = await projectRoot(projectId);
+  const root = await projectRoot(projectId, repositoryPath);
   const diff = clean(git(root, ["diff", "--cached", "--binary", "--no-ext-diff", "--no-textconv", "--unified=3"]).toString("utf8"));
   if (!diff.trim()) throw new Error("GIT_INDEX_EMPTY");
   const numstat = git(root, ["diff", "--cached", "--numstat", "-z"]).toString("utf8");
@@ -263,7 +271,7 @@ export async function previewGitCommit(projectId: string, message: string) {
   checkDiff(diff);
   const indexHash = currentIndexHash(root);
   const paths = git(root, ["diff", "--cached", "--name-only", "-z"]).toString("utf8").split("\0").filter(Boolean).map(clean);
-  const proposal: GitProposal = { proposal_id: `commit_${randomUUID().replaceAll("-", "")}`, kind: "commit", project_id: projectId, created_at: new Date().toISOString(), head_sha: currentHead(root), index_hash: indexHash, state: "pending_approval", diff, diff_hash: sha256(diff), message, paths };
+  const proposal: GitProposal = { proposal_id: `commit_${randomUUID().replaceAll("-", "")}`, kind: "commit", project_id: projectId, repository_path: repositoryPath, created_at: new Date().toISOString(), head_sha: currentHead(root), index_hash: indexHash, state: "pending_approval", diff, diff_hash: sha256(diff), message, paths };
   const all = await readProposals();
   all.push(proposal);
   await saveProposals(all);
@@ -286,7 +294,7 @@ export async function applyGitCommit(proposalId: string) {
   assertFresh(proposal);
   validateCommitMessage(proposal.message);
   await requireProjectWriteAccess(proposal.project_id);
-  const root = await projectRoot(proposal.project_id);
+  const root = await projectRoot(proposal.project_id, proposal.repository_path);
   const currentDiff = clean(git(root, ["diff", "--cached", "--binary", "--no-ext-diff", "--no-textconv", "--unified=3"]).toString("utf8"));
   if (currentHead(root) !== proposal.head_sha || currentIndexHash(root) !== proposal.index_hash || sha256(currentDiff) !== proposal.diff_hash) throw new Error("GIT_STATE_CHANGED");
   const treeSha = git(root, ["write-tree"]).toString("utf8").trim();

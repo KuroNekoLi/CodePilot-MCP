@@ -146,6 +146,7 @@ export function registerGitTools(
         "READ: status, diff, log (paginated), show (full message/author/dates/parents + files + paginated full binary diff), commit_files, file_diff (path required), compare (base_ref to ref), file_show, blame, branches, tags, remotes (names only), reflog, stash_list. Merge show defaults to parent=1; root commits compare to the empty tree. Follow next_offset until null; output over 2 MiB is rejected explicitly, never silently truncated. WRITE: stage_preview/stage_apply, commit_preview/commit_apply; operation_preview/operation_apply for unstage, branch_create/switch/delete, tag_create/delete, stash_push/apply/drop, fetch, pull_ff, push. For reopening a pending card use git_approval_show instead of repeating apply. Full Trust authorizes scoped writes without approval cards. Restricted writes require effective project write access plus the Git MCP App Allow/Deny card; no CLI required. Use explicit remote and branch name for remote operations. No force push, hard reset, rebase, arbitrary commands or automatic conflict resolution. Hooks/signing disabled; restore operations with custom filters require local review. Read-only calls do not change repository state. " + COMMIT_MESSAGE_INSTRUCTIONS,
       inputSchema: {
         project_id: z.string().min(1).max(100),
+        repository_path: z.string().min(1).max(4096).optional().describe("Optional repo directory relative to the approved Full Trust project root; must resolve inside that root. Defaults to the project root."),
         action: z.enum([
           "status",
           "diff",
@@ -203,14 +204,15 @@ export function registerGitTools(
     },
     async (input) => {
       const { project_id: project, action } = input;
+      const repositoryPath = input.repository_path ?? ".";
       try {
         let data: unknown;
         switch (action) {
           case "status":
-            data = await gitStatus(project);
+            data = await gitStatus(project, repositoryPath);
             break;
           case "diff":
-            data = await gitDiff(project);
+            data = await gitDiff(project, repositoryPath);
             break;
           case "log":
             data = await gitLog(project, {
@@ -218,7 +220,7 @@ export function registerGitTools(
               ...(input.path ? { path: input.path } : {}),
               ...(input.limit ? { limit: input.limit } : {}),
               ...(input.skip !== undefined ? { skip: input.skip } : {}),
-            });
+            }, repositoryPath);
             break;
           case "show":
           case "commit_files":
@@ -232,7 +234,7 @@ export function registerGitTools(
               ...(input.offset !== undefined ? { offset: input.offset } : {}),
               ...(input.max_chars ? { max_chars: input.max_chars } : {}),
               include_diff: action !== "commit_files",
-            });
+            }, repositoryPath);
             break;
           }
           case "compare":
@@ -245,11 +247,12 @@ export function registerGitTools(
               input.path,
               input.offset,
               input.max_chars,
+              repositoryPath,
             );
             break;
           case "file_show":
             if (!input.path) throw new Error("GIT_PATH_REQUIRED");
-            data = await gitFile(project, input.ref ?? "HEAD", input.path);
+            data = await gitFile(project, input.ref ?? "HEAD", input.path, repositoryPath);
             break;
           case "blame":
             if (!input.path) throw new Error("GIT_PATH_REQUIRED");
@@ -259,6 +262,7 @@ export function registerGitTools(
               input.ref,
               input.start_line,
               input.end_line,
+              repositoryPath,
             );
             break;
           case "branches":
@@ -266,17 +270,17 @@ export function registerGitTools(
           case "remotes":
           case "stash_list":
           case "reflog":
-            data = await gitOverview(project, action);
+            data = await gitOverview(project, action, repositoryPath);
             break;
           case "stage_preview":
             if (!input.paths) throw new Error("GIT_PATHS_REQUIRED");
             await requireProjectWriteAccess(project);
-            data = await previewGitStage(project, input.paths);
+            data = await previewGitStage(project, input.paths, repositoryPath);
             break;
           case "commit_preview":
             if (!input.message) throw new Error("GIT_COMMIT_MESSAGE_REQUIRED");
             await requireProjectWriteAccess(project);
-            data = await previewGitCommit(project, input.message);
+            data = await previewGitCommit(project, input.message, repositoryPath);
             break;
           case "stage_apply":
           case "commit_apply": {
@@ -288,6 +292,8 @@ export function registerGitTools(
                 : await getGitCommitPreview(id);
             if (proposal.project_id !== project)
               throw new Error("GIT_PROJECT_MISMATCH");
+            if ((proposal.repository_path ?? ".") !== repositoryPath)
+              throw new Error("GIT_REPOSITORY_MISMATCH");
             await requireProjectWriteAccess(project);
             data = await queue.requestWithPolicy(
               project,
@@ -297,6 +303,7 @@ export function registerGitTools(
                   project,
                   action === "stage_apply" ? "stage" : "commit",
                   id,
+                  repositoryPath,
                 ),
               record,
             );
@@ -311,17 +318,19 @@ export function registerGitTools(
               remote: input.remote,
               paths: input.paths,
               message: input.message,
-            });
+            }, repositoryPath);
             break;
           case "operation_apply": {
             if (!input.proposal_id) throw new Error("GIT_PROPOSAL_REQUIRED");
             const id = input.proposal_id;
             const plan = await readGitOperation(id, project);
+            if ((plan.repository_path ?? ".") !== repositoryPath)
+              throw new Error("GIT_REPOSITORY_MISMATCH");
             await requireProjectWriteAccess(project);
             data = await queue.requestWithPolicy(
               project,
               plan.summary,
-              () => executeGitMutation(project, "operation", id),
+              () => executeGitMutation(project, "operation", id, repositoryPath),
               record,
             );
             break;

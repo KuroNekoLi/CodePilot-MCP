@@ -39,7 +39,7 @@ export function instrumentTrust(server: McpServer) {
         );
       } catch (e) {
         const code =
-          e instanceof Error && /^(TRUST|PROJECT)_[A-Z_]+$/.test(e.message)
+          e instanceof Error && /^(TRUST|PROJECT|BBC)_[A-Z0-9_]+$/.test(e.message)
             ? e.message
             : "TRUST_TOOL_FAILED";
         return {

@@ -1,0 +1,376 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "CodePilot Technical Textbook Content v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "bookId",
+    "baseline",
+    "mode",
+    "units",
+    "graph",
+    "metrics"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "const": "1.0.0"
+    },
+    "bookId": {
+      "type": "string",
+      "pattern": "^[a-z0-9-]+$"
+    },
+    "baseline": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{40}$"
+    },
+    "mode": {
+      "enum": [
+        "prototype",
+        "full"
+      ]
+    },
+    "units": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "batch",
+          "title",
+          "subtitle",
+          "researchStatus",
+          "mastery",
+          "topics",
+          "outcome",
+          "source",
+          "sections",
+          "evidence",
+          "diagrams",
+          "explorer",
+          "prerequisites",
+          "study",
+          "verification"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^NIA_[0-9]{2}$"
+          },
+          "batch": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string",
+            "minLength": 1
+          },
+          "subtitle": {
+            "type": "string"
+          },
+          "researchStatus": {
+            "enum": [
+              "STATIC_RESEARCHED",
+              "VERIFIED",
+              "NOT_STARTED",
+              "IN_RESEARCH"
+            ]
+          },
+          "mastery": {
+            "type": "string"
+          },
+          "topics": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "object",
+              "required": [
+                "id",
+                "title"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "pattern": "^NIA_[0-9]{2}\\.[0-9]{2}$"
+                },
+                "title": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            }
+          },
+          "outcome": {
+            "type": "string"
+          },
+          "source": {
+            "$ref": "#/definitions/source"
+          },
+          "sections": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "number",
+                "title",
+                "line"
+              ],
+              "properties": {
+                "number": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 12
+                },
+                "title": {
+                  "type": "string"
+                },
+                "line": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "evidence": {
+            "type": "array",
+            "items": {
+              "$ref": "#/definitions/file"
+            }
+          },
+          "diagrams": {
+            "type": "array",
+            "items": {
+              "$ref": "#/definitions/file"
+            }
+          },
+          "explorer": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/file"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "prerequisites": {
+            "type": "array",
+            "uniqueItems": true,
+            "items": {
+              "type": "string"
+            }
+          },
+          "study": {
+            "anyOf": [
+              {
+                "type": "object",
+                "required": [
+                  "summary",
+                  "steps",
+                  "quiz",
+                  "sim"
+                ],
+                "properties": {
+                  "summary": {
+                    "type": "string"
+                  },
+                  "steps": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "quiz": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "required": [
+                        "q",
+                        "options",
+                        "answer",
+                        "why",
+                        "sourceSection"
+                      ],
+                      "properties": {
+                        "q": {
+                          "type": "string"
+                        },
+                        "options": {
+                          "type": "array",
+                          "minItems": 2,
+                          "items": {
+                            "type": "string"
+                          }
+                        },
+                        "answer": {
+                          "type": "integer",
+                          "minimum": 0
+                        },
+                        "why": {
+                          "type": "string"
+                        },
+                        "sourceSection": {
+                          "type": "integer",
+                          "minimum": 1,
+                          "maximum": 12
+                        }
+                      },
+                      "additionalProperties": false
+                    }
+                  },
+                  "sim": {
+                    "enum": [
+                      "architecture",
+                      "flow",
+                      "effect",
+                      "undo"
+                    ]
+                  }
+                },
+                "additionalProperties": false
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "verification": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            }
+          }
+        }
+      }
+    },
+    "graph": {
+      "type": "object",
+      "required": [
+        "nodes",
+        "edges"
+      ],
+      "properties": {
+        "nodes": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "id",
+              "title",
+              "kind",
+              "unit",
+              "batch"
+            ],
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "title": {
+                "type": "string"
+              },
+              "kind": {
+                "enum": [
+                  "unit",
+                  "topic"
+                ]
+              },
+              "unit": {
+                "type": "string"
+              },
+              "batch": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "edges": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "from",
+              "to",
+              "kind",
+              "provenance"
+            ],
+            "properties": {
+              "from": {
+                "type": "string"
+              },
+              "to": {
+                "type": "string"
+              },
+              "kind": {
+                "enum": [
+                  "prerequisite",
+                  "contains"
+                ]
+              },
+              "provenance": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": false
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "metrics": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "integer",
+        "minimum": 0
+      }
+    }
+  },
+  "definitions": {
+    "file": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "path",
+        "sha256"
+      ],
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        }
+      }
+    },
+    "source": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "path",
+        "sha256",
+        "kind"
+      ],
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "kind": {
+          "enum": [
+            "research",
+            "plan"
+          ]
+        }
+      }
+    }
+  }
+}
