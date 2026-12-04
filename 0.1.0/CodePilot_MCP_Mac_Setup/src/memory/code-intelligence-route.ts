@@ -7,6 +7,7 @@ import {centralTrust,currentTrustSignal} from "../trust/manager.js";
 import {getApprovedProject,resolveProjectFilePath} from "../workspace/registry.js";
 import {sourceSearch} from "../adapters/source-search.js";
 import {graphMetadata} from "./code-intelligence.js";
+import {knowledgeGuidance} from "./knowledge-guidance.js";
 import {graphGroup,readGraphRoutingConfig,type GraphMember,type GraphRoutingConfig} from "./graph-routing-config.js";
 import {memoryRevision} from "./retrieval/revision.js";
 import {scrubMemoryText} from "./retrieval/redaction.js";
@@ -109,6 +110,11 @@ export async function codeIntelligenceRoute(input:Request){
   queryText(a.symbol,300);checkEvidencePath(a.path);
   anchors.set(a.project_id,a);
  }
+ // Retrieve relevant registered research before any graph-provider call.
+ const guidance=await knowledgeGuidance(primary.project_id,query,ids);
+ const guidedAnchors=new Set<string>();
+ for(const a of guidance?.anchors??[]){if(!anchors.has(a.project_id)){anchors.set(a.project_id,a);guidedAnchors.add(a.project_id);}}
+ const exactIdentifier=Boolean(guidance);
  const deadline=signalFor(60000);
  // Isolate each repository; one provider failure must not suppress other members.
  const results=await Promise.all(ids.map(async id=>{
@@ -116,8 +122,8 @@ export async function codeIntelligenceRoute(input:Request){
   try{p=await getApprovedProject(id);}catch(e){if(id===primary.project_id)throw e;return {project_id:id,state:"scope_denied",reason:"GRAPH_PROJECT_NOT_APPROVED"};}
   const m=members.find(m=>m.project_id===id),revision=memoryRevision(p.canonical_root),a=anchors.get(id);
   const signal=AbortSignal.any([deadline,AbortSignal.timeout(45000)]);
-  let reason="GRAPH_ROUTE_NOT_CONFIGURED";
-  if(m&&loaded.config){
+  let reason=exactIdentifier&&!a?"KNOWLEDGE_GUIDANCE_NO_UNIQUE_ANCHOR":"GRAPH_ROUTE_NOT_CONFIGURED";
+  if(m&&loaded.config&&(!exactIdentifier||a)){
    try{
     const before=await checkProvider(p,m,loaded.config,signal);
     const data=a?await context(p,loaded.config,a,signal):await discover(p,loaded.config,query,signal);
@@ -126,19 +132,19 @@ export async function codeIntelligenceRoute(input:Request){
     if(JSON.stringify(before)!==JSON.stringify(after))throw Error("GRAPH_SNAPSHOT_CHANGED");
     const now=await getApprovedProject(id);
     if(now.approval_id!==p.approval_id||now.canonical_root!==p.canonical_root||centralTrust.assertRunning().revision!==trust)throw Error("GRAPH_SCOPE_CHANGED");
-    return {project_id:id,state:"graph_leads",provider:"managed_gitnexus_cli",probe:"read_pass",freshness:after,data,coverage:"bounded_graph_discovery",usable_as_current_fact:false};
+    return {project_id:id,state:"graph_leads",provider:"managed_gitnexus_cli",anchor_origin:a?(guidedAnchors.has(id)?"prior_research":"caller"):"query",probe:"read_pass",freshness:after,data,coverage:"bounded_graph_discovery",usable_as_current_fact:false};
    }catch(e){currentTrustSignal()?.throwIfAborted();reason=errorCode(e);}
   }
   try{
    deadline.throwIfAborted();
    if(centralTrust.assertRunning().revision!==trust)throw Error("GRAPH_SCOPE_CHANGED");
-   const data=await sourceSearch(id,a?.symbol??query,"",10,"");
+   const data=await sourceSearch(id,a?.symbol??guidance?.identifier??query,"",10,"");
    const now=await getApprovedProject(id);
    if(now.approval_id!==p.approval_id||now.canonical_root!==p.canonical_root||JSON.stringify(memoryRevision(now.canonical_root))!==JSON.stringify(revision))throw Error("GRAPH_SCOPE_CHANGED");
-   return {project_id:id,state:"source_fallback",provider:data.provider,reason,data,usable_as_current_fact:false};
+   return {project_id:id,state:"source_fallback",provider:data.provider,reason,data,...(guidance?{prior_research_paths:guidance.source_leads.filter(l=>l.project_id===id).map(l=>l.path)}:{}),usable_as_current_fact:false};
   }catch(e){currentTrustSignal()?.throwIfAborted();return {project_id:id,state:"unavailable",reason,fallback_reason:errorCode(e),usable_as_current_fact:false};}
  }));
  currentTrustSignal()?.throwIfAborted();
  if(centralTrust.assertRunning().revision!==trust||(await readGraphRoutingConfig()).fingerprint!==loaded.fingerprint)throw Error("GRAPH_ROUTING_SNAPSHOT_CHANGED");
- return {intent:input.intent,association:group?.name??null,configuration:loaded.state,execution:"managed_local_cli_explicit_route",standalone_provider_attested:false,results,cross_repository_edges_verified:false,usable_as_current_fact:false,instruction:"Graph results are bounded discovery leads, never verified dynamic cross-repository calls. Validate paths, source, JAR, XML/BPMN and authorized runtime evidence. Impact uses context/discovery, not exhaustive blast radius."};
+ return {intent:input.intent,association:group?.name??null,configuration:loaded.state,...(guidance?{knowledge_guidance:guidance}:{}),execution:"managed_local_cli_explicit_route",standalone_provider_attested:false,results,cross_repository_edges_verified:false,usable_as_current_fact:false,instruction:"Graph results are bounded discovery leads, never verified dynamic cross-repository calls. Validate paths, source, JAR, XML/BPMN and authorized runtime evidence. Impact uses context/discovery, not exhaustive blast radius."};
 }

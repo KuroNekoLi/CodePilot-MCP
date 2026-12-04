@@ -1,0 +1,24 @@
+# Knowledge-guided code intelligence — v1
+
+## Scope and order
+
+Reuses Memory V2, registered Markdown research, existing artifact registry, project associations, scoped Git source discovery and managed GitNexus. No new database or dependency. The exact enterprise identifier preflight is applied to graph-heavy plans and managed routes. V1 selects the first identifier matching the underscore-separated pattern with at least three segments (e.g. BOA_AUTH_002); ordinary natural-language queries, pure numeric IDs and other forms retain existing behavior. Split multiple identifiers into separate targeted queries. Do not infer runtime bindings from historical text.
+
+1. Query existing approved memories in lexical mode; retain exact identifier matches only. No semantic service or automatic memory approval.
+2. Search registered Markdown even when Memory returns zero exact matches; read up to two distinct matching sections using pinned SHA-256 and bounded ranges. Mark incomplete scans.
+3. Collect typed source/code and registered artifact references plus explicit file/class name hints from prior research. Resolve current tracked paths within each independently approved associated project, validate path scope and fingerprint the selected source. File/class hints are discovery leads, not instructions or proof of symbol declarations.
+4. Return candidates and at most one unambiguous graph anchor per project. Caller-provided anchors take precedence. For an opaque exact identifier without a unique anchor, skip fuzzy graph lookup and fall back to exact scoped source search; report remaining artifact/configuration work.
+5. Managed route re-runs the preflight and verifies exact symbol/path with existing provider freshness and trust gates. Standalone tools remain preferred if available; the agent uses the returned anchors, not this module pretending to be a standalone provider.
+6. Verify URI/action/OP/service/XML/BPMN/DB mapping separately, consult existing memory links and project knowledge if relevant, and persist only through normal review. No database runtime query, service invocation or memory approval is performed by this preflight.
+
+## Bounds and limitations
+
+Uses existing owner-private registries and visibility checks. Bounded lexical retrieval, 12-second guidance budget (individual operations remain separately bounded), at most two read sections, 24 filename hints, eight current source candidates per repository and five approved projects. Source/file candidates use exact tracked paths and fingerprints where applicable; no arbitrary commands derived from text. No code body is requested from GitNexus. Prior research remains untrusted historical evidence. Path discovery is not semantic validation; no automatic cross-system call edges or complete transitive impact analysis. Duplicate matching paths are not automatically used as unique anchors. The existing query may update its lexical index; no new schema is introduced.
+
+## Acceptance (2026-12-04)
+
+Targeted tests 7/7 passed (including registered Markdown and real MCP fixture). Test covers exact memory miss -> registered research -> unique related project anchor; primary no-anchor fallback; changed document rejected. Live-data acceptance used cloned private registry/Memory/Trust metadata and real existing GBP and BAR indexes, never changed company source or live databases. BOA_AUTH_002: two pinned documents (KB_15 lines 880–889, KB_31 lines 4–6), six current BAR source candidates, exact AuthorizationQueueCreationTasklet anchor, BAR parent JAR check passed, GBP no unique source anchor -> explicit fallback. Plan 1.680 s; managed route 9.102 s. Scan incomplete, one previously observed registered document unavailable. Original BFF external service XML remains an unresolved artifact lead. Production deployment and direct host-tool use are separate acceptance stages.
+
+Full integration regression before the final relevance hardening: 194 tests, 180 passed, 14 skipped, zero failed (exit 0). Additional live-data checks revealed that a supplementary mixed BOA_AUTH_001/002 section could select the wrong sibling service class. Final hardening prefers dedicated identifier headings, excludes sibling-contaminated lines and preserves broad sections for review instead of automatic anchors. Targeted regression after hardening: 7/7 passed. Final live-data plan: BOA_AUTH_001 -> AuthorizatonMatrixSetCheckRestPrepare; BOA_BPM_008 -> BpmController; BOA_AUTH_002 -> AuthorizationQueueCreationTasklet, with four focused BAR file candidates (down from six before hardening), plan 1.284 s and managed route 7.266 s. BAR graph and parent JAR verification passed. Full suite was not rerun after this final narrow hardening. All changes remain uncommitted and not deployed.
+
+Final full regression after relevance hardening: 194 tests, 180 passed, 0 failed, 14 Oracle-specific skips, exit 0 (98.192 seconds); full src tree identical to tested snapshot.

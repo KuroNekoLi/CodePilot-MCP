@@ -19,6 +19,7 @@ test("cross-repository router selects associated projects, validates runtime and
    const root=join(await realpath(dir),name);await mkdir(root);
    const git=(...args:string[])=>execFileSync("git",["-C",root,...args],{encoding:"utf8"}).trim();
    git("init","-q","-b","main");await writeFile(join(root,"Example.ts"),"function approve() {return true;}\n");await writeFile(join(root,".gitignore"),".gitnexus/\n");
+   if(name==="related"){await writeFile(join(root,"QueueCreationTasklet.java"),"class QueueCreationTasklet { void insertIntoAuthQueue() {} }\n");await writeFile(join(root,"MatrixCheckPrepare.java"),"class MatrixCheckPrepare {}\n");}
    git("add",".");git("-c","user.name=Fixture","-c","user.email=fixture@example.invalid","commit","-qm","fixture");
    const project=await approveProjectRegistration((await requestProjectRegistration(root)).request_id);
    const head=git("rev-parse","HEAD");await mkdir(join(root,".gitnexus"));
@@ -43,6 +44,30 @@ test("cross-repository router selects associated projects, validates runtime and
   const explicit=await codeIntelligenceRoute({project_id:a.project_id,intent:"impact",query:"approve",anchors:[{project_id:a.project_id,symbol:"approve",path:"Example.ts"}]});
   assert.equal(explicit.results[0]?.state,"graph_leads");assert.ok(JSON.stringify(explicit).includes("source_sha256"));
   await assert.rejects(codeIntelligenceRoute({project_id:a.project_id,intent:"impact",query:"approve",anchors:[{project_id:"unknown",symbol:"approve",path:"Example.ts"}]}),/GRAPH_ANCHOR_SCOPE_DENIED/);
+  // A registered research document, not the fake provider's loose term match,
+  // must guide the exact enterprise identifier lookup.
+  const doc=join(await realpath(dir),"research.md");
+  const bodyText="# BOA_AUTH_002 Queue\nBOA_AUTH_002 uses QueueCreationTasklet.insertIntoAuthQueue.\nConsult service_business_arch.xml.\n# BOA_AUTH_001 Check\nBOA_AUTH_001 uses MatrixCheckPrepare.\n# Full flow\nBOA_AUTH_001 then BOA_AUTH_002 uses QueueCreationTasklet.insertIntoAuthQueue.\n";
+  await writeFile(doc,bodyText,{mode:0o600});
+  const project=await getApprovedProject(a.project_id);
+  await writeFile(join(data,"artifact-registry.json"),JSON.stringify({version:1,artifacts:[{artifact_id:"queue-research",project_id:a.project_id,approval_id:project.approval_id,path:doc,sha256:digest(bodyText)}]}),{mode:0o600});
+  const guidedPlan=await codeIntelligencePlan(a.project_id,"enterprise_trace","Trace BOA_AUTH_002");
+  assert.equal(guidedPlan.knowledge_guidance?.knowledge_state,"matched");
+  assert.equal(guidedPlan.knowledge_guidance?.anchors[0]?.symbol,"QueueCreationTasklet");
+  assert.equal(guidedPlan.knowledge_guidance?.anchors[0]?.project_id,b.project_id);
+  assert.ok(guidedPlan.effective_steps[0]?.startsWith("memory_query"));
+  const guided=await codeIntelligenceRoute({project_id:a.project_id,intent:"enterprise_trace",query:"BOA_AUTH_002"});
+  assert.equal(guided.knowledge_guidance?.memory_state,"no_exact_match");
+  assert.deepEqual(guided.results.map(x=>x.state),["source_fallback","graph_leads"]);
+  assert.match(JSON.stringify(guided),/"anchor_origin":"prior_research"/);
+  assert.match(JSON.stringify(guided),/KNOWLEDGE_GUIDANCE_NO_UNIQUE_ANCHOR/);
+  const checkPlan=await codeIntelligencePlan(a.project_id,"enterprise_trace","BOA_AUTH_001");
+  assert.equal(checkPlan.knowledge_guidance?.anchors[0]?.symbol,"MatrixCheckPrepare");
+  assert.ok(!checkPlan.knowledge_guidance?.anchors.some(x=>x.symbol==="QueueCreationTasklet"));
+  await writeFile(doc,"changed");
+  const staleDoc=await codeIntelligenceRoute({project_id:a.project_id,intent:"enterprise_trace",query:"BOA_AUTH_002"});
+  assert.deepEqual(staleDoc.results.map(x=>x.state),["source_fallback","source_fallback"]);
+  assert.equal(staleDoc.knowledge_guidance?.anchors.length,0);
   const meta=join(a.root,".gitnexus","meta.json");
   const base=JSON.parse(await (await import("node:fs/promises")).readFile(meta,"utf8"));
   await writeFile(meta,JSON.stringify({...base,stats:{embeddings:1}}));
