@@ -12,6 +12,7 @@ import {checkEvidence,evidenceLocator} from "./evidence/validators.js";
 import type {EvidenceRow} from "./evidence/types.js";
 import {openDatabase} from "./tasks.js";
 import {walkRelations} from "./relationships/traverse.js";
+import {graphGroup,readGraphRoutingConfig} from "./graph-routing-config.js";
 const exec=promisify(execFile);
 const sha=/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i;
 const intents=["memory","symbol","call_chain","impact","simple_edit","enterprise_trace"] as const;
@@ -46,8 +47,9 @@ export async function graphMetadata(root:string,revision:ReturnType<typeof memor
   const fields=[...(m.lastCommit.toLowerCase()!==revision.head.toLowerCase()?["commit"]:[]),...(m.branch!==revision.branch?["branch"]:[])];
   const coverage = m.indexCoverage as { maxFileSizeBytes?: unknown } | undefined;
   const fileLimit = coverage?.maxFileSizeBytes;
+  const embeddings=(m.stats as {embeddings?:unknown}|undefined)?.embeddings;
   const base={provider:"gitnexus",metadata_bytes:Buffer.byteLength(raw),indexed_commit:m.lastCommit.toLowerCase(),indexed_branch:m.branch,indexed_at:typeof m.indexedAt==="string"&&Number.isFinite(Date.parse(m.indexedAt))?new Date(m.indexedAt).toISOString():null,
-    max_indexed_file_bytes:typeof fileLimit==="number"&&Number.isSafeInteger(fileLimit)&&fileLimit>0?fileLimit:null,provider_attested:false as const,usable_as_current_fact:false as const};
+    indexed_embeddings:typeof embeddings==="number"&&Number.isSafeInteger(embeddings)&&embeddings>=0?embeddings:null,max_indexed_file_bytes:typeof fileLimit==="number"&&Number.isSafeInteger(fileLimit)&&fileLimit>0?fileLimit:null,provider_attested:false as const,usable_as_current_fact:false as const};
   if(fields.length)return {...base,state:"stale" as const,reason:"INDEX_REVISION_MISMATCH",changed_fields:fields};
   const env={...process.env,GIT_OPTIONAL_LOCKS:"0",GIT_TERMINAL_PROMPT:"0",GIT_NO_LAZY_FETCH:"1"};
   for(const k of ["GIT_DIR","GIT_WORK_TREE","GIT_INDEX_FILE","GIT_COMMON_DIR","GIT_OBJECT_DIRECTORY","GIT_ALTERNATE_OBJECT_DIRECTORIES"])delete (env as NodeJS.ProcessEnv)[k];
@@ -70,7 +72,14 @@ export async function codeIntelligencePlan(projectId:string,intent:IntelligenceI
  safeText(goal,500);if(!intents.includes(intent))throw Error("INVALID_CODE_INTELLIGENCE_INPUT");
  if(relatedProjectIds.length>4||(relatedProjectIds.length&&intent!=="enterprise_trace"))throw Error("INVALID_CODE_INTELLIGENCE_INPUT");
  const p=await getApprovedProject(projectId),rev=memoryRevision(p.canonical_root);
- const related=await Promise.all([...new Set(relatedProjectIds)].filter(id=>id!==projectId).map(async id=>{
+ const graphIntent=["call_chain","impact","enterprise_trace"].includes(intent);
+ const loaded=graphIntent?await readGraphRoutingConfig():null;
+ const candidateGroup=graphGroup(loaded?.config??null,projectId);
+ const group=candidateGroup?.members.find(m=>m.project_id===projectId)?.root===p.canonical_root?candidateGroup:null;
+ const autoIds=group?.members.map(m=>m.project_id).filter(id=>id!==projectId)??[];
+ const approvedAuto:string[]=[];
+ for(const id of autoIds){try{const p=await getApprovedProject(id);if(group?.members.find(m=>m.project_id===id)?.root===p.canonical_root)approvedAuto.push(id);}catch{/* Do not expose inaccessible related metadata. */}}
+ const related=await Promise.all([...new Set([...relatedProjectIds,...approvedAuto])].filter(id=>id!==projectId).map(async id=>{
   const project=await getApprovedProject(id);
   const revision=memoryRevision(project.canonical_root);
   return {project,revision,gitnexus_index:await graphMetadata(project.canonical_root,revision)};
@@ -80,7 +89,9 @@ export async function codeIntelligencePlan(projectId:string,intent:IntelligenceI
  await Promise.all([assertScope(p,rev),...related.map(({project,revision})=>assertScope(project,revision))]);
  const related_projects=related.map(({project,revision,gitnexus_index})=>({project_id:project.project_id,revision,gitnexus_index}));
  const effective_steps=steps[intent].flatMap(step=>step.startsWith("gitnexus.")&&graph.state!=="revision_match_unverified"?["code_source_search (graph unavailable or stale)"]: [step]);
- return {intent,revision:rev,steps:steps[intent],effective_steps,graph_route:graph.state==="revision_match_unverified"?"probe_standalone_before_use":"skip_graph_use_current_source",gitnexus_index:graph,execution:"agent_orchestrated",...(intent==="enterprise_trace"?{evidence_stages:enterpriseEvidenceStages,related_projects,research_contract:{source:"Resolve entry point and current revision; absence in repository is not absence in runtime.",dependency:"Resolve exact Maven coordinates or owner-authorized archive member; inspect source/XML/BPMN; never execute target JAR.",database:"Use approved SELECT, verify schema/account and result. No DML. Observation receipt is historical, not a current fact.",claims:"Separate discovery lead, static evidence, historical observation and live runtime; cite each claim and disclose unresolved steps.",persistence:"Propose precise evidence-bound memory only after verifying the original claim; select relevant context, preserve superseded history."}}:{}),standalone_provider_availability:"not_probed",fallback:"If a standalone provider is unavailable or stale, inspect scoped source and Git directly. Do not silently substitute another graph provider.",usable_as_current_fact:false};
+ const managed_route=group&&loaded?.state==="configured"?{state:"available_for_probe",association:group.name,project_ids:[projectId,...approvedAuto],tool:"code_intelligence_route",instruction:"When standalone GitNexus is unavailable, invoke the explicit owner-configured managed route once with the primary project, graph intent and a concise query; each repository is independently probed. Supply exact anchors if known. No implicit provider attestation."}:null;
+ if(managed_route){const i=effective_steps.findIndex(step=>step.startsWith("gitnexus.")||step.startsWith("code_source_search (graph"));effective_steps.splice(i<0?0:i+1,0,"code_intelligence_route (owner-configured managed graph fallback)");}
+ return {intent,revision:rev,steps:steps[intent],effective_steps,managed_route,...(graphIntent?{associated_projects:related_projects}:{}),graph_route:graph.state==="revision_match_unverified"?"probe_standalone_before_use":"skip_graph_use_current_source",gitnexus_index:graph,execution:"agent_orchestrated",...(intent==="enterprise_trace"?{evidence_stages:enterpriseEvidenceStages,related_projects,research_contract:{source:"Resolve entry point and current revision; absence in repository is not absence in runtime.",dependency:"Resolve exact Maven coordinates or owner-authorized archive member; inspect source/XML/BPMN; never execute target JAR.",database:"Use approved SELECT, verify schema/account and result. No DML. Observation receipt is historical, not a current fact.",claims:"Separate discovery lead, static evidence, historical observation and live runtime; cite each claim and disclose unresolved steps.",persistence:"Propose precise evidence-bound memory only after verifying the original claim; select relevant context, preserve superseded history."}}:{}),standalone_provider_availability:"not_probed",fallback:"If a standalone provider is unavailable or stale, inspect scoped source and Git directly. Do not silently substitute another graph provider.",usable_as_current_fact:false};
 }
 type LinkRow=EvidenceRow&{title:string;status:string};
 export async function memoryCodeLinks(input:{project_id:string;memory_id?:string;paths?:string[];symbol?:string;limit?:number;include_related?:boolean}){

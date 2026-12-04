@@ -8,6 +8,7 @@ import type {McpServer} from "@modelcontextprotocol/server";
 import {z} from "zod";
 import {codeIntelligencePlan,memoryCodeLinks} from "./code-intelligence.js";
 import {codeIntelligenceHealth,codeIntelligenceLookup} from "./code-intelligence-runtime.js";
+import {codeIntelligenceRoute} from "./code-intelligence-route.js";
 export function registerCodeIntelligenceTools(server:McpServer){
  const response=async(project_id:string,fn:()=>Promise<unknown>)=>{
   try{const result={ok:true,project_id,data:await fn()};return {content:[{type:"text" as const,text:JSON.stringify(result)}],structuredContent:result};}
@@ -52,10 +53,16 @@ export function registerCodeIntelligenceTools(server:McpServer){
  },async(i)=>response(i.project_id,()=>sourceSearch(i.project_id,i.query,i.directory,i.limit,i.after_path)));
  server.registerTool("code_intelligence_plan",{
   title:"Plan multi-source code intelligence",
-  description:"Plan research for an approved project. With enterprise_trace, optionally compare revision and index metadata for separately approved related projects. Each research call retains its own project scope. Does not invoke providers or attest availability.",
+  description:"Plan research for an approved project. Graph-heavy intents discover owner-configured repository associations and advertise code_intelligence_route for bounded managed local graph reads if configured. Enterprise trace also accepts explicit related projects. Planning does not invoke providers or attest availability.",
   annotations:{readOnlyHint:true,destructiveHint:false},
   inputSchema:{project_id:z.string().min(1).max(100),intent:z.enum(["memory","symbol","call_chain","impact","simple_edit","enterprise_trace"]),goal:z.string().trim().min(1).max(500),related_project_ids:z.array(z.string().min(1).max(100)).max(4).optional()}
  },async({project_id,intent,goal,related_project_ids})=>response(project_id,()=>codeIntelligencePlan(project_id,intent,goal,related_project_ids)));
+ server.registerTool("code_intelligence_route",{
+  title:"Execute cross-repository graph discovery",
+  description:"For call_chain, impact or enterprise_trace, automatically select owner-configured associated approved repositories; run bounded local GitNexus query/context only after independent revision, runtime and JAR checks. Optional exact project-relative symbol anchors disambiguate. On graph failure use scoped source candidates. No cross-repository edge or runtime attestation; this explicit managed CLI is not standalone MCP. Use when standalone provider is unavailable, as owner-enabled alternative.",
+  annotations:{readOnlyHint:true,destructiveHint:false},
+  inputSchema:z.strictObject({project_id:z.string().min(1).max(100),intent:z.enum(["call_chain","impact","enterprise_trace"]),query:z.string().trim().min(1).max(300),anchors:z.array(z.strictObject({project_id:z.string().min(1).max(100),symbol:z.string().min(1).max(300),path:z.string().min(1).max(4096)})).max(5).optional()}),
+ },async(i)=>response(i.project_id,()=>codeIntelligenceRoute({project_id:i.project_id,intent:i.intent,query:i.query,...(i.anchors===undefined?{}:{anchors:i.anchors})})));
  server.registerTool("code_intelligence_health",{
   title:"Check managed provider health and graph freshness",
   description:"Optional exact file/symbol probe executes bounded managed Serena lookup; standalone host MCP availability is not attested. GitNexus metadata is not a runtime probe.",
