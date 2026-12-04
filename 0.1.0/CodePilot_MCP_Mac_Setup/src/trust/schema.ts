@@ -39,7 +39,8 @@ export const oracleConnectionScope = z.strictObject({
   identity: oracleIdentitySchema.nullable(),
 });
 export const fullTrustScope = z.strictObject({
-  projects: z.array(project).min(1).max(100),
+  global: z.boolean().optional(),
+  projects: z.array(project).max(100),
   postman_accounts: z.array(z.string().regex(/^\d+$/)).max(20).default([]),
   adapters: z
     .array(
@@ -60,7 +61,7 @@ export const fullTrustScope = z.strictObject({
   desktop_apps: z
     .union([z.literal("*"), z.array(z.string().min(1).max(150)).max(100)])
     .default("*"),
-});
+}).refine(s=>s.global===true?s.terminal==="native_commands"&&s.browser_origins==="*"&&s.desktop_apps==="*":s.projects.length>0);
 export type FullTrustScope = z.infer<typeof fullTrustScope>;
 export type FullTrustScopeInput = z.input<typeof fullTrustScope>;
 export type WorkspacePermission = {
@@ -69,6 +70,7 @@ export type WorkspacePermission = {
   approval_id: string;
   access_mode: "read_only" | "read_write";
   trusted_mode?: boolean;
+  full_only?: boolean;
 };
 export type TrustRequest = {
   project: WorkspacePermission;

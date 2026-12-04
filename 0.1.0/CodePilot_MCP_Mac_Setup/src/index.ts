@@ -19,7 +19,7 @@ import {
 import { isAbsolute } from "node:path";
 import {centralTrust} from "./trust/manager.js";
 import {realpath as trustRealpath} from "node:fs/promises";
-import {listProjectMetadata} from "./workspace/registry.js";
+import {listProjectMetadata,registerGlobalProject} from "./workspace/registry.js";
 import {registerTrustTools} from "./trust/tools.js";
 import {instrumentTrust} from "./trust/instrument.js";
 import {registerAdapterTools} from "./mcp-adapters/tools.js";
@@ -234,13 +234,13 @@ export function createServer(): McpServer {
     "workspace_register",
     {
       title: "Request local project access",
-      description: "Data-only project registration. Register a root only when the user needs CodePilot project features. A matching Full Trust scope is reused with ui.required=false. Adding a root to Full Trust requires the local Trust UI. In Restricted mode, call workspace_approval_show only when ui.required=true. " + nativeFileWriteInstructions,
+      description: "Data-only project registration. Register a root only when the user needs CodePilot project features. A matching Full Trust scope is reused with ui.required=false. Global Full Trust automatically registers any local directory; legacy scoped Full Trust requires local UI for new roots. In Restricted mode, call workspace_approval_show only when ui.required=true. " + nativeFileWriteInstructions,
       inputSchema: { root_path: z.string().min(1).max(4096) },
     },
     async ({ root_path }) => {
       try {
         if(centralTrust.state().mode==='full'){
-          const root=await trustRealpath(root_path);const existing=(await listProjectMetadata()).find(p=>p.canonical_root===root);
+          const root=await trustRealpath(root_path);const existing=centralTrust.state().grant?.scope.global?await registerGlobalProject(root_path):(await listProjectMetadata()).find(p=>p.canonical_root===root);
           if(!existing||!centralTrust.isFull(existing))throw Error('TRUST_SCOPE_UPDATE_LOCAL_UI_REQUIRED');
           const result={ok:true,status:'approved',approval_mode:'full_trust',ui:{required:false},data:{project_id:existing.project_id,name:existing.root_name,access_mode:'read_write'}};
           return {content:[{type:'text' as const,text:JSON.stringify(result)}],structuredContent:result};
@@ -332,7 +332,7 @@ export function createServer(): McpServer {
         const request = await getRegistrationRequest(registration_request_id);
         if (request.status !== "pending_approval") throw new Error("REGISTRATION_REQUEST_NOT_PENDING");
         if(centralTrust.state().mode==='full'){
-          const current=(await listProjectMetadata()).find(p=>p.canonical_root===request.canonical_root);
+          const current=centralTrust.state().grant?.scope.global?await registerGlobalProject(request.canonical_root):(await listProjectMetadata()).find(p=>p.canonical_root===request.canonical_root);
           if(!current||!centralTrust.isFull(current))throw Error('TRUST_SCOPE_UPDATE_LOCAL_UI_REQUIRED');
           const result={ok:true,status:'approved',approval_mode:'full_trust',ui:{required:false},data:{project_id:current.project_id,name:current.root_name,access_mode:'read_write'}};
           return {content:[{type:'text' as const,text:JSON.stringify(result)}],structuredContent:result};

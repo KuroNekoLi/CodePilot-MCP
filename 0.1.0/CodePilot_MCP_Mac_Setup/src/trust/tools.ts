@@ -21,7 +21,7 @@ export function registerTrustTools(
     {
       title: "Centralized trust and Emergency Stop",
       description:
-        "Query the one persistent local device/user/account-bound authority shared by Workspace, Postman, Git, Terminal, Chrome, Computer Use and adapters; inspect metadata-only audit, revoke or emergency-stop. Full Trust overrides legacy approvals inside its scope. Enable/expand/resume is ONLY available through the trusted local UI with native owner authentication, never an MCP argument. Revocation invalidates old pending approvals and running leases. Native service/OS authentication still applies. " + nativeFileWriteInstructions,
+        "Query the one persistent local device/user/account-bound authority shared by Workspace, Postman, Git, Terminal, Chrome, Computer Use and adapters; inspect metadata-only audit, revoke or emergency-stop. Global Full Trust covers all current and future local projects and connected services, without per-operation approval. Legacy scoped Full Trust remains scoped. Enable/expand/resume is ONLY available through the trusted local UI with native owner authentication, never an MCP argument. Revocation invalidates old pending approvals and running leases. Native service/OS authentication still applies. " + nativeFileWriteInstructions,
       inputSchema: z.strictObject({
         action: z.enum([
           "status",

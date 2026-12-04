@@ -23,6 +23,7 @@ export type ApprovedProject = {
   approval_id: string;
   access_mode: "read_only" | "read_write";
   trusted_mode?: boolean;
+  full_only?: boolean;
   created_at: string;
 };
 
@@ -90,7 +91,7 @@ export async function approveProjectRegistration(requestId: string, accessMode: 
   if (currentCanonicalRoot !== request.canonical_root) throw new Error("PROJECT_ROOT_MISMATCH");
   const existingIndex = registry.projects.findIndex((project) => project.canonical_root === currentCanonicalRoot);
   if (existingIndex >= 0) {
-    const existing = { ...registry.projects[existingIndex]!, access_mode: accessMode, trusted_mode: false, approval_id: randomUUID() };
+    const existing = { ...registry.projects[existingIndex]!, access_mode: accessMode, trusted_mode: false, full_only:false, approval_id: randomUUID() };
     registry.projects[existingIndex] = existing;
     request.status = "approved";
     await writeRegistry(registry);
@@ -128,10 +129,33 @@ export async function getRegistrationRequest(requestId: string): Promise<Registr
   return request;
 }
 
+/** Metadata only; Global Full Trust is owner-activated, not expanded by this operation. */
+let globalRegistrationQueue:Promise<unknown>=Promise.resolve();
+export function registerGlobalProject(inputPath:string):Promise<ApprovedProject>{
+ const result=globalRegistrationQueue.then(()=>registerGlobalProjectSerial(inputPath));
+ globalRegistrationQueue=result.catch(()=>{});
+ return result;
+}
+async function registerGlobalProjectSerial(inputPath:string):Promise<ApprovedProject>{
+ const state=centralTrust.assertRunning();
+ if(state.mode!=="full"||!state.grant?.scope.global)throw Error("TRUST_SCOPE_UPDATE_LOCAL_UI_REQUIRED");
+ if(!isAbsolute(inputPath)||inputPath.includes("\0"))throw Error("PATH_NOT_ABSOLUTE");
+ const root=await realpath(inputPath);
+ if(!(await stat(root)).isDirectory())throw Error("PROJECT_ROOT_NOT_DIRECTORY");
+ const registry=await readRegistry();
+ const existing=registry.projects.find(p=>p.canonical_root===root);
+ if(centralTrust.assertRunning().revision!==state.revision)throw Error("TRUST_AUTHORIZATION_CHANGED");
+ if(existing)return {...existing,...centralTrust.effectiveWorkspace(existing)};
+ const project:ApprovedProject={project_id:"p_"+randomUUID().replaceAll("-",""),canonical_root:root,root_name:basename(root)||root,approval_id:randomUUID(),access_mode:"read_only",trusted_mode:false,full_only:true,created_at:new Date().toISOString()};
+ registry.projects.push(project);
+ await writeRegistry(registry);
+ if(centralTrust.assertRunning().revision!==state.revision||await realpath(inputPath)!==root)throw Error("TRUST_AUTHORIZATION_CHANGED");
+ return {...project,...centralTrust.effectiveWorkspace(project)};
+}
 export async function listProjectMetadata(): Promise<ApprovedProject[]> {return (await readRegistry()).projects;}
 export async function listApprovedProjects(): Promise<ApprovedProject[]> {
  const values=await listProjectMetadata(),state=centralTrust.state();
- return values.filter(p=>state.mode!=='full'||state.grant?.scope.projects.some(g=>g.project_id===p.project_id&&g.approval_id===p.approval_id&&g.canonical_root===p.canonical_root)).map(p=>({...p,...centralTrust.effectiveWorkspace(p)}));
+ return values.filter(p=>state.mode!=='full'?!p.full_only:state.grant?.scope.global||state.grant?.scope.projects.some(g=>g.project_id===p.project_id&&g.approval_id===p.approval_id&&g.canonical_root===p.canonical_root)).map(p=>({...p,...centralTrust.effectiveWorkspace(p)}));
 }
 
 export async function getProjectMetadata(projectId: string): Promise<ApprovedProject> {

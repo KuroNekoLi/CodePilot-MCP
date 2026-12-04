@@ -15,9 +15,9 @@ import {
 import { fullTrustScope, type FullTrustScope } from "./schema.js";
 import { z } from "zod";
 const selection = z.strictObject({
+  global: z.boolean().optional(),
   project_ids: z
     .array(z.string().regex(/^[\w-]{1,100}$/))
-    .min(1)
     .max(100),
   postman_accounts: z.array(z.string().regex(/^\d+$/)).max(20),
   oracle_profiles: z
@@ -77,6 +77,8 @@ export async function startTrustUi(
   async function snapshot(
     input: z.infer<typeof selection>,
   ): Promise<FullTrustScope> {
+    if(input.global)return fullTrustScope.parse({global:true,projects:[],postman_accounts:[],adapters:[],oracle_connections:[],terminal:"native_commands",browser_origins:"*",desktop_apps:"*"});
+    if(!input.project_ids.length)throw Error("TRUST_PROJECT_UNAVAILABLE");
     const registered = await loadRegistry();
     const projects = [];
     for (const id of [...new Set(input.project_ids)]) {

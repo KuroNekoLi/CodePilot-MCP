@@ -80,6 +80,7 @@
   </section>
   <section>
     <h2>Full Trust 範圍</h2>
+    <label><input id="global" type="checkbox"/>全域 Full Trust：所有現有與未來本機專案、已連線服務、Adapter、原生 Terminal、瀏覽器及桌面操作；不再逐次核准。OS 與服務原生認證仍有效。既有授權不會自動擴大。</label>
     <h3>專案</h3>
     <div id="projects"></div>
     <h3>已驗證服務帳戶</h3>
@@ -114,6 +115,7 @@
     const buttons = [...document.querySelectorAll("button")];
     function selection() {
       return {
+        global: $("global").checked,
         project_ids: [
           ...document.querySelectorAll("#projects input:checked"),
         ].map((e) => e.value),
@@ -166,6 +168,7 @@
           ? "Full Trust / Always Allow 已啟用"
           : "Restricted Mode";
       $("current").textContent = JSON.stringify(s.trust, null, 2);
+      $("global").checked = s.trust.grant?.scope.global === true;
       $("projects").replaceChildren();
       for (const p of s.projects)
         check(
@@ -256,6 +259,7 @@
           return await refresh();
         });
     $("terminal").onchange = invalidate;
+    $("global").onchange = invalidate;
     void act(refresh);
   </script>
 </html>

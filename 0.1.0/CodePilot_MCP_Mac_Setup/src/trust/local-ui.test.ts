@@ -283,3 +283,20 @@ test("Oracle identity changes after review cannot silently expand a Full Trust s
     async () => oracleInventory(identity),
   );
 });
+
+test("global scope preview and one native owner authentication are required before all-project authorization",()=>fixture(async(ui,p,calls)=>{
+ const selection={global:true,project_ids:[],postman_accounts:[],native_terminal:true};
+ const send=(path:string,body:unknown)=>fetch(ui.origin+"/api/"+path,{method:"POST",headers:headers(ui),body:JSON.stringify(body)});
+ assert.equal((await send("enable",selection)).status,400);
+ assert.equal(calls(),0);
+ const preview=await (await send("preview",selection)).json() as any;
+ assert.equal(preview.scope.global,true);
+ assert.equal(preview.scope.terminal,"native_commands");
+ const response=await send("enable",{...selection,scope_digest:preview.scope_digest});
+ assert.equal(response.status,200);
+ assert.equal(calls(),1);
+ for(const domain of ["postman","adapter","oracle"] as const)
+  assert.equal(centralTrust.decision({project:p,domain,operation:"fixture",effect:"observe",...(domain==="postman"?{account_id:"987"}:{}),...(domain==="adapter"?{adapter:{id:"new",digest:"a".repeat(64)}}:{}),...(domain==="oracle"?{oracle:{profile_digest:"b".repeat(64),requires_database:true}}:{})}).decision,"allow");
+ await send("revoke",{});
+ assert.equal(centralTrust.query().grant,null);
+}));

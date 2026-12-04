@@ -111,7 +111,10 @@ export async function runOracleOperation(
     throw Error("ORACLE_APPROVAL_REQUIRED");
   let identity: OracleIdentity | null = null;
   if (databaseReads.has(operation)) {
-    if (decision.mode === "full")
+    if(decision.mode==="full"&&centralTrust.state().grant?.scope.global){
+      identity=requireOracleSuccess(await callOracleWorker(profile,{operation:"identity"},true)) as OracleIdentity;
+      if(centralTrust.assertRunning().revision!==decision.revision)throw Error("TRUST_AUTHORIZATION_CHANGED");
+    }else if (decision.mode === "full")
       identity =
         centralTrust
           .state()

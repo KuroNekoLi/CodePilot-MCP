@@ -28,7 +28,7 @@ import { LocalOwnerVerifier } from "./trust/owner.js";
 import { distinctResult } from "./approval-ui-stability.js";
 const hash = (s: string) => createHash("sha256").update(s).digest("hex");
 async function fixture(
-  mode: "full" | "restricted" | "routine",
+  mode: "full" | "global" | "restricted" | "routine",
   run: (client: Client, p: any, root: string) => Promise<void>,
   terminal: "registered_commands" | "native_commands" = "registered_commands",
 ) {
@@ -45,10 +45,11 @@ async function fixture(
       (await requestProjectRegistration(root)).request_id,
       mode === "full" ? "read_only" : "read_write",
     );
-    if (mode === "full") {
+    if (mode === "full" || mode === "global") {
       // Simulated owner presence ONLY for this disposable controller/SQLite DB.
       await centralTrust.enableFull(
         {
+          ...(mode==="global"?{global:true}:{}),
           projects: [
             {
               project_id: p.project_id,
@@ -58,7 +59,7 @@ async function fixture(
           ],
           postman_accounts: [],
           adapters: [],
-          terminal,
+          terminal:mode==="global"?"native_commands":terminal,
           browser_origins: "*",
           desktop_apps: "*",
         },
@@ -396,3 +397,18 @@ test("a cached legacy card hides approval controls for already authorized, appli
   assert.ok(buttons.every((b) => !b.hidden && !b.disabled));
   assert.match(elements.get("#status").textContent, /核准/);
 });
+
+test("Global Full Trust automatically registers new canonical roots via real MCP and revoke denies unapproved roots",()=>
+ fixture("global",async(c,p,root)=>{
+  const child=join(root,"child"),outside=join(root,"..","outside");
+  await mkdir(child);await mkdir(outside);
+  await writeFile(join(outside,"sample.txt"),"fixture");
+  const registrations=await Promise.all([child,outside,outside].map(root_path=>call(c,"workspace_register",{root_path})));
+  for(const r of registrations){assert.equal(r.status,"approved");assert.equal(r.ui.required,false);assert.equal(r.data.access_mode,"read_write");}
+  assert.equal(registrations[1].data.project_id,registrations[2].data.project_id);
+  const id=registrations[1].data.project_id;
+  assert.equal((await call(c,"file_read",{project_id:id,path:"sample.txt"})).ok,true);
+  await call(c,"trust_manage",{action:"revoke"});
+  const denied=await c.callTool({name:"file_read",arguments:{project_id:id,path:"sample.txt"}});
+  assert.equal(denied.isError,true);
+ }));

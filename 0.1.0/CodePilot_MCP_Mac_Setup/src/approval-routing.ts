@@ -10,7 +10,7 @@ export function nativeFileWriteAlternative() {
     mode !== "full" ||
     !active ||
     grant?.scope.terminal !== "native_commands" ||
-    !grant.scope.projects.length
+    (!grant.scope.global && !grant.scope.projects.length)
   ) return undefined;
   return {
     message: nativeFileWriteInstructions,

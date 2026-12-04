@@ -50,12 +50,12 @@ export class CentralTrustManager {
   }
   private scopedProject(state: TrustState, project: WorkspacePermission) {
     return (
-      state.grant?.scope.projects.some(
+      state.grant?.scope.global === true || (state.grant?.scope.projects.some(
         (p) =>
           p.project_id === project.project_id &&
           p.canonical_root === project.canonical_root &&
           p.approval_id === project.approval_id,
-      ) ?? false
+      ) ?? false)
     );
   }
   effectiveWorkspace(legacy: WorkspacePermission): WorkspacePermission {
@@ -67,6 +67,7 @@ export class CentralTrustManager {
         throw Error("TRUST_SCOPE_DENIED");
       return { ...legacy, access_mode: "read_write", trusted_mode: true };
     }
+    if(legacy.full_only)throw Error("PROJECT_NOT_APPROVED");
     const value = workspacePermission(legacy);
     return value;
   }
@@ -105,7 +106,7 @@ export class CentralTrustManager {
     if (state.mode === "full") {
       if (!this.scopedProject(state, request.project))
         throw Error("TRUST_SCOPE_DENIED");
-      if (request.domain === "oracle") {
+      if (!state.grant!.scope.global && request.domain === "oracle") {
         const grant = state.grant?.scope.oracle_connections.find(
           (p) => p.profile_digest === request.oracle?.profile_digest,
         );
@@ -113,14 +114,15 @@ export class CentralTrustManager {
         if (request.oracle?.requires_database && !grant.identity)
           throw Error("TRUST_ORACLE_IDENTITY_UNVERIFIED");
       }
+      if(request.domain==="postman"&&!request.account_id)throw Error("TRUST_SERVICE_ACCOUNT_NOT_GRANTED");
       if (
-        request.domain === "postman" &&
+        !state.grant!.scope.global && request.domain === "postman" &&
         (!request.account_id ||
           !state.grant!.scope.postman_accounts.includes(request.account_id))
       )
         throw Error("TRUST_SERVICE_ACCOUNT_NOT_GRANTED");
       if (
-        request.adapter &&
+        !state.grant!.scope.global && request.adapter &&
         !state.grant!.scope.adapters.some(
           (a) =>
             a.id === request.adapter!.id &&
@@ -130,6 +132,7 @@ export class CentralTrustManager {
         throw Error("TRUST_ADAPTER_CONNECTION_CHANGED");
       decision = "allow";
     } else {
+      if(request.project.full_only)throw Error("PROJECT_NOT_APPROVED");
       const workspace = workspacePermission(request.project);
       if (request.effect === "write" && workspace.access_mode !== "read_write")
         throw Error("PROJECT_READ_ONLY");
@@ -171,6 +174,7 @@ export class CentralTrustManager {
   setRoutineWorkspace(project: WorkspacePermission, enabled: boolean) {
     const state = this.assertRunning();
     if (state.mode === "full") return this.effectiveWorkspace(project);
+    if(project.full_only)throw Error("PROJECT_NOT_APPROVED");
     const value = { ...workspacePermission(project), trusted_mode: enabled };
     setWorkspacePermission(value);
     updateTrustState((s) => s, "restricted_workspace_changed");
@@ -179,6 +183,8 @@ export class CentralTrustManager {
   async enableFull(scopeInput: FullTrustScopeInput, proof: OwnerProof) {
     consumeOwnerProof(proof);
     const scope = fullTrustScope.parse(scopeInput);
+    if(scope.global){if(scope.terminal!=="native_commands"||scope.browser_origins!=="*"||scope.desktop_apps!=="*")throw Error("TRUST_GLOBAL_SCOPE_INVALID");}
+    else if(!scope.projects.length)throw Error("TRUST_PROJECT_UNAVAILABLE");
     // The local controller supplies current canonical metadata, never caller-
     // asserted roots/approval IDs from an MCP tool.
     const { getProjectMetadata } = await import("../workspace/registry.js");
