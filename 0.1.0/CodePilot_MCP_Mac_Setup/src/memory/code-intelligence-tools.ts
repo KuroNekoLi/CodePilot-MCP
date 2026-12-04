@@ -7,6 +7,7 @@ import {archiveEntriesSchema} from "./evidence/archive.js";
 import type {McpServer} from "@modelcontextprotocol/server";
 import {z} from "zod";
 import {codeIntelligencePlan,memoryCodeLinks} from "./code-intelligence.js";
+import {codeIntelligenceHealth,codeIntelligenceLookup} from "./code-intelligence-runtime.js";
 export function registerCodeIntelligenceTools(server:McpServer){
  const response=async(project_id:string,fn:()=>Promise<unknown>)=>{
   try{const result={ok:true,project_id,data:await fn()};return {content:[{type:"text" as const,text:JSON.stringify(result)}],structuredContent:result};}
@@ -55,6 +56,18 @@ export function registerCodeIntelligenceTools(server:McpServer){
   annotations:{readOnlyHint:true,destructiveHint:false},
   inputSchema:{project_id:z.string().min(1).max(100),intent:z.enum(["memory","symbol","call_chain","impact","simple_edit","enterprise_trace"]),goal:z.string().trim().min(1).max(500),related_project_ids:z.array(z.string().min(1).max(100)).max(4).optional()}
  },async({project_id,intent,goal,related_project_ids})=>response(project_id,()=>codeIntelligencePlan(project_id,intent,goal,related_project_ids)));
+ server.registerTool("code_intelligence_health",{
+  title:"Check managed provider health and graph freshness",
+  description:"Optional exact file/symbol probe executes bounded managed Serena lookup; standalone host MCP availability is not attested. GitNexus metadata is not a runtime probe.",
+  annotations:{readOnlyHint:true,destructiveHint:false},
+  inputSchema:z.strictObject({project_id:z.string().min(1).max(100),probe:z.strictObject({path:z.string().min(1).max(4096),symbol:z.string().min(1).max(300)}).optional()})
+ },async(i)=>response(i.project_id,()=>codeIntelligenceHealth(i.project_id,i.probe)));
+ server.registerTool("code_intelligence_lookup",{
+  title:"Route a scoped managed symbol or reference lookup",
+  description:"Explicit managed lookup: exact TS/JS native first, bounded managed Serena for other cases, scoped literal source leads on provider failure. Does not replace standalone host MCPs.",
+  annotations:{readOnlyHint:true,destructiveHint:false},
+  inputSchema:z.strictObject({project_id:z.string().min(1).max(100),kind:z.enum(["symbol","references"]),symbol:z.string().min(1).max(300),path:z.string().min(1).max(4096)})
+ },async(i)=>response(i.project_id,()=>codeIntelligenceLookup(i.project_id,i.kind,i.symbol,i.path)));
  server.registerTool("memory_code_links",{
   title:"Navigate between memory and source-code evidence",
   description:"Read scoped source evidence anchors for a memory ID, or find potentially impacted memories by exact project-relative paths or symbol. Deleted paths supported. Returns review leads only; file fingerprints do not verify external graph edges. Optionally include_related follows reviewed one-hop impact relations from changed anchors (max three seeds); no automatic mutation.",

@@ -34,17 +34,17 @@ export class SerenaReadAdapter {
     private readonly session: string | null,
   ) {}
 
-  static async connect(projectId: string, command: string, args: string[], env: Record<string, string> = {}): Promise<SerenaReadAdapter> {
-    const upstream = await ScopedMcpAdapter.connect(projectId, command, args, [...SERENA_DIRECT_READ_TOOLS, ...SERENA_REPL_CONTROL_TOOLS], env, 180_000);
+  static async connect(projectId: string, command: string, args: string[], env: Record<string, string> = {}, timeout = 180_000): Promise<SerenaReadAdapter> {
+    const upstream = await ScopedMcpAdapter.connect(projectId, command, args, [...SERENA_DIRECT_READ_TOOLS, ...SERENA_REPL_CONTROL_TOOLS], env, timeout);
     try {
       if (upstream.hasTool("find_symbol")) return new SerenaReadAdapter(upstream, "direct", null);
       if (!SERENA_REPL_CONTROL_TOOLS.every((tool) => upstream.hasTool(tool))) throw new Error("SERENA_CAPABILITIES_UNSUPPORTED");
-      const instructions = await upstream.callReadTool("initial_instructions", {},{timeout:30_000}).catch(e=>{if(e instanceof Error&&/timed?\s*out|timeout/i.test(e.message))throw Error("SERENA_INSTRUCTIONS_TIMEOUT");throw e;});
+      const instructions = await upstream.callReadTool("initial_instructions", {},{timeout:Math.min(timeout,30_000)}).catch(e=>{if(e instanceof Error&&/timed?\s*out|timeout/i.test(e.message))throw Error("SERENA_INSTRUCTIONS_TIMEOUT");throw e;});
       const instructionText = instructions.content.filter((item) => item.type === "text").map((item) => item.text).join("\n");
       const session = instructionText.match(/Your Serena session id is `([A-Za-z0-9_-]{4,128})`/)?.[1];
       if (!session) throw new Error("SERENA_SESSION_NOT_FOUND");
       const project = await getApprovedProject(projectId);
-      await upstream.callReadTool("activate_project", { project: project.canonical_root, session }, { timeout: 180_000 }).catch(e=>{if(e instanceof Error&&/timed?\s*out|timeout/i.test(e.message))throw Error("SERENA_ACTIVATION_TIMEOUT");throw e;});
+      await upstream.callReadTool("activate_project", { project: project.canonical_root, session }, { timeout }).catch(e=>{if(e instanceof Error&&/timed?\s*out|timeout/i.test(e.message))throw Error("SERENA_ACTIVATION_TIMEOUT");throw e;});
       return new SerenaReadAdapter(upstream, "repl", session);
     } catch (error) {
       await upstream.close();
@@ -52,7 +52,7 @@ export class SerenaReadAdapter {
     }
   }
 
-  async findSymbol(namePath: string, relativePath?: string): Promise<unknown> {
+  async findSymbol(namePath: string, relativePath?: string, timeout = 180_000): Promise<unknown> {
     if (this.mode === "direct") {
       const schema=this.upstream.inputSchema("find_symbol");
       const properties=schema?.properties??{};
@@ -61,23 +61,23 @@ export class SerenaReadAdapter {
       return this.callDirect("find_symbol",{[key]:namePath,...(relativePath?{relative_path:relativePath}:{}),
         ...(Object.hasOwn(properties,"include_body")?{include_body:false}:{}),
         ...(Object.hasOwn(properties,"max_matches")?{max_matches:20}:{}),
-        ...(Object.hasOwn(properties,"max_answer_chars")?{max_answer_chars:24000}:{})},180_000);
+        ...(Object.hasOwn(properties,"max_answer_chars")?{max_answer_chars:24000}:{})},timeout);
     }
-    return this.callFixedRepl(`s.lsp.find_symbol(name_path_pattern=${pythonString(namePath)}, relative_path=${pythonString(relativePath ?? "")}, include_body=False, max_matches=20, max_answer_chars=12000)`, 180_000);
+    return this.callFixedRepl(`s.lsp.find_symbol(name_path_pattern=${pythonString(namePath)}, relative_path=${pythonString(relativePath ?? "")}, include_body=False, max_matches=20, max_answer_chars=12000)`, timeout);
   }
 
-  async findReferences(namePath: string, relativePath: string, bounded = false): Promise<unknown> {
+  async findReferences(namePath: string, relativePath: string, bounded = false, timeout = 180_000): Promise<unknown> {
     try {
       if (this.mode === "direct") {
         const properties=this.upstream.inputSchema("find_referencing_symbols")?.properties??{};
-        return this.callDirect("find_referencing_symbols",{name_path:namePath,relative_path:relativePath,...(Object.hasOwn(properties,"max_answer_chars")?{max_answer_chars:24000}:{})},180_000);
+        return this.callDirect("find_referencing_symbols",{name_path:namePath,relative_path:relativePath,...(Object.hasOwn(properties,"max_answer_chars")?{max_answer_chars:24000}:{})},timeout);
       }
       const references = `s.lsp.find_referencing_symbols(name_path=${pythonString(namePath)}, relative_path=${pythonString(relativePath)}).references`;
       const serialize = (items: string) => `[{"name_path": ref.symbol.get_name_path(), "name": ref.symbol.name, "relative_path": ref.symbol.relative_path, "line": ref.line, "column": ref.character} for ref in ${items}]`;
       const code = bounded
         ? `refs = list(__import__("itertools").islice(${references}, 101))\n__import__("json").dumps({"references": ${serialize("refs[:100]")}, "truncated": len(refs) > 100})`
         : `__import__("json").dumps(${serialize(references)})`;
-      return await this.callFixedRepl(code, 180_000);
+      return await this.callFixedRepl(code, timeout);
     } catch (error) {
       if (error instanceof Error && /timed?\s*out|timeout/i.test(error.message)) throw new Error("SERENA_REFERENCES_TIMEOUT");
       throw error;
@@ -151,15 +151,15 @@ export class SerenaReadAdapter {
   async close(): Promise<void> { await this.upstream.close(); }
 }
 
-export async function connectSerena(projectId: string): Promise<SerenaReadAdapter> {
+export async function connectSerena(projectId: string, timeout = 180_000): Promise<SerenaReadAdapter> {
   const command = process.env.CODEPILOT_SERENA_COMMAND;
   if (!command) throw new Error("SERENA_NOT_CONFIGURED");
   const home = process.env.CODEPILOT_SERENA_HOME;
-  if (!home) return SerenaReadAdapter.connect(projectId, command, configuredArgs());
+  if (!home) return SerenaReadAdapter.connect(projectId, command, configuredArgs(), {}, timeout);
   if (!isAbsolute(home) || process.getuid === undefined) throw Error("SERENA_HOME_UNSAFE");
   const info = await lstat(home);
   if (!info.isDirectory() || info.uid !== process.getuid() || (info.mode & 0o077) !== 0) {
     throw Error("SERENA_HOME_UNSAFE");
   }
-  return SerenaReadAdapter.connect(projectId, command, configuredArgs(), { SERENA_HOME: await realpath(home) });
+  return SerenaReadAdapter.connect(projectId, command, configuredArgs(), { SERENA_HOME: await realpath(home) }, timeout);
 }

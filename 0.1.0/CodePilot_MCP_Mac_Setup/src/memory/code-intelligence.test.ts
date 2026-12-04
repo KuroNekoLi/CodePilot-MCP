@@ -10,6 +10,7 @@ import {approveProjectRegistration,requestProjectRegistration} from "../workspac
 import {proposeMemory,reviewMemory,getMemory} from "./decisions.js";
 import {codeIntelligencePlan,memoryCodeLinks} from "./code-intelligence.js";
 import {proposeRelation,relationReviewPreview,reviewRelation} from "./relationships/store.js";
+import {codeIntelligenceHealth,codeIntelligenceLookup} from "./code-intelligence-runtime.js";
 import {buildMemoryContext} from "./context/builder.js";
 async function fixture(run:(dir:string,root:string,id:string,head:string)=>Promise<void>){
  const dir=await mkdtemp(join(tmpdir(),"wp10-code-test-")),prior=process.env.CODEPILOT_DATA_DIR,oldFreshness=process.env.CODEPILOT_MEMORY_FRESHNESS_V2;
@@ -53,11 +54,11 @@ test("WP10 GitNexus metadata is never provider attestation; stale, dirty, missin
  await mkdir(join(root,".gitnexus"));const meta=join(root,".gitnexus","meta.json");
  const save=async(commit:string,repoPath=root)=>writeFile(meta,JSON.stringify({repoPath,lastCommit:commit,branch:"main",indexedAt:"2026-01-01T00:00:00Z"}));
  await save("a".repeat(40));const stale=await plan();assert.equal(stale.gitnexus_index.state,"stale");assert.equal(stale.standalone_provider_availability,"not_probed");
- assert.ok(stale.steps[0]?.startsWith("gitnexus"));assert.ok(stale.steps[1]?.startsWith("serena"));
+ assert.ok(stale.steps[0]?.startsWith("gitnexus"));assert.ok(stale.steps[1]?.startsWith("serena"));assert.equal(stale.graph_route,"skip_graph_use_current_source");assert.ok(!stale.effective_steps.some(s=>s.startsWith("gitnexus.")));
  await writeFile(meta,JSON.stringify({repoPath:root,lastCommit:"a".repeat(40),branch:"main",fileHashes:{large:"x".repeat(3*1024*1024)}}));
  const large=await plan();assert.equal(large.gitnexus_index.state,"stale");assert.equal(large.gitnexus_index.provider_attested,false);
  await writeFile(meta,"x".repeat(16*1024*1024+1));assert.equal((await plan()).gitnexus_index.reason,"INDEX_METADATA_TOO_LARGE");
- await save(head);const clean=await plan();assert.equal(clean.gitnexus_index.state,"revision_match_unverified");assert.equal(clean.gitnexus_index.provider_attested,false);
+ await save(head);const clean=await plan();assert.equal(clean.gitnexus_index.state,"revision_match_unverified");assert.equal(clean.gitnexus_index.provider_attested,false);assert.equal(clean.graph_route,"probe_standalone_before_use");
  await writeFile(join(root,"source.ts"),"dirty\n");assert.equal((await plan()).gitnexus_index.state,"unknown");
  await save(head,dir);assert.equal((await plan()).gitnexus_index.state,"unknown");
  await rm(meta);await writeFile(join(dir,"meta.json"),"{}");await symlink(join(dir,"meta.json"),meta);assert.equal((await plan()).gitnexus_index.reason,"INDEX_PATH_UNSAFE");
@@ -65,9 +66,41 @@ test("WP10 GitNexus metadata is never provider attestation; stale, dirty, missin
 test("WP10 local MCP advertises routing and scoped link tools",()=>fixture(async(_dir,_root,id)=>{
  const client=new Client({name:"wp10-test",version:"1"});
  try{await client.connect(new StdioClientTransport({command:process.execPath,args:[resolve("dist/index.js")],cwd:process.cwd(),env:{...process.env} as Record<string,string>,stderr:"pipe"}));
- const tools=(await client.listTools()).tools.map(x=>x.name);assert.ok(tools.includes("code_intelligence_plan")&&tools.includes("memory_code_links"));
+ const tools=(await client.listTools()).tools.map(x=>x.name);assert.ok(tools.includes("code_intelligence_plan")&&tools.includes("memory_code_links")&&tools.includes("code_intelligence_health")&&tools.includes("code_intelligence_lookup"));
  const plan=await client.callTool({name:"code_intelligence_plan",arguments:{project_id:id,intent:"symbol",goal:"Locate approve"}});assert.equal(plan.isError,undefined);
  const links=await client.callTool({name:"memory_code_links",arguments:{project_id:id,paths:["source.ts"]}});assert.equal(links.isError,undefined);
  const denied=await client.callTool({name:"memory_code_links",arguments:{project_id:id,paths:["../source.ts"]}});assert.equal(denied.isError,true);
  }finally{await client.close();}
+}));
+
+test("CI runtime routes exact native symbols and degrades explicitly when managed Serena is not configured",()=>fixture(async(_dir,root,id)=>{
+ const prior=process.env.CODEPILOT_SERENA_COMMAND;delete process.env.CODEPILOT_SERENA_COMMAND;
+ try{
+  const health=await codeIntelligenceHealth(id,{path:"source.ts",symbol:"approve"});
+  assert.equal(health.managed_serena.state,"not_configured");
+  assert.equal(health.gitnexus.state,"not_current");
+  const native=await codeIntelligenceLookup(id,"symbol","approve","source.ts");
+  assert.equal(native.provider,"native_typescript_ast");
+  assert.equal(native.attempts.length,1);
+  await writeFile(join(root,"Example.java"),"class Example {}");
+  const fallback=await codeIntelligenceLookup(id,"symbol","Example","Example.java");
+  assert.equal(fallback.provider,"native_git_literal_search");
+  assert.equal(fallback.attempts[0]?.reason,"SERENA_NOT_CONFIGURED");
+  assert.equal(fallback.usable_as_current_fact,false);
+  await assert.rejects(codeIntelligenceLookup(id,"symbol","Example","../Example.java"));
+ }finally{if(prior!==undefined)process.env.CODEPILOT_SERENA_COMMAND=prior;}
+}));
+
+test("CI health distinguishes a real MCP read probe from metadata and rejects out-of-scope responses",()=>fixture(async(_dir,_root,id)=>{
+ const keys=["CODEPILOT_SERENA_COMMAND","CODEPILOT_SERENA_ARGS_JSON","CODEPILOT_SERENA_HOME"] as const;
+ const old=keys.map(k=>process.env[k]);
+ try{
+  process.env.CODEPILOT_SERENA_COMMAND=process.execPath;
+  process.env.CODEPILOT_SERENA_ARGS_JSON=JSON.stringify([resolve("dist/adapters/fake-upstream.js"),"--modern-serena"]);
+  delete process.env.CODEPILOT_SERENA_HOME;
+  assert.equal((await codeIntelligenceHealth(id)).managed_serena.state,"configured_not_probed");
+  assert.equal((await codeIntelligenceHealth(id,{path:"source.ts",symbol:"approve"})).managed_serena.state,"read_probe_pass");
+  assert.equal((await codeIntelligenceHealth(id,{path:"source.ts",symbol:"evil"})).managed_serena.state,"unavailable");
+  await assert.rejects(codeIntelligenceLookup(id,"symbol","evil","source.ts"),/ADAPTER_SCOPE_DENIED/);
+ }finally{keys.forEach((k,i)=>{if(old[i]===undefined)delete process.env[k];else process.env[k]=old[i];});}
 }));
