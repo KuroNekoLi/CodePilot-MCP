@@ -82,6 +82,10 @@ try {
   const ids = new Set([...byId.keys(), ...csvById.keys(), ...urlById.keys()]);
   const jobs = [...ids].sort().map(videoId => {
     const old = byId.get(videoId), csvRow = csvById.get(videoId);
+    // Link-only rows have no local ledger, CSV, checkpoint or artifact evidence, so they
+    // are safe to leave pending for normal discovery/claim. Anything with legacy state
+    // remains isolated until its receipts and files are reconciled on a worker.
+    const classification = old || csvRow ? "RECONCILE_REQUIRED" : "UNPROCESSED_LINK_ONLY";
     const safeTitle = String(old?.title || videoId).slice(0, 500);
     const checkpointJson = old?.checkpoint_json ? JSON.parse(old.checkpoint_json) : {};
     const artifactMeta = [
@@ -112,7 +116,8 @@ try {
       legacy_csv_row: historicalCsv,
       historical_checkpoint: historicalCheckpoint,
       historical_events: eventsByVideo.get(videoId) ?? [],
-      reconciliation_required: true,
+      migration_classification: classification,
+      reconciliation_required: classification !== "UNPROCESSED_LINK_ONLY",
       completion_claimed: false,
     };
     const title = safeTitle || videoId;
@@ -123,7 +128,12 @@ try {
     snapshot_id: manifest.snapshot_id,
     source: { ledger_jobs: records.length, ledger_events: db.prepare("SELECT COUNT(*) AS n FROM bbc_pipeline_events").get().n, csv_rows: csvRows.length, unique_link_video_ids: linkIds.size, union_video_ids: ids.size },
     differences: { csv_only: [...csvIds].filter(id => !ledgerIds.has(id)).length, ledger_only: [...ledgerIds].filter(id => !csvIds.has(id)).length, link_only: [...linkIds].filter(id => !ledgerIds.has(id)).length },
-    migration: { planned_jobs: jobs.length, initially_pending_for_reconciliation: jobs.length, completion_claimed: 0, media_bytes_uploaded: 0, historical_checkpoint_and_event_metadata_included: true, resumable: true },
+    migration: {
+      planned_jobs: jobs.length,
+      initially_pending_for_reconciliation: jobs.filter(job => job.checkpoint.migration_provenance.reconciliation_required).length,
+      safely_claimable_unprocessed_link_only: jobs.filter(job => !job.checkpoint.migration_provenance.reconciliation_required).length,
+      completion_claimed: 0, media_bytes_uploaded: 0, historical_checkpoint_and_event_metadata_included: true, resumable: true,
+    },
     consistency: manifest.global_atomicity,
     snapshot_manifest: manifest,
   };

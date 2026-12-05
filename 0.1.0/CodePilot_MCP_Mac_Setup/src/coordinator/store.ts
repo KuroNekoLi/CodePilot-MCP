@@ -314,7 +314,12 @@ export function claimNextJob(db: Database.Database, workerId: string, workflowId
       ? db.prepare(`SELECT * FROM coordinator_jobs WHERE workflow_id=? AND job_key=? AND status IN ('PENDING','RETRYABLE') AND available_at_ms<=?`).all(workflowId,jobKey,now) as Array<Record<string,unknown>>
       : db.prepare(`SELECT * FROM coordinator_jobs WHERE workflow_id=? AND status IN ('PENDING','RETRYABLE') AND available_at_ms<=?
         ORDER BY priority DESC,created_at_ms ASC LIMIT 100`).all(workflowId,now) as Array<Record<string,unknown>>;
-    const job = candidates.find(row => JSON.parse(String(row.required_capabilities_json)).every((capability:string)=>capabilities.has(capability)));
+    const job = candidates.find(row => {
+      const checkpoint=JSON.parse(String(row.checkpoint_json)) as Record<string,unknown>;
+      const migration=checkpoint.migration_provenance as Record<string,unknown>|undefined;
+      if(checkpoint.reconciliation_required===true||migration?.reconciliation_required===true)return false;
+      return JSON.parse(String(row.required_capabilities_json)).every((capability:string)=>capabilities.has(capability));
+    });
     if (!job) return null;
     const stageDefinition = definition.stages.find(stage=>stage.id===job.stage);
     if (!stageDefinition) throw new Error("COORDINATOR_JOB_STAGE_INVALID");

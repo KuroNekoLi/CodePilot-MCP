@@ -47,7 +47,14 @@ function dbOpen(): Database.Database {
   ) STRICT;
   CREATE INDEX IF NOT EXISTS bbc_pipeline_jobs_pending ON bbc_pipeline_jobs(stage_status, updated_at);
   CREATE TABLE IF NOT EXISTS bbc_pipeline_events(event_id TEXT PRIMARY KEY, video_id TEXT NOT NULL REFERENCES bbc_pipeline_jobs(video_id), event_type TEXT NOT NULL, payload_json TEXT NOT NULL, occurred_at TEXT NOT NULL) STRICT;
-  CREATE INDEX IF NOT EXISTS bbc_pipeline_events_job ON bbc_pipeline_events(video_id, occurred_at);`);
+  CREATE INDEX IF NOT EXISTS bbc_pipeline_events_job ON bbc_pipeline_events(video_id, occurred_at);
+  CREATE TABLE IF NOT EXISTS bbc_pipeline_maintenance (
+    id INTEGER PRIMARY KEY CHECK(id=1), enabled INTEGER NOT NULL CHECK(enabled IN (0,1)), generation TEXT NOT NULL, changed_at TEXT NOT NULL, deployment_id TEXT
+  ) STRICT;
+  INSERT OR IGNORE INTO bbc_pipeline_maintenance VALUES(1,0,'initial','1970-01-01T00:00:00.000Z',NULL);
+  CREATE TABLE IF NOT EXISTS bbc_pipeline_maintenance_events (
+    event_id TEXT PRIMARY KEY, action TEXT NOT NULL, generation TEXT NOT NULL, occurred_at TEXT NOT NULL
+  ) STRICT;`);
   return db;
 }
 
@@ -70,12 +77,75 @@ export function upsertDiscoveredJob(input: { video_id: string; source_url?: stri
   } finally { db.close(); }
 }
 
+type Maintenance = { enabled: number; generation: string; changed_at: string; deployment_id: string | null };
+function maintenanceRow(db: Database.Database): Maintenance {
+  return db.prepare("SELECT enabled,generation,changed_at,deployment_id FROM bbc_pipeline_maintenance WHERE id=1").get() as Maintenance;
+}
+
+function drainSnapshot(db: Database.Database) {
+  const mode = maintenanceRow(db), now = new Date().toISOString();
+  const running = db.prepare("SELECT video_id,current_stage,worker_id,lease_until FROM bbc_pipeline_jobs WHERE stage_status='RUNNING' ORDER BY video_id").all() as Pick<Job,"video_id"|"current_stage"|"worker_id"|"lease_until">[];
+  const active = running.filter(j=>j.lease_until && j.lease_until > now);
+  const expired = running.filter(j=>!j.lease_until || j.lease_until <= now);
+  return {enabled:mode.enabled===1,generation:mode.generation,deployment_id:mode.deployment_id,changed_at:mode.changed_at,checked_at:now,active_count:active.length,expired_count:expired.length,active,expired,drained:mode.enabled===1 && running.length===0};
+}
+export function bbcDrainStatus() {
+  const db = dbOpen();
+  try { return db.transaction(()=>drainSnapshot(db))(); }
+  finally { db.close(); }
+}
+
+export function setBbcMaintenance(enabled: boolean, generation?: string) {
+  const db = dbOpen();
+  try {
+    return db.transaction(()=>{
+      const current=maintenanceRow(db);
+      if (enabled && current.enabled===1) return drainSnapshot(db);
+      if (!enabled && current.enabled===0) return drainSnapshot(db);
+      if (!enabled && current.deployment_id) throw new Error("BBC_MAINTENANCE_DEPLOYMENT_RESERVED");
+      if (!enabled && generation!==current.generation) throw new Error("BBC_MAINTENANCE_GENERATION_MISMATCH");
+      const now=new Date().toISOString(), next=enabled ? randomUUID() : current.generation;
+      db.prepare("UPDATE bbc_pipeline_maintenance SET enabled=?,generation=?,changed_at=? WHERE id=1").run(enabled?1:0,next,now);
+      db.prepare("INSERT INTO bbc_pipeline_maintenance_events VALUES(?,?,?,?)").run(randomUUID(),enabled?"ENTER":"EXIT",next,now);
+      return drainSnapshot(db);
+    }).immediate();
+  } finally { db.close(); }
+}
+
+export function reserveBbcDeployment(generation: string) {
+  const db=dbOpen();
+  try {
+    return db.transaction(()=>{
+      const snapshot=drainSnapshot(db);
+      if (!snapshot.drained || snapshot.generation!==generation || snapshot.deployment_id) throw new Error("BBC_DEPLOYMENT_NOT_DRAINED_OR_RESERVED");
+      const id=randomUUID(), now=new Date().toISOString();
+      db.prepare("UPDATE bbc_pipeline_maintenance SET deployment_id=? WHERE id=1").run(id);
+      db.prepare("INSERT INTO bbc_pipeline_maintenance_events VALUES(?,?,?,?)").run(id,"DEPLOY_RESERVE",generation,now);
+      return {...drainSnapshot(db),deployment_id:id};
+    }).immediate();
+  } finally { db.close(); }
+}
+
+export function releaseBbcDeployment(generation:string, deploymentId:string) {
+  const db=dbOpen();
+  try {
+    return db.transaction(()=>{
+      const mode=maintenanceRow(db);
+      if (mode.enabled!==1 || mode.generation!==generation || !mode.deployment_id || mode.deployment_id!==deploymentId) throw new Error("BBC_DEPLOYMENT_RESERVATION_MISMATCH");
+      db.prepare("UPDATE bbc_pipeline_maintenance SET deployment_id=NULL WHERE id=1").run();
+      db.prepare("INSERT INTO bbc_pipeline_maintenance_events VALUES(?,?,?,?)").run(randomUUID(),"DEPLOY_RELEASE",generation,new Date().toISOString());
+      return drainSnapshot(db);
+    }).immediate();
+  } finally { db.close(); }
+}
+
 export function claimBbcJob(videoId: string, workerId: string, leaseSeconds = 300): Job {
   if (!/^[\w-]{6,20}$/.test(videoId) || !/^[\w.:-]{1,100}$/.test(workerId)) throw new Error("BBC_CLAIM_INPUT_INVALID");
   if (!Number.isInteger(leaseSeconds) || leaseSeconds < 30 || leaseSeconds > 3600) throw new Error("BBC_LEASE_RANGE_INVALID");
   const db = dbOpen(), now = new Date().toISOString(), lease = new Date(Date.now() + leaseSeconds * 1000).toISOString();
   try {
     db.transaction(() => {
+      if (maintenanceRow(db).enabled===1) throw new Error("BBC_MAINTENANCE_DRAINING");
       const job = db.prepare("SELECT * FROM bbc_pipeline_jobs WHERE video_id=?").get(videoId) as Job | undefined;
       if (!job) throw new Error("BBC_JOB_NOT_FOUND");
       if (job.stage_status === "COMPLETED" || (job.stage_status === "RUNNING" && job.lease_until && job.lease_until > now)) throw new Error("BBC_JOB_ALREADY_CLAIMED_OR_COMPLETE");
@@ -83,12 +153,36 @@ export function claimBbcJob(videoId: string, workerId: string, leaseSeconds = 30
         WHERE video_id=? AND stage_status!='COMPLETED' AND (stage_status!='RUNNING' OR lease_until IS NULL OR lease_until<=?)`).run(workerId, lease, now, videoId, now).changes;
       if (changed !== 1) throw new Error("BBC_JOB_CLAIM_CONFLICT");
       db.prepare("INSERT INTO bbc_pipeline_events VALUES(?,?,?,?,?)").run(randomUUID(), videoId, "CLAIMED", JSON.stringify({ worker_id: workerId, lease_until: lease }), now);
-    })();
+    }).immediate();
     return db.prepare("SELECT * FROM bbc_pipeline_jobs WHERE video_id=?").get(videoId) as Job;
   } finally { db.close(); }
 }
 
-export function checkpointBbcJob(input: { video_id: string; worker_id: string; stage: BbcStage; status: BbcJobStatus; patch?: JobPatch; checkpoint?: Record<string, unknown> }): Job {
+function assertFirebaseReadback(job: Job, raw: unknown): void {
+  const receipt = raw as { video_id?: string; firebase_sync_status?: string; material_id?: string; readback?: Record<string,string> } | undefined;
+  const rb = receipt?.readback;
+  const keys = ["asset_index","material_index","subtitle_en","subtitle_zh","learning_index","materialTitle", ...(job.category ? ["materialFolders","category"] : [])];
+  if (receipt?.video_id !== job.video_id || receipt.firebase_sync_status !== "VERIFIED" || receipt.material_id !== "bbc_" + job.video_id || !rb ||
+      !job.media_hash || !job.subtitle_hash || !job.learning_content_hash ||
+      rb.media !== job.media_hash || rb.subtitle !== job.subtitle_hash || rb.learning_content !== job.learning_content_hash ||
+      keys.some(key => !/^[a-f0-9]{64}$/.test(rb[key] ?? ""))) throw new Error("BBC_FIREBASE_READBACK_REQUIRED");
+}
+
+const verifiedFirebaseTransition = Symbol("verified Firebase readback");
+
+export function releaseBbcLease(videoId: string, workerId: string): Job {
+  const db = dbOpen(), now = new Date().toISOString();
+  try {
+    db.transaction(() => {
+      const changed = db.prepare("UPDATE bbc_pipeline_jobs SET stage_status='RETRYABLE',worker_id=NULL,lease_until=NULL,updated_at=? WHERE video_id=? AND stage_status='RUNNING' AND worker_id=? AND lease_until>?").run(now, videoId, workerId, now).changes;
+      if (changed !== 1) throw new Error("BBC_JOB_LEASE_LOST");
+      db.prepare("INSERT INTO bbc_pipeline_events VALUES(?,?,?,?,?)").run(randomUUID(), videoId, "LEASE_RELEASED", JSON.stringify({ worker_id: workerId }), now);
+    }).immediate();
+    return db.prepare("SELECT * FROM bbc_pipeline_jobs WHERE video_id=?").get(videoId) as Job;
+  } finally { db.close(); }
+}
+
+export function checkpointBbcJob(input: { video_id: string; worker_id: string; stage: BbcStage; status: BbcJobStatus; patch?: JobPatch; checkpoint?: Record<string, unknown> }, proof?: symbol): Job {
   if (!BBC_STAGES.includes(input.stage) || !BBC_JOB_STATUSES.includes(input.status)) throw new Error("BBC_CHECKPOINT_INPUT_INVALID");
   const db = dbOpen(), now = new Date().toISOString();
   try {
@@ -98,11 +192,16 @@ export function checkpointBbcJob(input: { video_id: string; worker_id: string; s
       if (row.worker_id !== input.worker_id || !row.lease_until || row.lease_until <= now) throw new Error("BBC_JOB_LEASE_LOST");
       if (row.current_stage !== input.stage) throw new Error("BBC_STAGE_CHECKPOINT_OUT_OF_ORDER");
       const finalComplete = input.stage === "FINAL_VERIFICATION" && input.status === "COMPLETED";
+      if (proof !== verifiedFirebaseTransition && (input.checkpoint?.firebase_sync_receipt !== undefined || input.checkpoint?.final_verification_receipt !== undefined)) throw new Error("BBC_FIREBASE_RECEIPT_INTERNAL_ONLY");
+      if (input.stage === "FIREBASE_SYNCHRONIZATION" && input.status === "PENDING" && proof !== verifiedFirebaseTransition) throw new Error("BBC_FIREBASE_READBACK_REQUIRED");
       if (input.status === "COMPLETED" && !finalComplete) throw new Error("BBC_ONLY_FINAL_STAGE_CAN_COMPLETE_JOB");
       if (finalComplete && input.patch?.quality_review_status !== "PASSED") throw new Error("BBC_FINAL_GATE_NOT_PASSED");
       if (finalComplete && input.patch?.firebase_sync_status !== "VERIFIED") throw new Error("BBC_FIREBASE_VERIFICATION_REQUIRED");
       if (finalComplete) {
         const artifacts = { ...row, ...input.patch };
+        const stored = JSON.parse(row.checkpoint_json);
+        assertFirebaseReadback(row, stored.firebase_sync_receipt);
+        if (row.firebase_sync_status !== "VERIFIED" || stored.quality_gate?.receipt_sha256 !== createHash("sha256").update(JSON.stringify(stored.firebase_sync_receipt)).digest("hex")) throw new Error("BBC_FIREBASE_RECEIPT_INVALID");
         for (const name of ["media_path", "subtitle_path", "learning_content_path", "media_hash", "subtitle_hash", "learning_content_hash"] as const) {
           if (!artifacts[name]) throw new Error("BBC_FINAL_ARTIFACTS_INCOMPLETE");
         }
@@ -126,7 +225,8 @@ export function checkpointBbcJob(input: { video_id: string; worker_id: string; s
         nextCheckpoint.invalidated_reason = changedMedia ? "media_hash_changed" : changedSubtitle ? "subtitle_hash_changed" : "schema_hash_changed";
       }
       const nextStage = invalidationStage ?? (input.status === "PENDING" ? BBC_STAGES[Math.min(BBC_STAGES.indexOf(input.stage) + 1, BBC_STAGES.length - 1)]! : input.stage);
-      const nextStatus = finalComplete ? "COMPLETED" : invalidationStage ? "STALE" : input.status;
+      const keepSyncLease = proof === verifiedFirebaseTransition && input.stage === "FIREBASE_SYNCHRONIZATION" && input.status === "PENDING" && !invalidationStage;
+      const nextStatus = finalComplete ? "COMPLETED" : invalidationStage ? "STALE" : keepSyncLease ? "RUNNING" : input.status;
       const completedAt = finalComplete ? now : null;
       db.prepare(`UPDATE bbc_pipeline_jobs SET current_stage=?,stage_status=?,retry_count=retry_count+?,category=COALESCE(?,category),
         media_path=COALESCE(?,media_path),subtitle_path=COALESCE(?,subtitle_path),learning_content_path=COALESCE(?,learning_content_path),
@@ -138,7 +238,7 @@ export function checkpointBbcJob(input: { video_id: string; worker_id: string; s
         p.media_hash ?? null, p.subtitle_hash ?? null, p.learning_content_hash ?? null, p.error_details ?? null,
         p.model_information ?? null, p.quality_review_status ?? null, p.firebase_sync_status ?? null,
         JSON.stringify(nextCheckpoint),
-        input.status === "RUNNING" ? input.worker_id : null, input.status === "RUNNING" ? new Date(Date.now() + 300_000).toISOString() : null, completedAt, now, input.video_id);
+        nextStatus === "RUNNING" ? input.worker_id : null, nextStatus === "RUNNING" ? new Date(Date.now() + 300_000).toISOString() : null, completedAt, now, input.video_id);
       if (invalidationStage) {
         const resetSubtitle = invalidationStage === "TRANSCRIPTION";
         db.prepare(`UPDATE bbc_pipeline_jobs SET
@@ -173,13 +273,46 @@ export function recoverExpiredBbcJobs(): number {
   const db = dbOpen(), now = new Date().toISOString();
   try {
     return db.transaction(() => {
+      // Expired is not proof of quiescence during deployment; fail closed.
+      if (maintenanceRow(db).enabled===1) return 0;
       const expired = db.prepare("SELECT video_id,worker_id,current_stage FROM bbc_pipeline_jobs WHERE stage_status='RUNNING' AND (lease_until IS NULL OR lease_until<=?)").all(now) as Array<{video_id:string;worker_id:string|null;current_stage:BbcStage}>;
       for (const job of expired) {
         db.prepare("UPDATE bbc_pipeline_jobs SET stage_status='RETRYABLE',retry_count=retry_count+1,error_details='BBC_WORKER_LEASE_EXPIRED',worker_id=NULL,lease_until=NULL,updated_at=? WHERE video_id=? AND stage_status='RUNNING' AND (lease_until IS NULL OR lease_until<=?)").run(now, job.video_id, now);
         db.prepare("INSERT INTO bbc_pipeline_events VALUES(?,?,?,?,?)").run(randomUUID(), job.video_id, "LEASE_EXPIRED", JSON.stringify({ worker_id: job.worker_id, stage: job.current_stage }), now);
       }
       return expired.length;
-    })();
+    }).immediate();
+  } finally { db.close(); }
+}
+
+export async function recoverBbcFirebaseStage(videoId: string, validate: (input: Parameters<typeof validateBbcArtifacts>[0]) => Promise<Pick<Awaited<ReturnType<typeof validateBbcArtifacts>>, "ok" | "stale" | "hashes">> = validateBbcArtifacts): Promise<Job> {
+  const db = dbOpen();
+  try {
+    const get = () => db.prepare("SELECT * FROM bbc_pipeline_jobs WHERE video_id=?").get(videoId) as Job | undefined;
+    if (maintenanceRow(db).enabled===1) throw new Error("BBC_MAINTENANCE_DRAINING");
+    const row = get();
+    if (!row || row.current_stage !== "FINAL_VERIFICATION" || row.completed_at || row.stage_status === "COMPLETED" || row.firebase_sync_status || row.worker_id || row.lease_until) throw new Error("BBC_STAGE_RECOVERY_NOT_ELIGIBLE");
+    const c = JSON.parse(row.checkpoint_json);
+    const gate = c.quality_gate;
+    if (row.quality_review_status !== "PASSED" || c.firebase_sync_receipt || c.final_verification_receipt || !gate || !["media_decoded","subtitle_reviewed","learning_reviewed","content_validation","local_publication"].every(k => gate[k] === true) || gate.firebase_objects_readback || gate.firebase_index_readback) throw new Error("BBC_STAGE_RECOVERY_GATE_REQUIRED");
+    const receiptPath = c.content_validation_receipt;
+    if (typeof receiptPath !== "string" || c.content_validation_receipt_sha256 !== gate.receipt_sha256 || !/^[a-f0-9]{64}$/.test(gate.receipt_sha256)) throw new Error("BBC_STAGE_RECOVERY_RECEIPT_REQUIRED");
+    const bytes = readFileSync(receiptPath);
+    if (createHash("sha256").update(bytes).digest("hex") !== gate.receipt_sha256) throw new Error("BBC_STAGE_RECOVERY_RECEIPT_MISMATCH");
+    const receipt = JSON.parse(bytes.toString("utf8"));
+    const hashes = receipt.hashes ?? {media:receipt.media_sha256,subtitle:receipt.subtitle_sha256,learning_content:receipt.learning_sha256};
+    if (receipt.video_id !== videoId || !row.media_hash || !row.subtitle_hash || !row.learning_content_hash || hashes.media !== row.media_hash || hashes.subtitle !== row.subtitle_hash || hashes.learning_content !== row.learning_content_hash) throw new Error("BBC_STAGE_RECOVERY_HASH_MISMATCH");
+    const checked = await validate({video_id:videoId, media_path:row.media_path, subtitle_path:row.subtitle_path, learning_content_path:row.learning_content_path, media_hash:row.media_hash, subtitle_hash:row.subtitle_hash, learning_content_hash:row.learning_content_hash, non_english_cues:Array.isArray(c.non_english_cue_indexes) ? c.non_english_cue_indexes.filter(Number.isSafeInteger) : []});
+    if (!checked.ok || checked.stale || checked.hashes.media !== row.media_hash || checked.hashes.subtitle !== row.subtitle_hash || checked.hashes.learning_content !== row.learning_content_hash) throw new Error("BBC_STAGE_RECOVERY_ARTIFACTS_STALE");
+    return db.transaction(() => {
+      const now = new Date().toISOString();
+      if (maintenanceRow(db).enabled===1) throw new Error("BBC_MAINTENANCE_DRAINING");
+      if (JSON.stringify(get()) !== JSON.stringify(row)) throw new Error("BBC_STAGE_RECOVERY_CONFLICT");
+      const evidence = {from:"FINAL_VERIFICATION",to:"FIREBASE_SYNCHRONIZATION",reason:row.error_details,receipt_sha256:gate.receipt_sha256,at:now};
+      db.prepare("UPDATE bbc_pipeline_jobs SET current_stage='FIREBASE_SYNCHRONIZATION',stage_status='RETRYABLE',error_details=NULL,checkpoint_json=?,updated_at=? WHERE video_id=?").run(JSON.stringify({...c,stage_recovery:evidence}),now,videoId);
+      db.prepare("INSERT INTO bbc_pipeline_events VALUES(?,?,?,?,?)").run(randomUUID(),videoId,"STAGE_RECOVERED",JSON.stringify(evidence),now);
+      return get()!;
+    }).immediate();
   } finally { db.close(); }
 }
 
@@ -188,27 +321,27 @@ export function listBbcJobs(limit = 100): Job[] {
   const db = dbOpen(); try { return db.prepare("SELECT * FROM bbc_pipeline_jobs ORDER BY updated_at DESC LIMIT ?").all(limit) as Job[]; } finally { db.close(); }
 }
 
-function recordFirebaseSync(videoId: string, workerId: string, result: Awaited<ReturnType<typeof syncBbcJobToFirebase>>): Job {
+export function recordFirebaseSync(videoId: string, workerId: string, result: Awaited<ReturnType<typeof syncBbcJobToFirebase>>): Job {
   const current = listBbcJobs(500).find(row => row.video_id === videoId);
   if (!current || current.current_stage !== "FIREBASE_SYNCHRONIZATION") throw new Error("BBC_FIREBASE_STAGE_NOT_READY");
   const checkpoint = JSON.parse(current.checkpoint_json) as Record<string, unknown>;
   const priorGate = checkpoint.quality_gate as Record<string, unknown> | undefined;
   if (!priorGate) throw new Error("BBC_FIREBASE_QUALITY_GATE_REQUIRED");
+  assertFirebaseReadback(current, result);
   const receipt = { ...result, verified_at: new Date().toISOString() };
   const receiptSha = createHash("sha256").update(JSON.stringify(receipt)).digest("hex");
   const afterSync = checkpointBbcJob({
     video_id: videoId, worker_id: workerId, stage: "FIREBASE_SYNCHRONIZATION", status: "PENDING",
     patch: { firebase_sync_status: "VERIFIED", media_hash: result.readback.media!, subtitle_hash: result.readback.subtitle!, learning_content_hash: result.readback.learning_content!, error_details: null },
     checkpoint: { firebase_sync_receipt: receipt, quality_gate: { ...priorGate, firebase_objects_readback: true, firebase_index_readback: true, receipt_sha256: receiptSha } },
-  });
+  }, verifiedFirebaseTransition);
   if (afterSync.current_stage !== "FINAL_VERIFICATION") throw new Error("BBC_FIREBASE_FINAL_STAGE_TRANSITION_FAILED");
-  const finalWorker = `${workerId}-final`;
-  claimBbcJob(videoId, finalWorker);
+  // Keep the original verified sync lease across the final transition; no new claim or drain gap.
   return checkpointBbcJob({
-    video_id: videoId, worker_id: finalWorker, stage: "FINAL_VERIFICATION", status: "COMPLETED",
+    video_id: videoId, worker_id: workerId, stage: "FINAL_VERIFICATION", status: "COMPLETED",
     patch: { firebase_sync_status: "VERIFIED", quality_review_status: "PASSED" },
     checkpoint: { final_verification_receipt: { firebase_sync_receipt_sha256: receiptSha, remote_readback: true }, quality_gate: JSON.parse(afterSync.checkpoint_json).quality_gate },
-  });
+  }, verifiedFirebaseTransition);
 }
 
 export function discoverBbcChannel(limit = 50): { listed: number; new_video_ids: string[]; history_video_ids: string[]; pending_jobs: Job[]; listing_source: string } {
@@ -312,11 +445,11 @@ function existsNonemptyFile(path: string): boolean {
 export function registerBbcPipeline(server: McpServer) {
   server.registerTool("bbc_news_pipeline", {
     title: "BBC News Pipeline / BBC 流程",
-    description: "Call FIRST for 執行 BBC 流程, BBC 同步, 繼續/查看/重試/驗收 BBC 流程, or BBC download/subtitle/learning/Firebase sync requests. With BBC_WORKFLOW_COORDINATOR_URL configured, status, discovery, claims, leases, capabilities and checkpoints use the central VPS API and fail closed when it is unavailable; without it, the legacy local ledger remains active. Default action returns the full workflow Skill. Use action=advance to complete a non-final stage and move to the next stage without selecting a status; action=checkpoint for other statuses. Only FINAL_VERIFICATION can use COMPLETED. Firebase sync uses local Google Application Default Credentials and is constrained to the configured ELP owner. The BBC Skill delegates each DOWNLOAD-stage Video ID to youtube_download_workflow. Never use local lease fallback while central mode is configured.",
+    description: "Call FIRST for 執行 BBC 流程, BBC 同步, 繼續/查看/重試/驗收 BBC 流程, or BBC download/subtitle/learning/Firebase sync requests. When the VPS Coordinator URL is configured, jobs, claims, leases, checkpoints and publication use the central API; the tool fails closed if it is unreachable and never falls back to the Mac ledger. Maintenance Mode blocks new central or local claims while existing workers may checkpoint, heartbeat and release. Use publication-prepare/status for the fenced server-owned Firebase Publisher; never publish directly from a Worker in Coordinator mode. The BBC Skill delegates DOWNLOAD work to youtube_download_workflow.",
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
     inputSchema: z.object({
       project_id: z.string().min(1).max(100),
-      action: z.enum(["run", "skill", "status", "discover", "validate", "configure-owner", "sync", "claim", "heartbeat", "recover", "checkpoint", "advance", "release", "capabilities", "artifact-upload", "artifact-download", "artifact-list", "quality-receipt", "publication-prepare", "publication-status"]).default("run"),
+      action: z.enum(["run", "skill", "status", "discover", "validate", "configure-owner", "sync", "claim", "heartbeat", "recover", "recover-stage", "checkpoint", "advance", "release", "capabilities", "artifact-upload", "artifact-download", "artifact-list", "quality-receipt", "publication-prepare", "publication-status", "maintenance-enter", "maintenance-exit", "drain-status"]).default("run"),
       video_id: z.string().optional(), worker_id: z.string().optional(), stage: z.enum(BBC_STAGES).optional(),
       coordinator_job_id: z.string().optional(), fencing_token: z.number().int().positive().optional(), capabilities: z.array(z.string()).optional(),
       artifact_path: z.string().optional(), artifact_sha256: z.string().optional(), artifact_type: z.string().optional(), schema_version: z.string().optional(), validator_version: z.string().optional(), dependency_hash: z.string().optional(),
@@ -325,18 +458,23 @@ export function registerBbcPipeline(server: McpServer) {
       idempotency_key: z.string().optional(), manifest_hash: z.string().optional(), publication_id: z.string().optional(),
       stage_status: z.enum(BBC_JOB_STATUSES).optional(), patch: z.record(z.string(), z.unknown()).optional(),
       checkpoint: z.record(z.string(), z.unknown()).optional(), limit: z.number().int().min(1).max(500).default(50),
-      owner_uid: z.string().optional(),
+      owner_uid: z.string().optional(), maintenance_generation: z.string().optional(),
     }),
   }, async input => {
     await requireProjectWriteAccess(input.project_id);
+    if (input.action === "maintenance-enter" || input.action === "maintenance-exit" || input.action === "drain-status") {
+      const result = input.action === "drain-status" ? bbcDrainStatus() : setBbcMaintenance(input.action === "maintenance-enter", input.maintenance_generation);
+      return { content: [{ type: "text" as const, text: JSON.stringify(result) }], structuredContent: result };
+    }
     const coordinator = remoteConfig();
+    if (coordinator && bbcDrainStatus().enabled && ["run", "claim", "discover"].includes(input.action)) throw new Error("BBC_MAINTENANCE_DRAINING");
     if(coordinator){
       const jobId=input.coordinator_job_id,token=input.fencing_token;
       if(input.action==="skill"){const skillUrl=new URL("../../skills/bbc-news-pipeline/SKILL.md",import.meta.url);const {readFile}=await import("node:fs/promises");const skill=await readFile(skillUrl,"utf8");return {content:[{type:"text" as const,text:skill}],structuredContent:{name:"bbc-news-pipeline",version:"0.1.0",instructions:skill}};}
       if(input.action==="configure-owner"){if(!input.owner_uid)throw new Error("BBC_FIREBASE_OWNER_CONFIG_FIELDS_REQUIRED");const result=configureBbcFirebaseOwner({owner_uid:input.owner_uid});return {content:[{type:"text" as const,text:JSON.stringify(result)}],structuredContent:result};}
       if(input.action==="run"){const result=await runRemote(coordinator,Math.min(input.limit,200),input.video_id);const skillUrl=new URL("../../skills/bbc-news-pipeline/SKILL.md",import.meta.url);const {readFile}=await import("node:fs/promises");const skill=await readFile(skillUrl,"utf8");return {content:[{type:"text" as const,text:`${JSON.stringify(result)}\n\n${skill}`}],structuredContent:{...result,skill}};}
-      if(input.action==="discover"){const result=await discoverRemote(coordinator,Math.min(input.limit,200));return {content:[{type:"text" as const,text:JSON.stringify(result)}],structuredContent:result};}
-      if(input.action==="status"){const result=await listRemote(coordinator,input.limit);return {content:[{type:"text" as const,text:JSON.stringify(result)}],structuredContent:result};}
+      if(input.action==="discover"){if(bbcDrainStatus().enabled)throw new Error("BBC_MAINTENANCE_DRAINING");const result=await discoverRemote(coordinator,Math.min(input.limit,200));return {content:[{type:"text" as const,text:JSON.stringify(result)}],structuredContent:result};}
+      if(input.action==="status"){const result={...(await listRemote(coordinator,input.limit)),maintenance:bbcDrainStatus()};return {content:[{type:"text" as const,text:JSON.stringify(result)}],structuredContent:result};}
       if(input.action==="recover"){const result=await recoverRemote(coordinator);return {content:[{type:"text" as const,text:JSON.stringify(result)}],structuredContent:result};}
       if(input.action==="capabilities"){if(!input.capabilities)throw new Error("BBC_COORDINATOR_CAPABILITIES_REQUIRED");const result=await capabilityRemote(coordinator,input.capabilities);return {content:[{type:"text" as const,text:JSON.stringify(result)}],structuredContent:result};}
       if(input.action==="validate"){if(!input.video_id||!input.coordinator_job_id||!input.fencing_token||!input.media_path||!input.subtitle_path||!input.learning_content_path)throw new Error("BBC_COORDINATOR_VALIDATION_FIELDS_REQUIRED");const remote=await getRemoteJob(coordinator,input.coordinator_job_id,input.fencing_token),remoteJob=remote.job;if(remoteJob.status!=="RUNNING"||remoteJob.lease_owner!==coordinator.workerId||remoteJob.stage!=="CONTENT_VALIDATION"||remoteJob.job_key!==input.video_id)throw new Error("BBC_COORDINATOR_CONTENT_VALIDATION_STAGE_REQUIRED");const checkpointData=remoteJob.checkpoint as Record<string,unknown>,nonEnglish=Array.isArray(checkpointData.non_english_cue_indexes)?checkpointData.non_english_cue_indexes.filter(Number.isSafeInteger) as number[]:[];const checkpoint=await validateBbcArtifacts({video_id:input.video_id,media_path:input.media_path,subtitle_path:input.subtitle_path,learning_content_path:input.learning_content_path,media_hash:input.media_hash??null,subtitle_hash:input.subtitle_hash??null,learning_content_hash:input.learning_content_hash??null,non_english_cues:nonEnglish});if(checkpoint.ok){const dependencyHash=hashCanonical(checkpoint.hashes);const payload={...checkpoint,validator_version:"bbc-quality-v1",validated_at:new Date().toISOString()};const receipt=await submitReceiptRemote(coordinator,input.coordinator_job_id,input.fencing_token,{receiptType:"content_validation",receiptSha256:hashCanonical(payload),dependencyHash,validatorVersion:"bbc-quality-v1",payload});const result={...checkpoint,receipt};return {content:[{type:"text" as const,text:JSON.stringify(result)}],structuredContent:result};}return {content:[{type:"text" as const,text:JSON.stringify(checkpoint)}],structuredContent:checkpoint};}
@@ -352,8 +490,8 @@ export function registerBbcPipeline(server: McpServer) {
       if(input.action==="checkpoint"||input.action==="advance"){if(!jobId||!token||!input.stage)throw new Error("BBC_COORDINATOR_CHECKPOINT_FIELDS_REQUIRED");if(input.action==="advance"&&input.stage_status!==undefined)throw new Error("BBC_ADVANCE_STATUS_NOT_ALLOWED");const status=input.action==="advance"?"PENDING":input.stage_status;if(!status)throw new Error("BBC_CHECKPOINT_STATUS_REQUIRED");const payload:{stage:string;status:string;patch?:Record<string,unknown>;checkpoint?:Record<string,unknown>}={stage:input.stage,status,...(input.patch?{patch:input.patch}:{}),...(input.checkpoint?{checkpoint:input.checkpoint}:{})};const result=await checkpointRemote(coordinator,jobId,token,payload);return {content:[{type:"text" as const,text:JSON.stringify(result)}],structuredContent:result};}
       throw new Error("BBC_COORDINATOR_ACTION_REQUIRES_ARTIFACT_OR_PUBLICATION_ADAPTER");
     }
-    if (input.action === "status") { const result = { jobs: listBbcJobs(input.limit) }; return { content: [{ type: "text" as const, text: JSON.stringify(result) }], structuredContent: result }; }
-    if (input.action === "discover") { const result = discoverBbcChannel(Math.min(input.limit, 200)); return { content: [{ type: "text" as const, text: JSON.stringify(result) }], structuredContent: result }; }
+    if (input.action === "status") { const result = { jobs: listBbcJobs(input.limit), maintenance: bbcDrainStatus() }; return { content: [{ type: "text" as const, text: JSON.stringify(result) }], structuredContent: result }; }
+    if (input.action === "discover") { if (bbcDrainStatus().enabled) throw new Error("BBC_MAINTENANCE_DRAINING"); const result = discoverBbcChannel(Math.min(input.limit, 200)); return { content: [{ type: "text" as const, text: JSON.stringify(result) }], structuredContent: result }; }
     if (input.action === "validate") {
       if (!input.video_id) throw new Error("BBC_VALIDATE_VIDEO_ID_REQUIRED");
       const job = listBbcJobs(500).find(row => row.video_id === input.video_id);
@@ -388,6 +526,11 @@ export function registerBbcPipeline(server: McpServer) {
       }
     }
     if (input.action === "run") {
+      const maintenance = bbcDrainStatus();
+      if (maintenance.enabled) {
+        const result = { maintenance, recovered_jobs:0, listed:0, new_video_ids:[], pending_jobs:[], discovery_paused:true };
+        return { content: [{ type: "text" as const, text: JSON.stringify(result) }], structuredContent: result };
+      }
       const recovered_jobs = recoverExpiredBbcJobs();
       const discovery = discoverBbcChannel(Math.min(input.limit, 200));
       const counts = discovery.pending_jobs.reduce<Record<string, number>>((result, job) => { result[job.stage_status] = (result[job.stage_status] ?? 0) + 1; return result; }, {});
@@ -399,6 +542,16 @@ export function registerBbcPipeline(server: McpServer) {
       return { content: [{ type: "text" as const, text: `${JSON.stringify(result)}\n\n${skill}` }], structuredContent: { ...result, skill } };
     }
     if (input.action === "recover") { const result = { recovered_jobs: recoverExpiredBbcJobs() }; return { content: [{ type: "text" as const, text: JSON.stringify(result) }], structuredContent: result }; }
+    if (input.action === "release") {
+      if (!input.video_id || !input.worker_id) throw new Error("BBC_RELEASE_FIELDS_REQUIRED");
+      const result = releaseBbcLease(input.video_id,input.worker_id);
+      return { content: [{ type: "text" as const, text: JSON.stringify(result) }], structuredContent: result };
+    }
+    if (input.action === "recover-stage") {
+      if (!input.video_id) throw new Error("BBC_RECOVERY_VIDEO_ID_REQUIRED");
+      const result = await recoverBbcFirebaseStage(input.video_id);
+      return { content: [{ type: "text" as const, text: JSON.stringify(result) }], structuredContent: result };
+    }
     if (input.action === "claim") {
       if (!input.video_id || !input.worker_id) throw new Error("BBC_CLAIM_FIELDS_REQUIRED");
       const result = claimBbcJob(input.video_id, input.worker_id); return { content: [{ type: "text" as const, text: JSON.stringify(result) }], structuredContent: result };

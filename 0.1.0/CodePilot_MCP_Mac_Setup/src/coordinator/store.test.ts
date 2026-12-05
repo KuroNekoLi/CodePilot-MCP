@@ -67,6 +67,20 @@ test("capability routing waits for the platform that can run a required validati
   }finally{f.close();}
 });
 
+test("unreconciled BBC migration candidates remain unavailable to every worker",()=>{
+  const f=fixture();try{
+    issueWorker(f.db,worker("mac",["bbc.pipeline"]),NOW);
+    createJobs(f.db,WORKFLOW.workflow_id,[
+      {job_key:"bbc-migrated-ambiguous",title:"Historical item",checkpoint:{migration_provenance:{reconciliation_required:true,legacy_status:"COMPLETED"}}},
+      {job_key:"bbc-new-unprocessed",title:"New item"},
+    ],NOW);
+    assert.equal(claimNextJob(f.db,"mac",WORKFLOW.workflow_id,30_000,NOW, "bbc-migrated-ambiguous"),null);
+    const eligible=claimNextJob(f.db,"mac",WORKFLOW.workflow_id,30_000,NOW,"bbc-new-unprocessed");
+    assert.equal(eligible?.job_key,"bbc-new-unprocessed");
+    assert.equal(eligible?.lease_owner,"mac");
+  }finally{f.close();}
+});
+
 test("BBC stage transition hands discovery work to a worker with the declared next-stage capability",()=>{
   const root=mkdtempSync(join(tmpdir(),"coordinator-bbc-routing-")),db=openCoordinatorDatabase(join(root,"coordinator.sqlite3"));try{
     registerWorkflow(db,BBC_COORDINATOR_WORKFLOW,NOW);issueWorker(db,worker("discovery",["bbc.pipeline"]),NOW);issueWorker(db,worker("downloader",["youtube.download"]),NOW);

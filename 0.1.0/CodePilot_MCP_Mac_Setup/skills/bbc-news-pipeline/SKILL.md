@@ -78,8 +78,20 @@ The canonical ELP artifact is adjacent same-stem `<audio-or-srt-base>.learning.j
 
 ## Recovery and reporting
 
+- Call `action=release` with the current worker and Video ID to relinquish a live lease without advancing. Never use `checkpoint(PENDING)` as a release operation: it advances a completed stage.
+- Call `action=sync` directly at FIREBASE_SYNCHRONIZATION. It automatically claims the lease; do not preclaim. Only its verified remote readback can advance to FINAL_VERIFICATION.
+- For an unleased, unfinished FINAL_VERIFICATION job lacking Firebase receipts, use `action=recover-stage` with its Video ID. Recovery requires existing passed local quality gates, a matching on-disk validation receipt and exact current artifact hashes; it records STAGE_RECOVERED and returns the job to FIREBASE_SYNCHRONIZATION. It never changes material bytes or declares completion. Then call sync directly.
+
 Persist worker, lease expiry, stage, attempt, source/model versions, SHA-256 values and redacted error class. After MCP restart, read the SQLite jobs and resume from the last verified checkpoint. If an input hash has changed, mark downstream outputs `STALE`. Do not re-run passed expensive stages unless invalidated. Report discovered/new/incomplete/skipped/failed counts, each blocker, local publication, remote upload/readback and exact evidence. Never label an unrun or mocked check as passed.
 
 ## Current implementation boundary
 
 The MCP includes durable Video ID state, stage events/checkpoints, worker lease primitives, incremental metadata discovery/import, local ELP Kit validation and a direct Firebase sync action. The current Agent performs ASR, semantic subtitle/content authoring and review, then calls `action=sync` after local publication and validation. This CodePilot build currently requires Google Cloud SDK Application Default Credentials (`gcloud auth application-default login`) with project IAM access; Firebase CLI login alone is not an ADC credential. Do not simulate missing work by writing stage completion checkpoints.
+
+### Safe maintenance and deployment
+- Call `maintenance-enter` on the running, maintenance-capable Gateway. Record its generation. New claims (including Firebase auto-claims) are refused; discovery pauses. Existing workers may heartbeat, checkpoint and release their current stage. Stop at the checkpoint; do not claim the next stage until maintenance ends.
+- Already-started Firebase sync retains its original lease through verified final completion. No intermediate release/reclaim gap.
+- Call `drain-status`: deploy only if enabled=true, drained=true, active_count=0, expired_count=0, deployment_id=null. Expired RUNNING jobs are blockers, not proof of process termination. Automatic expiry recovery is suspended during maintenance. Verify an expired worker really stopped before leaving maintenance and recovering it; never force-clear a possibly live writer.
+- Use `node scripts/codepilot.mjs update --bbc-drain-generation GENERATION`. After successful build, the launcher atomically reserves the drained generation before stopping the Tunnel. A healthy restart releases only the reservation. Maintenance stays enabled until live acceptance and explicit `maintenance-exit` with matching `maintenance_generation`.
+- If restart fails, reservation and maintenance persist. Verify actual runtime status before manually releasing the exact reservation using `node scripts/bbc-drain-control.mjs release GENERATION DEPLOYMENT_ID` with the same CODEPILOT_DATA_DIR. No automatic unpause.
+- Initial rollout from a pre-maintenance Gateway needs a cooperative stop of new work and verified zero running jobs before restart: the old binary cannot enforce the new claim gate. Do not simulate enabling the feature by writing SQLite directly or invoking an offline mode setter. Ordinary non-guarded launcher updates remain available but are not a BBC-safe drain procedure. Drain covers this BBC SQLite queue only, not unrelated Gateway operations.
