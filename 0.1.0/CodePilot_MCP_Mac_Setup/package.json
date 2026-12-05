@@ -26,6 +26,14 @@
     "test:youtube-download": "python3 skills/youtube-download/test_workflow.py",
     "test:learning-content": "python3 skills/learning-content/test_workflow.py",
     "test:bbc-pipeline": "npm run build && node --test --test-concurrency=1 dist/workflows/bbc-pipeline.test.js dist/workflows/bbc-quality.test.js dist/workflows/bbc-firebase-sync.test.js",
+    "coordinator:start": "node dist/coordinator/main.js",
+    "coordinator:bootstrap": "node scripts/bbc-coordinator-bootstrap.mjs",
+    "coordinator:backup-db": "node dist/coordinator/backup-db.js",
+    "coordinator:verify-backup": "node dist/coordinator/verify-backup.js",
+    "coordinator:migrate": "node scripts/bbc-migration-rehearsal.mjs",
+    "coordinator:staging-acceptance": "node scripts/coordinator-staging-acceptance.mjs",
+    "test:coordinator": "npm run build && node --test --test-concurrency=1 dist/coordinator/store.test.js dist/coordinator/server.test.js",
+    "test:firebase-emulator": "npm run build && node --test --test-concurrency=1 dist/coordinator/firebase-emulator.test.js",
     "test:launcher": "node --test scripts/codepilot.test.mjs",
     "test:workflow": "npm run build && node --test --test-concurrency=1 dist/workflows/gbp.test.js dist/workflows/boa-session.test.js dist/workflows/readiness.test.js dist/workflows/empty-collection.test.js dist/api/typescript-class-url.test.js dist/workflows/request-verification.test.js",
     "test:postman-approval": "npm run build && node --test dist/postman-approvals.test.js",
@@ -64,9 +72,9 @@
     "better-sqlite3": "13.0.3",
     "diff": "9.0.0",
     "sharp": "0.35.5",
+    "typescript": "5.9.3",
     "web-tree-sitter": "0.27.1",
-    "yaml": "^2.9.1",
-    "typescript": "5.9.3"
+    "yaml": "^2.9.1"
   },
   "devDependencies": {
     "@modelcontextprotocol/client": "2.4.0",
@@ -75,6 +83,8 @@
     "esbuild": "^0.28.2"
   },
   "overrides": {
-    "zod": "^4.6.6"
+    "zod": "^4.6.6",
+    "cross-spawn": "7.1.1",
+    "@hono/node-server": "2.1.11"
   }
 }

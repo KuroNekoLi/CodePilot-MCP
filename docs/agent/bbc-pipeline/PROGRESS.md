@@ -1,6 +1,6 @@
 # BBC News Pipeline — 開發進度
 
-更新時間：2026-12-03 Asia/Taipei
+更新時間：2026-12-05 Asia/Taipei
 
 | WP | 狀態 | 驗收證據 |
 |---|---|---|
@@ -15,6 +15,7 @@
 | WP08 Quality Gates, Benchmark & E2E Testing | 部分完成 | 本次修正後 `npm run test:bbc-pipeline`: build + 12 tests PASS。真實 Firebase E2E 使用一筆已存在且已驗收的本機 BBC 三件套；CodePilot 驗證 media decoded、40 cues、ELP Kit v1 valid/20 items，3 個 Storage 物件及 8 項 Firestore/Library/category readback 一致。未跑完整新影片 pipeline、故障注入矩陣或 benchmark |
 | WP09 Skill Discovery, Documentation & Deployment | 部分完成 | `bbc_news_pipeline` 經 CodePilot MCP stdio 發現並執行；`bash scripts/update-macos.sh` 完成部署，Tunnel status 回 `healthy=true`, `ready=true`。尚未在新的 ChatGPT 對話驗證自然語言 Skill Discovery |
 | WP10 Fresh Conversation Acceptance Test | 未開始 | — |
+| WP11 Workflow Coordinator V1 | staging MVP 實作完成；部署/跨裝置驗收未完成 | `WPCOORD_V1_PHASE1_AUDIT.md`, `WPCOORD_V1_IMPLEMENTATION.md`; standalone SQLite Coordinator API, worker auth/revocation, atomic claims, server-time lease/fencing/retry, workflow gates, content-addressed artifacts, receipts/publication saga, CSV export, read-only dashboard/GC preview, VPS audit and staging Compose/Caddy proposal; coordinator tests 11 PASS, BBC regression suite 12 PASS. No VPS deploy, legacy migration, staging Firebase handoff, Windows host, or restore drill. |
 
 ## 本批已知限制
 
@@ -22,6 +23,9 @@
 - yt-dlp/Whisper/ffmpeg 僅證明本機 executable 存在，未證明授權、網路、模型可載入或媒體輸出品質。
 - ELP QA manifest 的字幕/教材驗收與 Firebase 未同步狀態是歷史產物，不代表目前雲端狀態。
 - CodePilot Memory Gateway 對該專案回 `PROJECT_NOT_APPROVED`，不能讀取或持久化研究紀錄。
+- 2026-12-05 project registration under Full Trust enabled the CodePilot-MCP and ELP project IDs and a fresh CodePilot Memory query returned no records. The new Coordinator research findings still require the normal claim-sized proposal and review/readback workflow.
+- WP11 code is isolated in `/Users/linli/WebstormProjects/CodePilot-MCP-WPCoord-V1` branch `codex/workflow-coordinator-v1`; unrelated governance edits in the original checkout were preserved. The VPS audit was read-only except the SSH helper installed a dedicated public key after existing authentication failed; no VPS service/config/data was changed.
+- Central mode routes discovery/queue/leases/checkpoints/artifacts/receipts/publication protocol and `action=sync` via HTTPS and fails closed when unavailable. Firebase publication uses the existing file adapter on the active worker and records coordinator publication/readback state. It still requires local ELP library artifacts plus that worker’s ADC/IAM; no staging Firebase or cross-device production publication was run.
 - 本輪未執行新 YouTube 下載；使用本機正式英文學習目錄內既有的已驗收 `Arggk37QUgQ` 三件套。沒有改動本機媒體、SRT 或教材檔案。
 - Firebase 實際上傳一筆 `Arggk37QUgQ`；`media c08c1afe…3c3a171`、`subtitle 295fbe9a…4cc972`、`learning_content f0ace4de…e528e5a1` 的遠端 bytes SHA-256 與本機一致，Firestore asset/material、英文/中文 subtitle track、learning、category/library changes 共 11 項讀回一致。單一 Owner UID 設定於 `~/.codepilot-mcp/firebase-owner.json`（mode 0600），來源為 ELP Functions `.env.english-learning-player-auth` 的 `ELP_READONLY_OWNER_UID`，未由 Firebase Auth API 查證。
 - 首次同步發現 multipart body 的 Node stream 型別用錯，修正為 `Readable.from(...)` 後仍因 JSON API upload host 錯誤回 HTTP 404；改用官方 Cloud Storage JSON API upload host 後，正式 CodePilot MCP stdio worker 完成上傳及讀回。自動 final checkpoint 缺少合併後 quality gate，已補上，並將該任務完成狀態驗證為 `COMPLETED / VERIFIED`。

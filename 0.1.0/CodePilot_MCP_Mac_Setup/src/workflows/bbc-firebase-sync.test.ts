@@ -1,9 +1,12 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, stat, rm } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { createServer } from "node:http";
+import { execFileSync } from "node:child_process";
+import { copyFile, mkdir, mkdtemp, readFile, stat, rm, readFile as readFileAsync } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { after, before, test } from "node:test";
-import { configureBbcFirebaseOwner, syncBbcJobToFirebase } from "./bbc-firebase-sync.js";
+import { configureBbcFirebaseOwner, publishBbcArtifacts, syncBbcJobToFirebase } from "./bbc-firebase-sync.js";
 
 const scratch = await mkdtemp(join(tmpdir(), "bbc-firebase-sync-"));
 const previousData = process.env.CODEPILOT_DATA_DIR;
@@ -43,4 +46,61 @@ test("Firebase sync rejects a job without substantive review before requesting A
     quality_review_status: "REVIEW_REQUIRED",
     checkpoint_json: "{}",
   }), /BBC_FIREBASE_QUALITY_REVIEW_REQUIRED/);
+});
+
+test("Storage uploads enforce create-only generation preconditions and reject conflicts", async () => {
+  const sourceRoot = join(process.cwd(), "test", "fixtures", "coordinator-publication");
+  const fixtureRoot = join(scratch, "adapter-fixture");
+  await mkdir(fixtureRoot, { recursive: true });
+  const videoId = "DemoBbc01AA";
+  const mediaPath = join(fixtureRoot, `BBC [${videoId}].m4a`);
+  const subtitlePath = join(fixtureRoot, `BBC [${videoId}].srt`);
+  const learningPath = join(fixtureRoot, `BBC [${videoId}].learning.json`);
+  execFileSync(process.env.FFMPEG_PATH ?? "ffmpeg", ["-nostdin", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=44100:duration=8", "-c:a", "aac", "-b:a", "64k", "-movflags", "+faststart", "-y", mediaPath]);
+  await Promise.all([
+    copyFile(join(sourceRoot, `${videoId}.srt`), subtitlePath),
+    copyFile(join(sourceRoot, `${videoId}.learning.json`), learningPath),
+  ]);
+  const fixtureBytes = await Promise.all([mediaPath, subtitlePath, learningPath].map((path) => readFileAsync(path)));
+  const media = fixtureBytes[0]!, subtitle = fixtureBytes[1]!, learning = fixtureBytes[2]!;
+  const digest = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
+  let uploadUrl: URL | undefined;
+  const stub = createServer((req, res) => {
+    if (req.method === "POST" && req.url?.startsWith("/upload/storage/v1/")) {
+      uploadUrl = new URL(req.url, "http://127.0.0.1");
+      req.resume();
+      req.on("end", () => { res.writeHead(412).end(); });
+      return;
+    }
+    res.writeHead(404).end();
+  });
+  await new Promise<void>((resolveListen) => stub.listen(0, "127.0.0.1", resolveListen));
+  const address = stub.address();
+  assert.ok(address && typeof address !== "string");
+  const base = `http://127.0.0.1:${address.port}`;
+  try {
+    await assert.rejects(publishBbcArtifacts({
+      video_id: videoId,
+      title: "Synthetic BBC publication",
+      category: null,
+      media_path: mediaPath,
+      subtitle_path: subtitlePath,
+      learning_content_path: learningPath,
+      media_hash: digest(media),
+      subtitle_hash: digest(subtitle),
+      learning_content_hash: digest(learning),
+      quality_review_status: "PASSED",
+      checkpoint_json: JSON.stringify({ quality_gate: { subtitle_reviewed: true, learning_reviewed: true, content_validation: true } }),
+    }, {
+      target: { project: "adapter-test-project", bucket: "adapter-test-bucket", uid: "adapter-test-owner", firestoreBase: base, storageBase: base, storageUploadBase: base },
+      publisherIdentity: { service: "adapter-test", publication_id: "adapter-test-publication", generation: 1 },
+      credentialProvider: () => "adapter-test-token",
+      artifactProvider: { root: fixtureRoot, resolve: async () => ({ media_path: mediaPath, subtitle_path: subtitlePath, learning_content_path: learningPath }) },
+    }), /BBC_FIREBASE_HTTP_412/);
+    assert.ok(uploadUrl, "Storage upload adapter was reached");
+    assert.equal(uploadUrl.searchParams.get("ifGenerationMatch"), "0");
+    assert.equal(uploadUrl.searchParams.get("uploadType"), "multipart");
+  } finally {
+    await new Promise<void>((resolveClose, rejectClose) => stub.close((error) => error ? rejectClose(error) : resolveClose()));
+  }
 });
