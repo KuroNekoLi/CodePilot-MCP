@@ -37,6 +37,7 @@ test('BBC Coordinator settings require a safe URL, valid Worker ID, and absolute
     BBC_WORKFLOW_COORDINATOR_URL: 'http://127.0.0.1:18092',
     BBC_WORKFLOW_WORKER_ID: 'bbc-macos-primary-prod-v2',
     BBC_WORKFLOW_ARTIFACT_DIRECTORY: '/Users/test/.codepilot-mcp/bbc-artifacts',
+    BBC_WORKFLOW_REQUIRE_COORDINATOR: '1',
   } }, false));
   for (const value of ['http://coordinator.example', 'https://user:pass@coordinator.example', 'https://coordinator.example/?token=x']) {
     assert.throws(() => validateConfig({ version: 1, env: { BBC_WORKFLOW_COORDINATOR_URL: value } }, false));

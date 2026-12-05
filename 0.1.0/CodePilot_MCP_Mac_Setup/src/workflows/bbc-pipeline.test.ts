@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import Database from "better-sqlite3";
 import { after, before, test } from "node:test";
-import { coordinatorJobMatchesVideo, videoJobKeyCandidates } from "../coordinator/bbc-client.js";
+import { coordinatorJobMatchesVideo, remoteConfig, videoJobKeyCandidates } from "../coordinator/bbc-client.js";
 import { claimBbcJob, checkpointBbcJob, heartbeatBbcJob, listBbcJobs, recoverExpiredBbcJobs, releaseBbcLease, recoverBbcFirebaseStage, recordFirebaseSync, upsertDiscoveredJob, bbcDrainStatus, setBbcMaintenance, reserveBbcDeployment, releaseBbcDeployment } from "./bbc-pipeline.js";
 
 const scratch = await mkdtemp(join(tmpdir(), "bbc-pipeline-test-"));
@@ -22,6 +22,12 @@ test("remote claims and validation match both current and prefixed historical Vi
   assert.deepEqual(videoJobKeyCandidates("UtaAuPVTN90"), ["UtaAuPVTN90", "bbc-UtaAuPVTN90"]);
   assert.equal(coordinatorJobMatchesVideo("bbc-UtaAuPVTN90", "UtaAuPVTN90"), true);
   assert.equal(coordinatorJobMatchesVideo("other-video", "UtaAuPVTN90"), false);
+});
+
+test("production coordinator requirement fails closed when VPS URL is missing", () => {
+  assert.equal(remoteConfig({}), null);
+  assert.throws(() => remoteConfig({ BBC_WORKFLOW_REQUIRE_COORDINATOR: "1" }), /BBC_COORDINATOR_CONFIGURATION_REQUIRED/);
+  assert.throws(() => remoteConfig({ BBC_WORKFLOW_COORDINATOR_URL: "http://127.0.0.1:18092", BBC_WORKFLOW_REQUIRE_COORDINATOR: "1" }), /BBC_COORDINATOR_WORKER_CREDENTIALS_REQUIRED/);
 });
 
 test("BBC jobs are idempotent by Video ID and atomically leased", () => {

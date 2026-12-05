@@ -20,7 +20,10 @@ export function coordinatorJobMatchesVideo(jobKey:string,videoId:string):boolean
 export type RemoteConfig = { baseUrl: string; workerId: string; token: string; timeoutMs: number };
 export function remoteConfig(env: NodeJS.ProcessEnv = process.env): RemoteConfig | null {
   const base = env.BBC_WORKFLOW_COORDINATOR_URL?.trim();
-  if (!base) return null;
+  if (!base) {
+    if (env.BBC_WORKFLOW_REQUIRE_COORDINATOR === "1") throw new Error("BBC_COORDINATOR_CONFIGURATION_REQUIRED");
+    return null;
+  }
   const workerId = env.BBC_WORKFLOW_WORKER_ID?.trim(), token = env.BBC_WORKFLOW_WORKER_TOKEN?.trim();
   if (!workerId || !token) throw new Error("BBC_COORDINATOR_WORKER_CREDENTIALS_REQUIRED");
   const url = new URL(base);
