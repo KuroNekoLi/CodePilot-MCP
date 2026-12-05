@@ -1,10 +1,11 @@
 import { createHash, createHmac, randomUUID, timingSafeEqual } from "node:crypto";
-import { closeSync, copyFileSync, createReadStream, existsSync, lstatSync, linkSync, mkdirSync, openSync, readdirSync, unlinkSync, writeFileSync } from "node:fs";
+import { closeSync, copyFileSync, createReadStream, createWriteStream, existsSync, lstatSync, linkSync, mkdirSync, openSync, readdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { extname, join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { mkdtemp, rm } from "node:fs/promises";
 import { pipeline } from "node:stream/promises";
+import { Transform } from "node:stream";
 import { z } from "zod";
 import {
   assertWorkerLease, authenticateWorker, claimNextJob, createJobs, exportProgressCsv, getJob, hashCanonical,
@@ -16,7 +17,7 @@ import {
 } from "./store.js";
 import { publishBbcArtifacts, type BbcFirebaseTarget, type BbcPublicationJob } from "../workflows/bbc-firebase-sync.js";
 
-export type CoordinatorServerOptions = { databasePath: string; artifactDirectory: string; adminToken: string; dashboardToken?: string; maxArtifactBytes?: number; maxArtifactStorageBytes?: number; firebasePublisher?:{target:BbcFirebaseTarget;credentialProvider:()=>Promise<string>|string;publisherId:string}; publisherTestHooks?:NonNullable<Parameters<typeof publishBbcArtifacts>[1]["hooks"]> };
+export type CoordinatorServerOptions = { databasePath: string; artifactDirectory: string; adminToken: string; migrationToken?:string; dashboardToken?: string; maxArtifactBytes?: number; maxArtifactStorageBytes?: number; firebasePublisher?:{target:BbcFirebaseTarget;credentialProvider:()=>Promise<string>|string;publisherId:string}; publisherTestHooks?:NonNullable<Parameters<typeof publishBbcArtifacts>[1]["hooks"]> };
 const API = "/api/v1";
 const JSON_LIMIT = 256 * 1024;
 const HASH = /^[a-f0-9]{64}$/;
@@ -32,7 +33,7 @@ const workerSchema = z.object({worker_id:idSchema,device_id:idSchema,runtime_id:
 const jobSchema = z.object({job_key:idSchema,title:z.string().trim().min(1).max(500),stage:idSchema.optional(),priority:z.number().int().min(-1000).max(1000).optional(),max_attempts:z.number().int().min(1).max(20).optional(),checkpoint:z.record(z.string(),z.unknown()).optional()});
 const jobsSchema = z.object({jobs:z.array(jobSchema).min(1).max(500)});
 const checkpointSchema = z.object({fencing_token:z.number().int().positive(),stage:idSchema,status:statusSchema,patch:z.record(z.string(),z.unknown()).optional(),checkpoint:z.record(z.string(),z.unknown()).optional()});
-const artifactSchema = z.object({fencing_token:z.number().int().positive(),sha256:z.string().regex(HASH),size_bytes:z.number().int().min(0).max(20*1024*1024),artifact_type:z.string().regex(/^[a-z][a-z0-9._-]{0,79}$/),schema_version:z.string().max(100).optional(),validator_version:z.string().max(100).optional(),dependency_hash:z.string().regex(HASH).optional()});
+const artifactSchema = z.object({fencing_token:z.number().int().positive(),sha256:z.string().regex(HASH),size_bytes:z.number().int().min(0),artifact_type:z.string().regex(/^[a-z][a-z0-9._-]{0,79}$/),schema_version:z.string().max(100).optional(),validator_version:z.string().max(100).optional(),dependency_hash:z.string().regex(HASH).optional()});
 const receiptSchema = z.object({fencing_token:z.number().int().positive(),receipt_type:z.string().regex(/^[a-z][a-z0-9._-]{0,79}$/),receipt_sha256:z.string().regex(HASH),dependency_hash:z.string().regex(HASH),validator_version:z.string().min(1).max(100),payload:z.record(z.string(),z.unknown())});
 const publicationSchema=z.object({fencing_token:z.number().int().positive(),idempotency_key:idSchema,manifest_hash:z.string().regex(HASH)});
 
@@ -63,6 +64,12 @@ function bearer(req:IncomingMessage):string|null {
 function adminAllowed(req:IncomingMessage,expected:string):boolean {
   const value=req.headers["x-coordinator-admin-token"];
   if(typeof value!=="string"||value.length<32)return false;
+  const a=Buffer.from(createHash("sha256").update(value).digest("hex"),"hex"),b=Buffer.from(createHash("sha256").update(expected).digest("hex"),"hex");
+  return timingSafeEqual(a,b);
+}
+function migrationAllowed(req:IncomingMessage,expected:string|undefined):boolean {
+  const value=req.headers["x-coordinator-migration-token"];
+  if(!expected||typeof value!=="string"||value.length<32)return false;
   const a=Buffer.from(createHash("sha256").update(value).digest("hex"),"hex"),b=Buffer.from(createHash("sha256").update(expected).digest("hex"),"hex");
   return timingSafeEqual(a,b);
 }
@@ -148,6 +155,21 @@ async function putArtifact(root:string,sha256:string,bytes:Buffer,max:number) {
     catch(error){if((error as NodeJS.ErrnoException).code!=="EEXIST")throw error;unlinkSync(temp);const size=await verifyStoredArtifact(target.path,sha256,max);if(size!==bytes.length)throw new Error("COORDINATOR_ARTIFACT_STORE_CONFLICT");return {storage_key:target.key,size_bytes:size,created:false};}
   }catch(error){try{closeSync(fd);}catch{}try{unlinkSync(temp);}catch{}throw error;}
 }
+async function putArtifactStream(root:string,sha256:string,req:IncomingMessage,max:number) {
+  const target=artifactPath(root,sha256);mkdirSync(target.base,{recursive:true,mode:0o700});mkdirSync(target.folder,{recursive:true,mode:0o700});
+  for(const path of [target.base,target.folder]){const stat=lstatSync(path);if(!stat.isDirectory()||stat.isSymbolicLink())throw new Error("COORDINATOR_ARTIFACT_DIRECTORY_UNSAFE");}
+  const declared=Number(req.headers["content-length"]??-1);if(!Number.isSafeInteger(declared)||declared<0||declared>max)throw new Error("COORDINATOR_ARTIFACT_TOO_LARGE");
+  if(existsSync(target.path)){const size=await verifyStoredArtifact(target.path,sha256,max);if(size!==declared)throw new Error("COORDINATOR_ARTIFACT_STORE_CONFLICT");for await(const _ of req){}return {storage_key:target.key,size_bytes:size,created:false};}
+  const temp=join(target.folder,`.${sha256}.${randomUUID()}.tmp`),fd=openSync(temp,"wx",0o600),hash=createHash("sha256");let size=0;
+  const meter=new Transform({transform(chunk:Buffer,_encoding,callback){size+=chunk.length;if(size>max||size>declared){callback(new Error("COORDINATOR_REQUEST_TOO_LARGE"));return;}hash.update(chunk);callback(null,chunk);}});
+  try{
+    await pipeline(req,meter,createWriteStream(temp,{fd,autoClose:true}));
+    if(size!==declared)throw new Error("COORDINATOR_ARTIFACT_SIZE_MISMATCH");
+    if(hash.digest("hex")!==sha256)throw new Error("COORDINATOR_ARTIFACT_HASH_MISMATCH");
+    try{linkSync(temp,target.path);unlinkSync(temp);return {storage_key:target.key,size_bytes:size,created:true};}
+    catch(error){if((error as NodeJS.ErrnoException).code!=="EEXIST")throw error;unlinkSync(temp);const stored=await verifyStoredArtifact(target.path,sha256,max);if(stored!==size)throw new Error("COORDINATOR_ARTIFACT_STORE_CONFLICT");return {storage_key:target.key,size_bytes:stored,created:false};}
+  }catch(error){try{closeSync(fd);}catch{}try{unlinkSync(temp);}catch{}throw error;}
+}
 export function coordinatorPublicationManifestHash(job:{job_id:string;job_key:string;title:string;checkpoint:Record<string,unknown>},artifacts:Array<Record<string,any>>){
   return hashCanonical({job_id:job.job_id,job_key:job.job_key,title:job.title,category:typeof job.checkpoint.category==="string"?job.checkpoint.category:null,
     artifacts:artifacts.map(a=>({artifact_type:a.artifact_type,sha256:a.sha256,size_bytes:a.size_bytes,stage:a.stage,dependency_hash:a.dependency_hash??null})).sort((a,b)=>a.artifact_type.localeCompare(b.artifact_type)||a.sha256.localeCompare(b.sha256))});
@@ -199,9 +221,11 @@ async function executePublication(db:ReturnType<typeof openCoordinatorDatabase>,
 }
 export function createCoordinatorServer(options:CoordinatorServerOptions):Server {
   if(options.adminToken.length<32)throw new Error("COORDINATOR_ADMIN_TOKEN_TOO_SHORT");
-  const db=openCoordinatorDatabase(options.databasePath),artifactRoot=resolve(options.artifactDirectory),maxArtifactBytes=Math.min(options.maxArtifactBytes??20*1024*1024,20*1024*1024),maxArtifactStorageBytes=options.maxArtifactStorageBytes??1024*1024*1024;
+  if(options.migrationToken!==undefined&&options.migrationToken.length<32)throw new Error("COORDINATOR_MIGRATION_TOKEN_TOO_SHORT");
+  const db=openCoordinatorDatabase(options.databasePath),artifactRoot=resolve(options.artifactDirectory),maxArtifactBytes=options.maxArtifactBytes??20*1024*1024,maxArtifactStorageBytes=options.maxArtifactStorageBytes??1024*1024*1024;
   if(!Number.isSafeInteger(maxArtifactStorageBytes)||maxArtifactStorageBytes<maxArtifactBytes)throw new Error("COORDINATOR_ARTIFACT_QUOTA_INVALID");
   let reservedArtifactBytes=0;const inFlightArtifacts=new Map<string,number>(),artifactUploadLocks=new Map<string,Promise<void>>();
+  let migrationCredentialActive=Boolean(options.migrationToken);
   mkdirSync(artifactRoot,{recursive:true,mode:0o700});
   cleanupAbandonedArtifactTemps(artifactRoot);
   const server=createServer(async(req,res)=>{
@@ -209,6 +233,7 @@ export function createCoordinatorServer(options:CoordinatorServerOptions):Server
     try{
       if(method==="GET"&&path==="/healthz")return send(res,200,{status:"ok"});
       if(method==="GET"&&path==="/readyz"){db.prepare("SELECT 1").get();return send(res,200,{status:"ready",schema_version:Number(db.pragma("user_version",{simple:true}))});}
+      if(method==="POST"&&path===`${API}/migration/credential/revoke`){if(!migrationCredentialActive||!migrationAllowed(req,options.migrationToken))return fail(res,401,"COORDINATOR_MIGRATION_AUTH_REQUIRED",requestId);migrationCredentialActive=false;return send(res,200,{revoked:true});}
       if(method==="GET"&&path==="/dashboard"){res.writeHead(200,{"content-type":"text/html; charset=utf-8","cache-control":"no-store","content-security-policy":"default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; form-action 'none'","x-content-type-options":"nosniff"});res.end(DASHBOARD_HTML);return;}
       if(method==="GET"&&path===`${API}/dashboard`){if(!dashboardAllowed(req,options.dashboardToken))return fail(res,401,"COORDINATOR_DASHBOARD_AUTH_REQUIRED",requestId);const summary=stats(db),jobs=listJobs(db,{workflow_id:"bbc-pipeline-v1",limit:200}).map(({checkpoint:_checkpoint,...job})=>job),now=Date.now(),workerRows=summary.workers.map(worker=>({...worker,active:Number(worker.last_seen_ms)>now-90_000}));return send(res,200,{job_count:summary.jobs.filter((row:any)=>row.workflow_id==="bbc-pipeline-v1").reduce((count:number,row:any)=>count+Number(row.count),0),running_count:summary.jobs.filter((row:any)=>row.workflow_id==="bbc-pipeline-v1"&&row.status==="RUNNING").reduce((count:number,row:any)=>count+Number(row.count),0),jobs,workers:workerRows,artifact_disk_bytes:artifactDiskBytes(artifactRoot),artifact_quota_bytes:maxArtifactStorageBytes});}
       if(path.startsWith(`${API}/admin/`)){
@@ -228,6 +253,70 @@ export function createCoordinatorServer(options:CoordinatorServerOptions):Server
         if(method==="GET"&&events)return send(res,200,{events:listEvents(db,decodeURIComponent(events[1]!),Number(url.searchParams.get("limit")??100))});
         return fail(res,404,"COORDINATOR_ROUTE_NOT_FOUND",requestId);
       }
+      const migrationUpload=path.match(new RegExp(`^${API}/migration/historical-jobs/([^/]+)/artifacts/([a-f0-9]{64})/content$`));
+      if(migrationUpload){
+        if(!migrationCredentialActive||!migrationAllowed(req,options.migrationToken))return fail(res,401,"COORDINATOR_MIGRATION_AUTH_REQUIRED",requestId);
+        if(method!=="PUT")return fail(res,405,"COORDINATOR_METHOD_NOT_ALLOWED",requestId);
+        const jobId=decodeURIComponent(migrationUpload[1]!),sha=migrationUpload[2]!,artifactType=url.searchParams.get("artifact_type")??"historical_artifact",stage=url.searchParams.get("stage")??"DISCOVERY";
+        if(!idSchema.safeParse(jobId).success||!capabilitiesSchema.element.safeParse(artifactType).success||!idSchema.safeParse(stage).success)throw new Error("COORDINATOR_INPUT_INVALID");
+        const job=db.prepare("SELECT job_id,workflow_id,stage,checkpoint_json FROM coordinator_jobs WHERE job_id=? AND workflow_id='bbc-pipeline-v1'").get(jobId) as {job_id:string;workflow_id:string;stage:string;checkpoint_json:string}|undefined;
+        if(!job) return fail(res,404,"COORDINATOR_HISTORICAL_JOB_NOT_FOUND",requestId);
+        const checkpoint=JSON.parse(job.checkpoint_json) as Record<string,any>,provenance=checkpoint.migration_provenance;
+        if(!(provenance&&typeof provenance==="object"&&(provenance.reconciliation_required===true||provenance.legacy_video_id)))return fail(res,409,"COORDINATOR_JOB_NOT_ELIGIBLE_FOR_MIGRATION",requestId);
+        const uploadKey=`migration:${jobId}:${sha}`,release=await acquireArtifactUploadLock(sha,artifactUploadLocks);inFlightArtifacts.set(sha,(inFlightArtifacts.get(sha)??0)+1);let reserve=0;
+        try{
+          const declared=Number(req.headers["content-length"]??-1),target=artifactPath(artifactRoot,sha),candidateReserve=existsSync(target.path)?0:declared;
+          if(!Number.isSafeInteger(declared)||declared<0||declared>maxArtifactBytes)throw new Error("COORDINATOR_ARTIFACT_TOO_LARGE");
+          if(artifactDiskBytes(artifactRoot)+reservedArtifactBytes+candidateReserve>maxArtifactStorageBytes)throw new Error("COORDINATOR_ARTIFACT_QUOTA_EXCEEDED");
+          reserve=candidateReserve;reservedArtifactBytes+=reserve;
+          const stored=await putArtifactStream(artifactRoot,sha,req,maxArtifactBytes);
+          const migrationWorker="coordinator-historical-migration";
+          db.prepare(`INSERT INTO coordinator_workers(worker_id,device_id,runtime_id,session_id,instance_id,platform,capabilities_json,token_hash,last_seen_ms,revoked_at_ms) VALUES(?,?,?,?,?,?,?,?,?,NULL) ON CONFLICT(worker_id) DO NOTHING`).run(migrationWorker,migrationWorker,"migration-api","migration-api","migration-api","linux","[]",createHash("sha256").update(options.migrationToken!).digest("hex"),Date.now());
+          const tx=db.transaction(()=>{
+            db.prepare("INSERT INTO coordinator_artifacts VALUES(?,?,?,?) ON CONFLICT(sha256) DO NOTHING").run(sha,stored.size_bytes,stored.storage_key,Date.now());
+            const saved=db.prepare("SELECT size_bytes,storage_key FROM coordinator_artifacts WHERE sha256=?").get(sha) as {size_bytes:number;storage_key:string};
+            if(saved.size_bytes!==stored.size_bytes||saved.storage_key!==stored.storage_key)throw new Error("COORDINATOR_ARTIFACT_IDENTITY_CONFLICT");
+            const result=db.prepare(`INSERT INTO coordinator_artifact_refs(sha256,workflow_id,job_id,stage,artifact_type,producer_worker_id,created_at_ms,schema_version,validator_version,dependency_hash) VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(job_id,stage,artifact_type,sha256) DO NOTHING`).run(sha,job.workflow_id,jobId,stage,artifactType,migrationWorker,Date.now(),"legacy-import-v1",null,null);
+            if(result.changes)db.prepare("INSERT INTO coordinator_events(event_id,workflow_id,job_id,worker_id,event_type,fencing_token,payload_json,occurred_at_ms) VALUES(?,?,?,?,?,?,?,?)").run(randomUUID(),job.workflow_id,jobId,migrationWorker,"HISTORICAL_ARTIFACT_IMPORTED",null,JSON.stringify({sha256:sha,size_bytes:stored.size_bytes,artifact_type:artifactType,source:"migration-api"}),Date.now());
+          });tx();
+          await verifyStoredArtifact(target.path,sha,maxArtifactBytes);
+          return send(res,201,{...stored,sha256:sha,artifact_type:artifactType,stage,job_id:jobId,readback_sha256:sha});
+        }finally{reservedArtifactBytes-=reserve;release();const remaining=(inFlightArtifacts.get(sha)??1)-1;if(remaining===0)inFlightArtifacts.delete(sha);else inFlightArtifacts.set(sha,remaining);}
+      }
+      const migrationCheckpoint=path.match(new RegExp(`^${API}/migration/historical-jobs/([^/]+)/checkpoint$`));
+      if(migrationCheckpoint){
+        if(!migrationCredentialActive||!migrationAllowed(req,options.migrationToken))return fail(res,401,"COORDINATOR_MIGRATION_AUTH_REQUIRED",requestId);
+        if(method!=="POST")return fail(res,405,"COORDINATOR_METHOD_NOT_ALLOWED",requestId);
+        const jobId=decodeURIComponent(migrationCheckpoint[1]!);
+        const input=parsed(z.object({checkpoint:z.record(z.string(),z.unknown()),artifact_refs:z.array(z.object({sha256:z.string().regex(HASH),artifact_type:z.string().regex(/^[a-z][a-z0-9._-]{0,79}$/),stage:idSchema,source_path:z.string().max(2000).optional()})).max(500)}),await jsonBody(req));
+        const row=db.prepare("SELECT workflow_id,checkpoint_json FROM coordinator_jobs WHERE job_id=? AND workflow_id='bbc-pipeline-v1'").get(jobId) as {workflow_id:string;checkpoint_json:string}|undefined;
+        if(!row)return fail(res,404,"COORDINATOR_HISTORICAL_JOB_NOT_FOUND",requestId);
+        const current=JSON.parse(row.checkpoint_json) as Record<string,unknown>,migrationWorker="coordinator-historical-migration";
+        const missing=input.artifact_refs.filter(ref=>!db.prepare("SELECT 1 FROM coordinator_artifact_refs WHERE job_id=? AND sha256=? AND artifact_type=? AND stage=?").get(jobId,ref.sha256,ref.artifact_type,ref.stage));
+        if(missing.length)throw new Error("COORDINATOR_MIGRATION_ARTIFACT_REFERENCE_MISSING");
+        const normalized=input.artifact_refs.map(ref=>({artifact_type:ref.artifact_type,sha256:ref.sha256,stage:ref.stage,reference:`coordinator://artifacts/sha256/${ref.sha256}`,...(ref.source_path?{legacy_source_path_sha256:createHash("sha256").update(ref.source_path).digest("hex")}:{})}));
+        const checkpoint={...current,historical_backfill:{schema_version:"1",checkpoint:input.checkpoint,artifacts:normalized,imported_at_ms:Date.now()}};
+        db.prepare("UPDATE coordinator_jobs SET checkpoint_json=?,updated_at_ms=? WHERE job_id=?").run(JSON.stringify(checkpoint),Date.now(),jobId);
+        db.prepare("INSERT INTO coordinator_events(event_id,workflow_id,job_id,worker_id,event_type,fencing_token,payload_json,occurred_at_ms) VALUES(?,?,?,?,?,?,?,?)").run(randomUUID(),row.workflow_id,jobId,migrationWorker,"HISTORICAL_CHECKPOINT_IMPORTED",null,JSON.stringify({artifact_count:normalized.length,source_evidence_preserved:true}),Date.now());
+        return send(res,200,{job_id:jobId,artifact_count:normalized.length,checkpoint_imported:true,state_unchanged:true,reconciliation_required:current.reconciliation_required===true||((current.migration_provenance as any)?.reconciliation_required===true)});
+      }
+      const migrationReconcile=path.match(new RegExp(`^${API}/migration/historical-jobs/([^/]+)/reconcile$`));
+      if(migrationReconcile){
+        if(!migrationCredentialActive||!migrationAllowed(req,options.migrationToken))return fail(res,401,"COORDINATOR_MIGRATION_AUTH_REQUIRED",requestId);
+        if(method!=="POST")return fail(res,405,"COORDINATOR_METHOD_NOT_ALLOWED",requestId);
+        const jobId=decodeURIComponent(migrationReconcile[1]!),input=parsed(z.object({resume_stage:idSchema,required_artifacts:z.array(z.object({sha256:z.string().regex(HASH),artifact_type:z.string().regex(/^[a-z][a-z0-9._-]{0,79}$/)})).min(1).max(100),evidence_note:z.string().min(8).max(500)}),await jsonBody(req));
+        const row=db.prepare("SELECT j.workflow_id,j.stage,j.status,j.lease_owner,j.checkpoint_json,w.stages_json FROM coordinator_jobs j JOIN coordinator_workflows w USING(workflow_id) WHERE j.job_id=? AND j.workflow_id='bbc-pipeline-v1'").get(jobId) as {workflow_id:string;stage:string;status:string;lease_owner:string|null;checkpoint_json:string;stages_json:string}|undefined;
+        if(!row)return fail(res,404,"COORDINATOR_HISTORICAL_JOB_NOT_FOUND",requestId);
+        if(row.lease_owner)throw new Error("COORDINATOR_JOB_LEASE_ACTIVE");
+        const current=JSON.parse(row.checkpoint_json) as Record<string,any>,provenance=current.migration_provenance;
+        if(!(provenance&&typeof provenance==="object"&&provenance.reconciliation_required===true))throw new Error("COORDINATOR_JOB_NOT_ELIGIBLE_FOR_MIGRATION");
+        const stageDefinitions=JSON.parse(row.stages_json) as Array<{id:string;required_capabilities?:string[]}>,stage=stageDefinitions.find(item=>item.id===input.resume_stage);
+        if(!stage)throw new Error("COORDINATOR_STAGE_INVALID");
+        for(const ref of input.required_artifacts){const registered=db.prepare("SELECT r.sha256,a.storage_key,a.size_bytes FROM coordinator_artifact_refs r JOIN coordinator_artifacts a USING(sha256) WHERE r.job_id=? AND r.sha256=? AND r.artifact_type=?").get(jobId,ref.sha256,ref.artifact_type) as {sha256:string;storage_key:string;size_bytes:number}|undefined;if(!registered)throw new Error("COORDINATOR_MIGRATION_ARTIFACT_REFERENCE_MISSING");await verifyStoredArtifact(artifactPath(artifactRoot,registered.sha256).path,registered.sha256,maxArtifactBytes);}
+        const updated={...current,migration_provenance:{...provenance,reconciliation_required:false,backfill_reconciled_at_ms:Date.now(),backfill_evidence_note:input.evidence_note},historical_backfill:{...(current.historical_backfill??{}),required_artifacts:input.required_artifacts,backfill_complete:true}};
+        const tx=db.transaction(()=>{db.prepare("UPDATE coordinator_jobs SET stage=?,status='RETRYABLE',required_capabilities_json=?,checkpoint_json=?,lease_owner=NULL,lease_until_ms=NULL,available_at_ms=?,updated_at_ms=? WHERE job_id=? AND lease_owner IS NULL").run(input.resume_stage,JSON.stringify(stage.required_capabilities??[]),JSON.stringify(updated),Date.now(),Date.now(),jobId);db.prepare("INSERT INTO coordinator_events(event_id,workflow_id,job_id,worker_id,event_type,fencing_token,payload_json,occurred_at_ms) VALUES(?,?,?,?,?,?,?,?)").run(randomUUID(),row.workflow_id,jobId,null,"HISTORICAL_JOB_RECONCILED",null,JSON.stringify({resume_stage:input.resume_stage,verified_artifact_count:input.required_artifacts.length,evidence_note:input.evidence_note}),Date.now());});tx();
+        return send(res,200,{job_id:jobId,status:"RETRYABLE",stage:input.resume_stage,verified_artifact_count:input.required_artifacts.length,completed:false});
+      }
       const token=bearer(req);if(!token)return fail(res,401,"COORDINATOR_AUTH_REQUIRED",requestId);
       const worker=authenticateWorker(db,token);
       const cap=path.match(new RegExp(`^${API}/workers/([^/]+)/capabilities$`));
@@ -246,16 +335,17 @@ export function createCoordinatorServer(options:CoordinatorServerOptions):Server
         const jobId=decodeURIComponent(artifactPut[1]!),fencingToken=Number(req.headers["x-fencing-token"]);
         if(!Number.isSafeInteger(fencingToken)||fencingToken<1)throw new Error("COORDINATOR_FENCING_TOKEN_REQUIRED");
         assertWorkerLease(db,jobId,worker.worker_id,fencingToken);
-        const sha=artifactPut[2]!,bytes=await bodyBytes(req,maxArtifactBytes);
+        const sha=artifactPut[2]!;
         inFlightArtifacts.set(sha,(inFlightArtifacts.get(sha)??0)+1);
         const release=await acquireArtifactUploadLock(sha,artifactUploadLocks);let reserve=0;
         try{
           assertWorkerLease(db,jobId,worker.worker_id,fencingToken);
-          const target=artifactPath(artifactRoot,sha),alreadyStored=existsSync(target.path),candidateReserve=alreadyStored?0:bytes.length;
+          const declared=Number(req.headers["content-length"]??-1),target=artifactPath(artifactRoot,sha),alreadyStored=existsSync(target.path),candidateReserve=alreadyStored?0:declared;
+          if(!Number.isSafeInteger(declared)||declared<0||declared>maxArtifactBytes)throw new Error("COORDINATOR_ARTIFACT_TOO_LARGE");
           if(artifactDiskBytes(artifactRoot)+reservedArtifactBytes+candidateReserve>maxArtifactStorageBytes)throw new Error("COORDINATOR_ARTIFACT_QUOTA_EXCEEDED");
           reserve=candidateReserve;
           reservedArtifactBytes+=reserve;
-          const stored=await putArtifact(artifactRoot,sha,bytes,maxArtifactBytes);
+          const stored=await putArtifactStream(artifactRoot,sha,req,maxArtifactBytes);
           return send(res,201,{sha256:sha,...stored});
         }finally{
           reservedArtifactBytes-=reserve;release();const remaining=(inFlightArtifacts.get(sha)??1)-1;

@@ -8,13 +8,14 @@ import { createCoordinatorServer } from "./server.js";
 
 const ADMIN="a".repeat(48);
 const DASHBOARD="d".repeat(48);
+const MIGRATION="m".repeat(48);
 const workflow={workflow_id:"bbc-pipeline-test",version:"1.0.0",stages:[
   {id:"DISCOVERY",required_capabilities:["bbc.pipeline"],completion_artifacts:["bilingual_srt"],completion_receipts:["subtitle_review"]},
   {id:"NATIVE_VALIDATION",required_capabilities:["elp.native.validate"],completion_receipts:["native_validation"]},
   {id:"FINAL_VERIFICATION",completion_receipts:["final_verification"]},
 ]};
 async function fixture(maxArtifactBytes=20*1024*1024,maxArtifactStorageBytes=1024*1024*1024,beforeStart?:(root:string)=>void){
-  const root=mkdtempSync(join(tmpdir(),"coordinator-api-test-"));beforeStart?.(root);const server=createCoordinatorServer({databasePath:join(root,"db","state.sqlite3"),artifactDirectory:join(root,"artifacts"),adminToken:ADMIN,dashboardToken:DASHBOARD,maxArtifactBytes,maxArtifactStorageBytes});
+  const root=mkdtempSync(join(tmpdir(),"coordinator-api-test-"));beforeStart?.(root);const server=createCoordinatorServer({databasePath:join(root,"db","state.sqlite3"),artifactDirectory:join(root,"artifacts"),adminToken:ADMIN,migrationToken:MIGRATION,dashboardToken:DASHBOARD,maxArtifactBytes,maxArtifactStorageBytes});
   await new Promise<void>(resolve=>server.listen(0,"127.0.0.1",resolve));const address=server.address();assert.ok(address&&typeof address!=="string");
   const base=`http://127.0.0.1:${address.port}`;
   return {root,server,base,async close(){await new Promise<void>(resolve=>server.close(()=>resolve()));rmSync(root,{recursive:true,force:true});}};
@@ -36,6 +37,27 @@ test("artifact upload is content-addressed under concurrency and enforces an iso
     const different=Buffer.from("different content"),otherSha=createHash("sha256").update(different).digest("hex");
     const overflow=await fetch(`${f.base}/api/v1/jobs/${job.job_id}/artifacts/${otherSha}/content`,{method:"PUT",headers:{authorization:`Bearer ${token}`,"x-fencing-token":String(lease.fencing_token)},body:different});assert.equal(overflow.status,413);
     const stats=await json(f.base,"/api/v1/admin/stats",admin("GET"));assert.equal(stats.body.artifact_disk_bytes,bytes.length);
+  }finally{await f.close();}
+});
+
+test("historical migration token streams and registers artifacts without a worker lease and preserves reconciliation",async()=>{
+  const f=await fixture(8*1024*1024,16*1024*1024);try{
+    await json(f.base,"/api/v1/admin/workflows",admin("POST",{workflow_id:"bbc-pipeline-v1",version:"1.0.0",stages:[{id:"DISCOVERY",required_capabilities:["bbc.pipeline"],completion_artifacts:[],completion_receipts:[]}]}));
+    const identity={worker_id:"worker-migration-seed",device_id:"device-migration-seed",runtime_id:"codepilot",session_id:"migration-seed",instance_id:"migration-seed",platform:"darwin",capabilities:["bbc.pipeline"]};
+    const created=await json(f.base,"/api/v1/admin/workers",{...admin("POST",identity),headers:{...admin("POST",identity).headers,"idempotency-key":"migration-seed-worker"}});const token=created.body.token as string;
+    const seeded=await json(f.base,"/api/v1/workflows/bbc-pipeline-v1/jobs",{...worker(token,"POST",{jobs:[{job_key:"bbc-historical-migration",title:"Historical item",checkpoint:{migration_provenance:{legacy_video_id:"historical-migration",reconciliation_required:true}}}]}),headers:{...worker(token,"POST",{}).headers,"idempotency-key":"migration-seed-job"}});const job=seeded.body.jobs[0];
+    const bytes=Buffer.alloc(4*1024*1024,17),sha=createHash("sha256").update(bytes).digest("hex"),path=`/api/v1/migration/historical-jobs/${job.job_id}/artifacts/${sha}/content?artifact_type=media&stage=DISCOVERY`;
+    assert.equal((await fetch(`${f.base}${path}`,{method:"PUT",headers:{"x-coordinator-migration-token":MIGRATION,"content-length":String(bytes.length)},body:bytes})).status,201);
+    const denied=await fetch(`${f.base}${path}`,{method:"PUT",headers:{authorization:`Bearer ${token}`,"content-length":String(bytes.length)},body:bytes});assert.equal(denied.status,401);
+    const duplicate=await fetch(`${f.base}${path}`,{method:"PUT",headers:{"x-coordinator-migration-token":MIGRATION,"content-length":String(bytes.length)},body:bytes});assert.equal(duplicate.status,201);const duplicateBody=await duplicate.json() as any;assert.equal(duplicateBody.created,false);assert.equal(duplicateBody.sha256,sha);assert.equal(duplicateBody.readback_sha256,sha);
+    const imported=await json(f.base,`/api/v1/migration/historical-jobs/${job.job_id}/checkpoint`,{method:"POST",headers:{"x-coordinator-migration-token":MIGRATION,"content-type":"application/json"},body:JSON.stringify({checkpoint:{source_media_identity:"legacy-media"},artifact_refs:[{sha256:sha,artifact_type:"media",stage:"DISCOVERY",source_path:"/legacy/mac/audio.m4a"}]})});
+    assert.equal(imported.response.status,200);assert.equal(imported.body.state_unchanged,true);assert.equal(imported.body.reconciliation_required,true);
+    const listed=await json(f.base,"/api/v1/admin/jobs?workflow_id=bbc-pipeline-v1",admin("GET"));assert.equal(listed.body.jobs[0].checkpoint.migration_provenance.reconciliation_required,true);assert.equal(listed.body.jobs[0].checkpoint.historical_backfill.artifacts[0].reference,`coordinator://artifacts/sha256/${sha}`);
+    const reconciled=await json(f.base,`/api/v1/migration/historical-jobs/${job.job_id}/reconcile`,{method:"POST",headers:{"x-coordinator-migration-token":MIGRATION,"content-type":"application/json"},body:JSON.stringify({resume_stage:"DISCOVERY",required_artifacts:[{sha256:sha,artifact_type:"media"}],evidence_note:"shared artifact readback verified"})});assert.equal(reconciled.response.status,200);assert.equal(reconciled.body.status,"RETRYABLE");assert.equal(reconciled.body.completed,false);
+    const blockedWorker=await json(f.base,"/api/v1/workflows/bbc-pipeline-v1/jobs/claim",{...worker(token,"POST",{job_key:"bbc-historical-migration"}),headers:{...worker(token,"POST",{}).headers,"idempotency-key":"migration-claim"}});assert.equal(blockedWorker.body.job.job_id,job.job_id);
+    const stats=await json(f.base,"/api/v1/admin/stats",admin("GET"));assert.equal(stats.body.artifact_disk_bytes,bytes.length);
+    const revoked=await json(f.base,"/api/v1/migration/credential/revoke",{method:"POST",headers:{"x-coordinator-migration-token":MIGRATION}});assert.equal(revoked.body.revoked,true);
+    const afterRevoke=await fetch(`${f.base}${path}`,{method:"PUT",headers:{"x-coordinator-migration-token":MIGRATION,"content-length":String(bytes.length)},body:bytes});assert.equal(afterRevoke.status,401);
   }finally{await f.close();}
 });
 
