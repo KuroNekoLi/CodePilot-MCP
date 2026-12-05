@@ -12,6 +12,10 @@ const STAGES = [
 const DEFAULT_CAPABILITIES = ["bbc.pipeline", "youtube.download", "bbc.classify", "asr", "subtitle.generate", "subtitle.review", "learning.content", "elp.kit.validate", "elp.native.validate", "bbc.library.write"];
 function normalize(value:unknown):unknown{return Array.isArray(value)?value.map(normalize):value&&typeof value==="object"?Object.fromEntries(Object.keys(value as object).sort().map(key=>[key,normalize((value as Record<string,unknown>)[key])])):value;}
 export function hashCanonical(value:unknown):string{return createHash("sha256").update(JSON.stringify(normalize(value))).digest("hex");}
+export function videoJobKeyCandidates(videoId:string):string[]{
+  return videoId.startsWith("bbc-")?[videoId,videoId.slice(4)]:[videoId,`bbc-${videoId}`];
+}
+export function coordinatorJobMatchesVideo(jobKey:string,videoId:string):boolean{return videoJobKeyCandidates(videoId).includes(jobKey);}
 
 export type RemoteConfig = { baseUrl: string; workerId: string; token: string; timeoutMs: number };
 export function remoteConfig(env: NodeJS.ProcessEnv = process.env): RemoteConfig | null {
@@ -70,10 +74,13 @@ export async function discoverRemote(config:RemoteConfig,limit:number) {
 
 export async function runRemote(config:RemoteConfig,limit:number,requestedJobKey?:string) {
   const discovery=await discoverRemote(config,limit);
-  const idempotencyKey=`claim-${config.workerId}-${crypto.randomUUID()}`;
-  const result=await coordinatorRequest<{job:Record<string,unknown>|null}>(config,`/workflows/${WORKFLOW_ID}/jobs/claim`,{
-    method:"POST",headers:{"idempotency-key":idempotencyKey},body:JSON.stringify({lease_ms:300_000,...(requestedJobKey?{job_key:requestedJobKey}:{})}),
-  });
+  let result:{job:Record<string,unknown>|null}={job:null};
+  for(const jobKey of requestedJobKey?videoJobKeyCandidates(requestedJobKey):[undefined]){
+    result=await coordinatorRequest(config,`/workflows/${WORKFLOW_ID}/jobs/claim`,{
+      method:"POST",headers:{"idempotency-key":`claim-${config.workerId}-${crypto.randomUUID()}`},body:JSON.stringify({lease_ms:300_000,...(jobKey?{job_key:jobKey}:{})}),
+    });
+    if(result.job)break;
+  }
   const job=result.job;
   return {discovery,worker_id:config.workerId,claimed:job,lease_ms:300_000,central_authority:true,capability_detection_required:true};
 }

@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import Database from "better-sqlite3";
 import { after, before, test } from "node:test";
+import { coordinatorJobMatchesVideo, videoJobKeyCandidates } from "../coordinator/bbc-client.js";
 import { claimBbcJob, checkpointBbcJob, heartbeatBbcJob, listBbcJobs, recoverExpiredBbcJobs, releaseBbcLease, recoverBbcFirebaseStage, recordFirebaseSync, upsertDiscoveredJob, bbcDrainStatus, setBbcMaintenance, reserveBbcDeployment, releaseBbcDeployment } from "./bbc-pipeline.js";
 
 const scratch = await mkdtemp(join(tmpdir(), "bbc-pipeline-test-"));
@@ -16,6 +17,12 @@ function claimNext(videoId: string, workerId: string) {
 }
 before(() => { process.env.CODEPILOT_DATA_DIR = join(scratch, "data"); });
 after(async () => { if (priorDataDir === undefined) delete process.env.CODEPILOT_DATA_DIR; else process.env.CODEPILOT_DATA_DIR = priorDataDir; await rm(scratch, { recursive: true, force: true }); });
+
+test("remote claims and validation match both current and prefixed historical Video IDs", () => {
+  assert.deepEqual(videoJobKeyCandidates("UtaAuPVTN90"), ["UtaAuPVTN90", "bbc-UtaAuPVTN90"]);
+  assert.equal(coordinatorJobMatchesVideo("bbc-UtaAuPVTN90", "UtaAuPVTN90"), true);
+  assert.equal(coordinatorJobMatchesVideo("other-video", "UtaAuPVTN90"), false);
+});
 
 test("BBC jobs are idempotent by Video ID and atomically leased", () => {
   const first = upsertDiscoveredJob({ video_id: "AbcDef12345", title: "BBC sample" });
