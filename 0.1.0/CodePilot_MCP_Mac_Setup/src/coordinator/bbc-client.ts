@@ -9,7 +9,7 @@ const STAGES = [
   "DISCOVERY", "DOWNLOAD", "CLASSIFICATION", "TRANSCRIPTION", "SUBTITLE_GENERATION", "SUBTITLE_REVIEW",
   "LEARNING_CONTENT_GENERATION", "CONTENT_VALIDATION", "NATIVE_VALIDATION", "LOCAL_PUBLICATION", "FIREBASE_SYNCHRONIZATION", "FINAL_VERIFICATION",
 ];
-const DEFAULT_CAPABILITIES = ["bbc.pipeline", "youtube.download", "bbc.classify", "asr", "subtitle.generate", "subtitle.review", "learning.content", "elp.kit.validate", "elp.native.validate", "bbc.library.write", "firebase.publish", "firebase.readback"];
+const DEFAULT_CAPABILITIES = ["bbc.pipeline", "youtube.download", "bbc.classify", "asr", "subtitle.generate", "subtitle.review", "learning.content", "elp.kit.validate", "elp.native.validate", "bbc.library.write"];
 function normalize(value:unknown):unknown{return Array.isArray(value)?value.map(normalize):value&&typeof value==="object"?Object.fromEntries(Object.keys(value as object).sort().map(key=>[key,normalize((value as Record<string,unknown>)[key])])):value;}
 export function hashCanonical(value:unknown):string{return createHash("sha256").update(JSON.stringify(normalize(value))).digest("hex");}
 
@@ -139,10 +139,6 @@ export async function submitReceiptRemote(config:RemoteConfig,jobId:string,fenci
 export async function preparePublicationRemote(config:RemoteConfig,jobId:string,fencingToken:number,idempotencyKey:string,manifestHash:string) {
   return coordinatorRequest(config,`/jobs/${encodeURIComponent(jobId)}/publications/prepare`,{method:"POST",headers:{"idempotency-key":idempotencyKey},body:JSON.stringify({fencing_token:fencingToken,idempotency_key:idempotencyKey,manifest_hash:manifestHash})});
 }
-export async function readbackPublicationRemote(config:RemoteConfig,jobId:string,fencingToken:number,input:{idempotencyKey:string;manifestHash:string;receipt:Record<string,unknown>;receiptSha256:string}) {
-  return coordinatorRequest(config,`/jobs/${encodeURIComponent(jobId)}/publications/readback`,{method:"POST",body:JSON.stringify({fencing_token:fencingToken,idempotency_key:input.idempotencyKey,manifest_hash:input.manifestHash,receipt:input.receipt,receipt_sha256:input.receiptSha256})});
-}
-
 export const BBC_COORDINATOR_WORKFLOW = {
   workflow_id:WORKFLOW_ID,version:WORKFLOW_VERSION,
   stages:STAGES.map(id=>({id,
@@ -156,8 +152,8 @@ export const BBC_COORDINATOR_WORKFLOW = {
     ...(id==="CONTENT_VALIDATION"?{required_capabilities:["elp.kit.validate"]}:{}),
     ...(id==="NATIVE_VALIDATION"?{required_capabilities:["elp.native.validate"],completion_receipts:["native_validation"]}:{}),
     ...(id==="LOCAL_PUBLICATION"?{required_capabilities:["bbc.library.write"],completion_receipts:["local_publication"]}:{}),
-    ...(id==="FIREBASE_SYNCHRONIZATION"?{required_capabilities:["firebase.publish","firebase.readback"],completion_receipts:["firebase_readback"]}:{}),
-    ...(id==="FINAL_VERIFICATION"?{required_capabilities:["firebase.readback"]}:{}),
+    ...(id==="FIREBASE_SYNCHRONIZATION"?{required_capabilities:["bbc.pipeline"],completion_receipts:["firebase_readback"]}:{}),
+    ...(id==="FINAL_VERIFICATION"?{required_capabilities:["bbc.pipeline"]}:{}),
     ...(id==="SUBTITLE_GENERATION"?{completion_artifacts:["bilingual_srt_candidate"],completion_receipts:["translation_review"]}:{}),
     ...(id==="SUBTITLE_REVIEW"?{completion_artifacts:["bilingual_srt"],completion_receipts:["subtitle_review"]}:{}),
     ...(id==="LEARNING_CONTENT_GENERATION"?{completion_artifacts:["learning_content_candidate"],completion_receipts:["learning_review"]}:{}),

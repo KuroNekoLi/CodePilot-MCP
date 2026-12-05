@@ -6,9 +6,9 @@ import { pipeline } from "node:stream/promises";
 import { z } from "zod";
 import {
   assertWorkerLease, authenticateWorker, claimNextJob, createJobs, exportProgressCsv, getJob, hashCanonical,
-  idempotent, issueWorker, listEvents, listJobs, openCoordinatorDatabase, preparePublication,
+  idempotent, issueWorker, listEvents, listJobs, openCoordinatorDatabase,
   registerArtifact, registerWorkflow, releaseLease, renewLease, reportCheckpoint,
-  listJobArtifacts, listJobQualityReceipts, recordPublicationReadback, revokeWorker, stats, submitQualityReceipt, updateWorkerCapabilities,
+  listJobArtifacts, listJobQualityReceipts, revokeWorker, stats, submitQualityReceipt, updateWorkerCapabilities,
   type CoordinatorStatus, type StageDefinition,
 } from "./store.js";
 
@@ -30,8 +30,6 @@ const jobsSchema = z.object({jobs:z.array(jobSchema).min(1).max(500)});
 const checkpointSchema = z.object({fencing_token:z.number().int().positive(),stage:idSchema,status:statusSchema,patch:z.record(z.string(),z.unknown()).optional(),checkpoint:z.record(z.string(),z.unknown()).optional()});
 const artifactSchema = z.object({fencing_token:z.number().int().positive(),sha256:z.string().regex(HASH),size_bytes:z.number().int().min(0).max(20*1024*1024),artifact_type:z.string().regex(/^[a-z][a-z0-9._-]{0,79}$/),schema_version:z.string().max(100).optional(),validator_version:z.string().max(100).optional(),dependency_hash:z.string().regex(HASH).optional()});
 const receiptSchema = z.object({fencing_token:z.number().int().positive(),receipt_type:z.string().regex(/^[a-z][a-z0-9._-]{0,79}$/),receipt_sha256:z.string().regex(HASH),dependency_hash:z.string().regex(HASH),validator_version:z.string().min(1).max(100),payload:z.record(z.string(),z.unknown())});
-const publicationSchema = z.object({fencing_token:z.number().int().positive(),idempotency_key:idSchema,manifest_hash:z.string().regex(HASH)});
-const publicationReadbackSchema = publicationSchema.extend({receipt:z.record(z.string(),z.unknown()),receipt_sha256:z.string().regex(HASH)});
 
 function send(res: ServerResponse, status: number, body: unknown, headers: Record<string,string> = {}) {
   const bytes = Buffer.from(JSON.stringify(body));
@@ -125,7 +123,7 @@ export function createCoordinatorServer(options:CoordinatorServerOptions):Server
     const requestId=randomUUID(),method=req.method??"GET",url=new URL(req.url??"/","http://coordinator.local"),path=url.pathname;
     try{
       if(method==="GET"&&path==="/healthz")return send(res,200,{status:"ok"});
-      if(method==="GET"&&path==="/readyz"){db.prepare("SELECT 1").get();return send(res,200,{status:"ready",schema_version:1});}
+      if(method==="GET"&&path==="/readyz"){db.prepare("SELECT 1").get();return send(res,200,{status:"ready",schema_version:Number(db.pragma("user_version",{simple:true}))});}
       if(method==="GET"&&path==="/dashboard"){res.writeHead(200,{"content-type":"text/html; charset=utf-8","cache-control":"no-store","content-security-policy":"default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; form-action 'none'","x-content-type-options":"nosniff"});res.end(DASHBOARD_HTML);return;}
       if(method==="GET"&&path===`${API}/dashboard`){if(!dashboardAllowed(req,options.dashboardToken))return fail(res,401,"COORDINATOR_DASHBOARD_AUTH_REQUIRED",requestId);const summary=stats(db),jobs=listJobs(db,{workflow_id:"bbc-pipeline-v1",limit:200}).map(({checkpoint:_checkpoint,...job})=>job),now=Date.now(),workerRows=summary.workers.map(worker=>({...worker,active:Number(worker.last_seen_ms)>now-90_000}));return send(res,200,{job_count:summary.jobs.filter((row:any)=>row.workflow_id==="bbc-pipeline-v1").reduce((count:number,row:any)=>count+Number(row.count),0),running_count:summary.jobs.filter((row:any)=>row.workflow_id==="bbc-pipeline-v1"&&row.status==="RUNNING").reduce((count:number,row:any)=>count+Number(row.count),0),jobs,workers:workerRows,artifact_disk_bytes:artifactDiskBytes(artifactRoot),artifact_quota_bytes:maxArtifactStorageBytes});}
       if(path.startsWith(`${API}/admin/`)){
@@ -168,8 +166,7 @@ export function createCoordinatorServer(options:CoordinatorServerOptions):Server
         if(method==="PUT"&&action==="checkpoint"){const input=parsed(checkpointSchema,await jsonBody(req));return send(res,200,{job:reportCheckpoint(db,jobId,{worker_id:worker.worker_id,fencing_token:input.fencing_token},{stage:input.stage,status:input.status,...(input.patch?{patch:input.patch}:{}),...(input.checkpoint?{checkpoint:input.checkpoint}:{})})});}
         if(method==="POST"&&action==="artifacts"){const input=parsed(artifactSchema,await jsonBody(req));const target=artifactPath(artifactRoot,input.sha256);if(!existsSync(target.path))throw new Error("COORDINATOR_ARTIFACT_NOT_UPLOADED");const size=await verifyStoredArtifact(target.path,input.sha256,maxArtifactBytes);if(size!==input.size_bytes)throw new Error("COORDINATOR_ARTIFACT_SIZE_MISMATCH");return send(res,201,registerArtifact(db,jobId,{worker_id:worker.worker_id,fencing_token:input.fencing_token},{sha256:input.sha256,size_bytes:input.size_bytes,artifact_type:input.artifact_type,storage_key:target.key,...(input.schema_version?{schema_version:input.schema_version}:{}),...(input.validator_version?{validator_version:input.validator_version}:{}),...(input.dependency_hash?{dependency_hash:input.dependency_hash}:{})}));}
         if(method==="POST"&&action==="quality-receipts"){const input=parsed(receiptSchema,await jsonBody(req));return send(res,201,submitQualityReceipt(db,jobId,{worker_id:worker.worker_id,fencing_token:input.fencing_token},input));}
-        if(method==="POST"&&action==="publications/prepare"){const input=parsed(publicationSchema,await jsonBody(req));return send(res,200,preparePublication(db,jobId,{worker_id:worker.worker_id,fencing_token:input.fencing_token},input));}
-        if(method==="POST"&&action==="publications/readback"){const input=parsed(publicationReadbackSchema,await jsonBody(req));return send(res,200,recordPublicationReadback(db,jobId,{worker_id:worker.worker_id,fencing_token:input.fencing_token},input));}
+        if(method==="POST"&&action==="publications/prepare")return fail(res,503,"COORDINATOR_SERVER_PUBLISHER_UNAVAILABLE",requestId,true);
       }
       return fail(res,404,"COORDINATOR_ROUTE_NOT_FOUND",requestId);
     }catch(error){

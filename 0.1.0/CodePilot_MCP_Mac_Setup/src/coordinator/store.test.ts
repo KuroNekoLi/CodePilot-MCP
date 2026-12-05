@@ -7,7 +7,7 @@ import test from "node:test";
 import { BBC_COORDINATOR_WORKFLOW } from "./bbc-client.js";
 import {
   authenticateWorker, claimNextJob, createJobs, hashCanonical, issueWorker, listJobArtifacts,
-  getJob, openCoordinatorDatabase, preparePublication, recordPublicationReadback, registerArtifact,
+  getJob, openCoordinatorDatabase, preparePublication, registerArtifact,
   registerWorkflow, reportCheckpoint, revokeWorker, submitQualityReceipt, type WorkerIdentity,
 } from "./store.js";
 
@@ -93,15 +93,14 @@ test("checkpoint manifests deduplicate artifact bytes and require verified quali
   }finally{f.close();}
 });
 
-test("publication key is stable, conflicting content is rejected, and remote readback is verified",()=>{
+test("publication request is idempotent and worker-provided Firebase readback is not an authority",()=>{
   const f=fixture();try{
     issueWorker(f.db,worker("mac",["elp.native.validate"]),NOW);createJobs(f.db,WORKFLOW.workflow_id,[{job_key:"bbc-video-005",title:"BBC video",stage:"FIREBASE_SYNCHRONIZATION"}],NOW);
     const job=claimNextJob(f.db,"mac",WORKFLOW.workflow_id,30_000,NOW)!;const manifest="b".repeat(64);
     const one=preparePublication(f.db,job.job_id,{worker_id:"mac",fencing_token:job.fencing_token},{idempotency_key:"bbc-video-005-current",manifest_hash:manifest},NOW+1);
     const two=preparePublication(f.db,job.job_id,{worker_id:"mac",fencing_token:job.fencing_token},{idempotency_key:"bbc-video-005-current",manifest_hash:manifest},NOW+2);
     assert.equal(one.publication_id,two.publication_id);assert.throws(()=>preparePublication(f.db,job.job_id,{worker_id:"mac",fencing_token:job.fencing_token},{idempotency_key:"bbc-video-005-current",manifest_hash:"c".repeat(64)},NOW+3),/COORDINATOR_PUBLICATION_IDEMPOTENCY_CONFLICT/);
-    const receipt={remote_objects_readback:true,remote_index_readback:true,manifest_hash:manifest},receiptSha=hashCanonical(receipt);
-    assert.equal(recordPublicationReadback(f.db,job.job_id,{worker_id:"mac",fencing_token:job.fencing_token},{idempotency_key:"bbc-video-005-current",manifest_hash:manifest,receipt,receipt_sha256:receiptSha},NOW+4).state,"VERIFIED");
+    assert.equal(one.state,"REQUESTED");
   }finally{f.close();}
 });
 

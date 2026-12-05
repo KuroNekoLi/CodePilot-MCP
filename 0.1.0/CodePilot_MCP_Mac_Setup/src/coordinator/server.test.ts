@@ -58,6 +58,21 @@ test("workers cannot grant themselves capabilities or create jobs beyond the ini
   }finally{await f.close();}
 });
 
+test("worker cannot forge publisher readback and publish requests fail closed without server publisher",async()=>{
+  const f=await fixture();try{
+    await json(f.base,"/api/v1/admin/workflows",admin("POST",workflow));
+    const identity={worker_id:"publisher-boundary",device_id:"device-boundary",runtime_id:"codepilot",session_id:"session-boundary",instance_id:"instance-boundary",platform:"darwin",capabilities:["bbc.pipeline"]};
+    const created=await json(f.base,"/api/v1/admin/workers",{...admin("POST",identity),headers:{...admin("POST",identity).headers,"idempotency-key":"publisher-boundary"}});
+    const token=created.body.token as string;
+    const seeded=await json(f.base,"/api/v1/workflows/bbc-pipeline-test/jobs",{...worker(token,"POST",{jobs:[{job_key:"publisher-boundary-job",title:"Isolated publication"}]}),headers:{...worker(token,"POST",{}).headers,"idempotency-key":"publisher-boundary-job"}});
+    const claimed=await json(f.base,"/api/v1/workflows/bbc-pipeline-test/jobs/claim",{...worker(token,"POST",{job_key:"publisher-boundary-job"}),headers:{...worker(token,"POST",{}).headers,"idempotency-key":"publisher-boundary-claim"}});
+    const job=claimed.body.job;
+    const forged=await json(f.base,`/api/v1/jobs/${job.job_id}/publications/readback`,worker(token,"POST",{fencing_token:job.fencing_token,idempotency_key:"publisher-boundary-key",manifest_hash:"a".repeat(64),receipt:{verified:true},receipt_sha256:"b".repeat(64)}));
+    const publish=await json(f.base,`/api/v1/jobs/${job.job_id}/publications/prepare`,worker(token,"POST",{fencing_token:job.fencing_token,idempotency_key:"publisher-boundary-key",manifest_hash:"a".repeat(64)}));
+    assert.equal(seeded.response.status,200);assert.equal(forged.response.status,404);assert.equal(forged.body.error.code,"COORDINATOR_ROUTE_NOT_FOUND");assert.equal(publish.response.status,503);assert.equal(publish.body.error.code,"COORDINATOR_SERVER_PUBLISHER_UNAVAILABLE");
+  }finally{await f.close();}
+});
+
 test("worker tokens are independent, revocable, and API failures use structured errors",async()=>{
   const f=await fixture();try{
     const noAuth=await json(f.base,"/api/v1/workflows/bbc-pipeline-test/jobs?limit=3");assert.equal(noAuth.response.status,401);assert.equal(typeof noAuth.body.error.request_id,"string");

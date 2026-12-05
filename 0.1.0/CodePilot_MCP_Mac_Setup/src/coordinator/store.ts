@@ -15,6 +15,8 @@ export type CoordinatorJob = {
   available_at_ms: number; checkpoint: Record<string, unknown>; created_at_ms: number; updated_at_ms: number;
 };
 export type Lease = { worker_id: string; fencing_token: number };
+export type PublicationState = "REQUESTED"|"VALIDATING"|"READY_TO_PUBLISH"|"PUBLISHING"|"VERIFYING"|"RECONCILE_REQUIRED"|"RETRYABLE_FAILURE"|"PERMANENT_FAILURE"|"COMPLETED";
+export type PublicationTarget = { project:string; bucket:string; uid:string; material_id:string };
 
 const ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,159}$/;
 const HASH = /^[a-f0-9]{64}$/;
@@ -37,7 +39,7 @@ export function openCoordinatorDatabase(path: string): Database.Database {
   db.pragma("foreign_keys = ON");
   db.pragma("busy_timeout = 5000");
   const schemaVersion = Number(db.pragma("user_version", { simple: true }));
-  if (schemaVersion > 1) { db.close(); throw new Error("COORDINATOR_DATABASE_VERSION_UNSUPPORTED"); }
+  if (schemaVersion > 2) { db.close(); throw new Error("COORDINATOR_DATABASE_VERSION_UNSUPPORTED"); }
   db.exec(`
     CREATE TABLE IF NOT EXISTS coordinator_workflows (
       workflow_id TEXT PRIMARY KEY, version TEXT NOT NULL, stages_json TEXT NOT NULL,
@@ -85,8 +87,15 @@ export function openCoordinatorDatabase(path: string): Database.Database {
     CREATE TABLE IF NOT EXISTS coordinator_publications (
       publication_id TEXT PRIMARY KEY, job_id TEXT NOT NULL REFERENCES coordinator_jobs(job_id),
       idempotency_key TEXT NOT NULL, manifest_hash TEXT NOT NULL CHECK(length(manifest_hash)=64),
-      state TEXT NOT NULL CHECK(state IN ('PREPARED','PUBLISHING','VERIFY_REQUIRED','VERIFIED','FAILED')),
+      state TEXT NOT NULL CHECK(state IN ('REQUESTED','VALIDATING','READY_TO_PUBLISH','PUBLISHING','VERIFYING','RECONCILE_REQUIRED','RETRYABLE_FAILURE','PERMANENT_FAILURE','COMPLETED')),
       request_hash TEXT NOT NULL CHECK(length(request_hash)=64), receipt_json TEXT,
+      target_key TEXT, target_json TEXT,
+      publication_generation INTEGER CHECK(publication_generation IS NULL OR publication_generation>0),
+      authorized_fencing_token INTEGER CHECK(authorized_fencing_token IS NULL OR authorized_fencing_token>0),
+      quality_receipt_id TEXT REFERENCES coordinator_quality_receipts(receipt_id),
+      request_worker_id TEXT REFERENCES coordinator_workers(worker_id),
+      execution_attempt INTEGER NOT NULL DEFAULT 0 CHECK(execution_attempt>=0),
+      publisher_owner TEXT, publisher_lease_until_ms INTEGER, last_error_code TEXT,
       created_at_ms INTEGER NOT NULL, updated_at_ms INTEGER NOT NULL,
       UNIQUE(job_id, idempotency_key)
     ) STRICT;
@@ -102,8 +111,48 @@ export function openCoordinatorDatabase(path: string): Database.Database {
       created_at_ms INTEGER NOT NULL, PRIMARY KEY(scope, idempotency_key)
     ) STRICT;
   `);
-  if (schemaVersion === 0) db.pragma("user_version = 1");
+  if (schemaVersion === 1) migratePublicationV1ToV2(db);
+  if (schemaVersion === 0) db.pragma("user_version = 2");
+  db.exec(`CREATE INDEX IF NOT EXISTS coordinator_publications_queue ON coordinator_publications(state,publisher_lease_until_ms,created_at_ms);
+    CREATE INDEX IF NOT EXISTS coordinator_publications_target ON coordinator_publications(target_key,publication_generation);`);
   return db;
+}
+
+function migratePublicationV1ToV2(db:Database.Database) {
+  const migrate=db.transaction(()=>{
+    db.exec(`ALTER TABLE coordinator_publications RENAME TO coordinator_publications_v1;
+      CREATE TABLE coordinator_publications (
+        publication_id TEXT PRIMARY KEY, job_id TEXT NOT NULL REFERENCES coordinator_jobs(job_id),
+        idempotency_key TEXT NOT NULL, manifest_hash TEXT NOT NULL CHECK(length(manifest_hash)=64),
+        state TEXT NOT NULL CHECK(state IN ('REQUESTED','VALIDATING','READY_TO_PUBLISH','PUBLISHING','VERIFYING','RECONCILE_REQUIRED','RETRYABLE_FAILURE','PERMANENT_FAILURE','COMPLETED')),
+        request_hash TEXT NOT NULL CHECK(length(request_hash)=64), receipt_json TEXT,
+        target_key TEXT, target_json TEXT,
+        publication_generation INTEGER CHECK(publication_generation IS NULL OR publication_generation>0),
+        authorized_fencing_token INTEGER CHECK(authorized_fencing_token IS NULL OR authorized_fencing_token>0),
+        quality_receipt_id TEXT REFERENCES coordinator_quality_receipts(receipt_id),
+        request_worker_id TEXT REFERENCES coordinator_workers(worker_id),
+        execution_attempt INTEGER NOT NULL DEFAULT 0 CHECK(execution_attempt>=0),
+        publisher_owner TEXT, publisher_lease_until_ms INTEGER, last_error_code TEXT,
+        created_at_ms INTEGER NOT NULL, updated_at_ms INTEGER NOT NULL,
+        UNIQUE(job_id,idempotency_key)
+      ) STRICT;
+      INSERT INTO coordinator_publications(publication_id,job_id,idempotency_key,manifest_hash,state,request_hash,receipt_json,
+        target_key,target_json,publication_generation,authorized_fencing_token,quality_receipt_id,request_worker_id,
+        execution_attempt,publisher_owner,publisher_lease_until_ms,last_error_code,created_at_ms,updated_at_ms)
+      SELECT publication_id,job_id,idempotency_key,manifest_hash,
+        CASE state WHEN 'VERIFIED' THEN 'COMPLETED' WHEN 'FAILED' THEN 'PERMANENT_FAILURE' ELSE 'RECONCILE_REQUIRED' END,
+        request_hash,receipt_json,NULL,NULL,NULL,NULL,NULL,NULL,0,NULL,NULL,
+        CASE WHEN state IN ('PUBLISHING','VERIFY_REQUIRED') THEN 'LEGACY_PUBLICATION_TARGET_UNKNOWN' ELSE 'LEGACY_PUBLICATION_REQUIRES_REVIEW' END,
+        created_at_ms,updated_at_ms
+      FROM coordinator_publications_v1;
+      DROP TABLE coordinator_publications_v1;
+      DROP INDEX IF EXISTS coordinator_publications_queue;
+      DROP INDEX IF EXISTS coordinator_publications_target;
+      CREATE INDEX coordinator_publications_queue ON coordinator_publications(state,publisher_lease_until_ms,created_at_ms);
+      CREATE INDEX coordinator_publications_target ON coordinator_publications(target_key,publication_generation);
+      PRAGMA user_version=2;`);
+  });
+  migrate.immediate();
 }
 
 export function hashToken(token: string): string { return createHash("sha256").update(token).digest("hex"); }
@@ -363,37 +412,16 @@ export function preparePublication(db: Database.Database, jobId: string, lease: 
   if (!validId(input.idempotency_key) || !HASH.test(input.manifest_hash)) throw new Error("COORDINATOR_PUBLICATION_INVALID");
   const row = assertLease(db,jobId,lease,now), requestHash = hashCanonical({job_id:jobId,manifest_hash:input.manifest_hash});
   const publicationId = randomUUID();
-  db.prepare(`INSERT INTO coordinator_publications(publication_id,job_id,idempotency_key,manifest_hash,state,request_hash,created_at_ms,updated_at_ms)
-    VALUES(?,?,?,?,'PREPARED',?,?,?) ON CONFLICT(job_id,idempotency_key) DO NOTHING`).run(publicationId,jobId,input.idempotency_key,input.manifest_hash,requestHash,now,now);
+  db.prepare(`INSERT INTO coordinator_publications(publication_id,job_id,idempotency_key,manifest_hash,state,request_hash,target_key,target_json,
+    publication_generation,authorized_fencing_token,request_worker_id,created_at_ms,updated_at_ms)
+    VALUES(?,?,?,?,'REQUESTED',?,NULL,NULL,NULL,?,?,?,?) ON CONFLICT(job_id,idempotency_key) DO NOTHING`)
+    .run(publicationId,jobId,input.idempotency_key,input.manifest_hash,requestHash,lease.fencing_token,lease.worker_id,now,now);
   const saved = db.prepare("SELECT publication_id,manifest_hash,state,request_hash,receipt_json FROM coordinator_publications WHERE job_id=? AND idempotency_key=?").get(jobId,input.idempotency_key) as {
     publication_id:string;manifest_hash:string;state:string;request_hash:string;receipt_json:string|null
   };
   if (saved.request_hash !== requestHash || saved.manifest_hash !== input.manifest_hash) throw new Error("COORDINATOR_PUBLICATION_IDEMPOTENCY_CONFLICT");
-  if (saved.state === "PREPARED") db.prepare("UPDATE coordinator_publications SET state='PUBLISHING',updated_at_ms=? WHERE publication_id=? AND state='PREPARED'").run(now,saved.publication_id);
   event(db,{workflow_id:row.workflow_id,job_id:jobId,worker_id:lease.worker_id,event_type:"PUBLICATION_PREPARED",fencing_token:lease.fencing_token,payload:{publication_id:saved.publication_id,idempotency_key:input.idempotency_key,manifest_hash:input.manifest_hash,state:saved.state},now});
   return {publication_id:saved.publication_id,idempotency_key:input.idempotency_key,manifest_hash:input.manifest_hash,state:saved.state,prior_receipt:saved.receipt_json?JSON.parse(saved.receipt_json):null};
-}
-
-export function recordPublicationReadback(db: Database.Database, jobId: string, lease: Lease, input: {idempotency_key:string;manifest_hash:string;receipt:Record<string,unknown>;receipt_sha256:string}, now = Date.now()) {
-  if (!validId(input.idempotency_key) || !HASH.test(input.manifest_hash) || !HASH.test(input.receipt_sha256) || JSON.stringify(input.receipt).length>32_000)
-    throw new Error("COORDINATOR_PUBLICATION_RECEIPT_INVALID");
-  if(hashCanonical(input.receipt)!==input.receipt_sha256)throw new Error("COORDINATOR_PUBLICATION_RECEIPT_HASH_MISMATCH");
-  const row = assertLease(db,jobId,lease,now);
-  const publication = db.prepare("SELECT publication_id,manifest_hash,state FROM coordinator_publications WHERE job_id=? AND idempotency_key=?")
-    .get(jobId,input.idempotency_key) as {publication_id:string;manifest_hash:string;state:string}|undefined;
-  if (!publication || publication.manifest_hash !== input.manifest_hash) throw new Error("COORDINATOR_PUBLICATION_NOT_PREPARED");
-  if (publication.state === "VERIFIED") {
-    const existing = db.prepare("SELECT receipt_json FROM coordinator_publications WHERE publication_id=?").get(publication.publication_id) as {receipt_json:string};
-    const prior = JSON.parse(existing.receipt_json) as Record<string,unknown>;
-    if (prior.receipt_sha256 !== input.receipt_sha256) throw new Error("COORDINATOR_PUBLICATION_RECEIPT_CONFLICT");
-    return {publication_id:publication.publication_id,state:"VERIFIED",receipt_sha256:input.receipt_sha256};
-  }
-  if (publication.state !== "PUBLISHING" && publication.state !== "VERIFY_REQUIRED") throw new Error("COORDINATOR_PUBLICATION_STATE_INVALID");
-  const receipt = { ...input.receipt, receipt_sha256:input.receipt_sha256, idempotency_key:input.idempotency_key, manifest_hash:input.manifest_hash };
-  db.prepare("UPDATE coordinator_publications SET state='VERIFIED',receipt_json=?,updated_at_ms=? WHERE publication_id=?")
-    .run(JSON.stringify(receipt),now,publication.publication_id);
-  event(db,{workflow_id:row.workflow_id,job_id:jobId,worker_id:lease.worker_id,event_type:"PUBLICATION_REMOTE_READBACK_VERIFIED",fencing_token:lease.fencing_token,payload:{publication_id:publication.publication_id,receipt_sha256:input.receipt_sha256},now});
-  return {publication_id:publication.publication_id,state:"VERIFIED",receipt_sha256:input.receipt_sha256};
 }
 
 export function getJob(db: Database.Database, jobId: string) {
