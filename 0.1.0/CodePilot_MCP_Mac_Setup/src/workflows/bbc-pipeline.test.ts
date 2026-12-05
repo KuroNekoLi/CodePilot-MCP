@@ -1,10 +1,13 @@
+import { createHash } from "node:crypto";
+import { readFileSync, writeFileSync, unlinkSync } from "node:fs";
+import { reconcileBbcLedger } from "./bbc-ledger.js";
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import Database from "better-sqlite3";
 import { after, before, test } from "node:test";
-import { claimBbcJob, checkpointBbcJob, heartbeatBbcJob, listBbcJobs, recoverExpiredBbcJobs, upsertDiscoveredJob } from "./bbc-pipeline.js";
+import { claimBbcJob, checkpointBbcJob, heartbeatBbcJob, listBbcJobs, recoverExpiredBbcJobs, releaseBbcLease, recoverBbcFirebaseStage, recordFirebaseSync, finalizeBbcJob, upsertDiscoveredJob } from "./bbc-pipeline.js";
 
 const scratch = await mkdtemp(join(tmpdir(), "bbc-pipeline-test-"));
 const priorDataDir = process.env.CODEPILOT_DATA_DIR;
@@ -74,25 +77,53 @@ test("artifact hash fields reject malformed values", () => {
   assert.throws(() => checkpointBbcJob({ video_id: "HashCheck123", worker_id: "worker-hash", stage: "DISCOVERY", status: "PENDING", patch: { media_hash: "not-a-hash" } }), /ARTIFACT_HASH_INVALID/);
 });
 
-test("final completion cannot bypass reviewed quality acceptance", () => {
-  upsertDiscoveredJob({ video_id: "FinalGate123", title: "Gate case" });
-  claimBbcJob("FinalGate123", "worker-gate");
-  for (const stage of ["DISCOVERY", "DOWNLOAD", "CLASSIFICATION", "TRANSCRIPTION", "SUBTITLE_GENERATION", "SUBTITLE_REVIEW", "LEARNING_CONTENT_GENERATION", "CONTENT_VALIDATION", "LOCAL_PUBLICATION", "FIREBASE_SYNCHRONIZATION"] as const) {
-    checkpointBbcJob({ video_id: "FinalGate123", worker_id: "worker-gate", stage, status: "PENDING" });
-    claimNext("FinalGate123", "worker-gate");
-  }
-  assert.throws(() => checkpointBbcJob({ video_id: "FinalGate123", worker_id: "worker-gate", stage: "FINAL_VERIFICATION", status: "COMPLETED" }), /FINAL_GATE_NOT_PASSED/);
-  assert.throws(() => checkpointBbcJob({ video_id: "FinalGate123", worker_id: "worker-gate", stage: "FINAL_VERIFICATION", status: "COMPLETED", patch: { quality_review_status: "PASSED" } }), /FIREBASE_VERIFICATION_REQUIRED/);
-  const completed = checkpointBbcJob({ video_id: "FinalGate123", worker_id: "worker-gate", stage: "FINAL_VERIFICATION", status: "COMPLETED", patch: {
-    quality_review_status: "PASSED", firebase_sync_status: "VERIFIED",
-    media_path: "/validated/media.m4a", subtitle_path: "/validated/source.srt", learning_content_path: "/validated/source.learning.json",
-    media_hash: "a".repeat(64), subtitle_hash: "b".repeat(64), learning_content_hash: "c".repeat(64),
-  }, checkpoint: { quality_gate: {
-    media_decoded: true, subtitle_reviewed: true, learning_reviewed: true, content_validation: true,
-    local_publication: true, firebase_objects_readback: true, firebase_index_readback: true, receipt_sha256: "d".repeat(64),
-  } } });
-  assert.equal(completed.stage_status, "COMPLETED");
-  assert.ok(completed.completed_at);
+test("Firebase transition is guarded and actual sync result records completion", () => {
+  const id = "FinalGate123", worker = "worker-gate";
+  const media=join(scratch,"audio.m4a"), subtitle=join(scratch,"audio.srt"), learning=join(scratch,"audio.learning.json");
+  writeFileSync(media,"media");writeFileSync(subtitle,"subtitle");writeFileSync(learning,"learning");
+  const digest=(p:string)=>createHash("sha256").update(readFileSync(p)).digest("hex");
+  const hashes={media:digest(media),subtitle:digest(subtitle),learning_content:digest(learning)};
+  const csv=join(scratch,"progress.csv"), links=join(scratch,"links.txt");
+  const url=new URL("https://www.youtube.com/watch");url.searchParams.set("v",id);
+  process.env.BBC_PROGRESS_CSV=csv;process.env.BBC_LINKS_FILE=links;
+  writeFileSync(links,url.href+"\n");
+  const gate = {media_decoded:true,subtitle_reviewed:true,learning_reviewed:true,content_validation:true,local_publication:true,receipt_sha256:"d".repeat(64)};
+  upsertDiscoveredJob({video_id:id,title:"Gate case",current_stage:"LOCAL_PUBLICATION"});
+  claimBbcJob(id,worker);
+  checkpointBbcJob({video_id:id,worker_id:worker,stage:"LOCAL_PUBLICATION",status:"PENDING",patch:{quality_review_status:"PASSED",media_path:media,subtitle_path:subtitle,learning_content_path:learning,media_hash:hashes.media,subtitle_hash:hashes.subtitle,learning_content_hash:hashes.learning_content},checkpoint:{quality_gate:gate}});
+  claimBbcJob(id,worker);
+  assert.throws(() => checkpointBbcJob({video_id:id,worker_id:worker,stage:"FIREBASE_SYNCHRONIZATION",status:"PENDING"}),/READBACK_REQUIRED/);
+  const readback = {...hashes,...Object.fromEntries(["asset_index","material_index","subtitle_en","subtitle_zh","learning_index","materialTitle"].map(k=>[k,"e".repeat(64)]))};
+  const result = {video_id:id,owner_uid:"fixture",material_id:"bbc_"+id,uploaded:[],skipped:[],readback,firebase_sync_status:"VERIFIED" as const};
+  assert.throws(()=>recordFirebaseSync(id,worker,{...result,readback:hashes}),/READBACK_REQUIRED/);
+  assert.throws(()=>recordFirebaseSync(id,worker,result),/ENOENT/);
+  const waiting=listBbcJobs().find(j=>j.video_id===id)!;
+  assert.equal(waiting.current_stage,"FINAL_VERIFICATION");assert.equal(waiting.stage_status,"RETRYABLE");
+  assert.equal(waiting.firebase_sync_status,"VERIFIED");
+  const row="video_id,url,status,notes\n"+id+","+url.href+",LOCAL_PUBLISHED_VALIDATED,prior\n";
+  writeFileSync(csv,row+id+","+url.href+",LOCAL_PUBLISHED_VALIDATED,duplicate\n");
+  assert.throws(()=>finalizeBbcJob(id),/ROW_NOT_UNIQUE/);
+  writeFileSync(csv,row);
+  writeFileSync(links,url.href+"\n"+url.href+"\n");
+  assert.throws(()=>finalizeBbcJob(id),/LINK_NOT_UNIQUE/);
+  writeFileSync(links,url.href+"\n");
+  writeFileSync(subtitle,"changed after readback");
+  assert.throws(()=>finalizeBbcJob(id),/FINAL_ARTIFACT_STALE/);
+  assert.equal(readFileSync(csv,"utf8"),row);
+  writeFileSync(subtitle,"subtitle");
+  writeFileSync(csv+".codepilot.lock","held");
+  assert.throws(()=>finalizeBbcJob(id),/EEXIST/);unlinkSync(csv+".codepilot.lock");
+  const done=finalizeBbcJob(id);
+  assert.equal(done.stage_status,"COMPLETED");
+  const cp=JSON.parse(done.checkpoint_json);
+  assert.equal(cp.final_verification_receipt.csv_verified,true);
+  assert.equal(cp.csv_verification_receipt.firebase_sync_receipt_sha256,cp.final_verification_receipt.firebase_sync_receipt_sha256);
+  assert.ok(readFileSync(csv,"utf8").includes(cp.final_verification_receipt.firebase_sync_receipt_sha256));
+  assert.equal(finalizeBbcJob(id).completed_at,done.completed_at);
+  const bytes=readFileSync(csv);
+  assert.equal(reconcileBbcLedger(id,cp.final_verification_receipt.firebase_sync_receipt_sha256,csv,links).row_sha256,cp.csv_verification_receipt.row_sha256);
+  assert.deepEqual(readFileSync(csv),bytes);
+  delete process.env.BBC_PROGRESS_CSV;delete process.env.BBC_LINKS_FILE;
 });
 
 test("changed subtitle hash invalidates downstream learning content", () => {
@@ -116,4 +147,48 @@ test("changed subtitle hash invalidates downstream learning content", () => {
   assert.equal(invalidated.firebase_sync_status, null);
   assert.equal(invalidated.quality_review_status, null);
   assert.equal("quality_gate" in JSON.parse(invalidated.checkpoint_json), false);
+});
+
+test("release preserves stage and checkpoint and rejects wrong worker", () => {
+  const id = "ReleaseCase123";
+  upsertDiscoveredJob({video_id:id,title:"release",current_stage:"FIREBASE_SYNCHRONIZATION",checkpoint:{prior:true}});
+  claimBbcJob(id,"owner");
+  assert.throws(()=>releaseBbcLease(id,"other"),/LEASE_LOST/);
+  const r=releaseBbcLease(id,"owner");
+  assert.equal(r.current_stage,"FIREBASE_SYNCHRONIZATION");
+  assert.equal(r.worker_id,null);
+  assert.equal(r.stage_status,"RETRYABLE");
+  assert.equal(JSON.parse(r.checkpoint_json).prior,true);
+  claimBbcJob(id,"next-owner");
+});
+
+test("stage recovery rejects active lease and missing quality receipt", async () => {
+  const id="RecoveryCase123";
+  upsertDiscoveredJob({video_id:id,title:"recovery",current_stage:"FINAL_VERIFICATION",stage_status:"REVIEW_REQUIRED"});
+  claimBbcJob(id,"owner");
+  await assert.rejects(recoverBbcFirebaseStage(id),/NOT_ELIGIBLE/);
+  releaseBbcLease(id,"owner");
+  await assert.rejects(recoverBbcFirebaseStage(id),/GATE_REQUIRED/);
+});
+
+test("recovery preserves verified artifacts and refuses stale evidence", async () => {
+  const id="RecoveryValid123", worker="owner";
+  const hashes={media:"a".repeat(64),subtitle:"b".repeat(64),learning_content:"c".repeat(64)};
+  const bytes=JSON.stringify({video_id:id,hashes}), path=join(scratch,"receipt.json");
+  await writeFile(path,bytes);
+  const sha=createHash("sha256").update(bytes).digest("hex");
+  const gate={media_decoded:true,subtitle_reviewed:true,learning_reviewed:true,content_validation:true,local_publication:true,receipt_sha256:sha};
+  upsertDiscoveredJob({video_id:id,title:"recovery",current_stage:"FINAL_VERIFICATION"});
+  claimBbcJob(id,worker);
+  checkpointBbcJob({video_id:id,worker_id:worker,stage:"FINAL_VERIFICATION",status:"REVIEW_REQUIRED",patch:{quality_review_status:"PASSED",media_hash:hashes.media,subtitle_hash:hashes.subtitle,learning_content_hash:hashes.learning_content},checkpoint:{quality_gate:gate,content_validation_receipt:path,content_validation_receipt_sha256:sha}});
+  const mock=(stale:boolean) => async()=>({ok:true,stale,hashes});
+  await writeFile(path,"corrupt");
+  await assert.rejects(recoverBbcFirebaseStage(id,mock(false)),/RECEIPT_MISMATCH/);
+  await writeFile(path,bytes);
+  await assert.rejects(recoverBbcFirebaseStage(id,mock(true)),/ARTIFACTS_STALE/);
+  const r=await recoverBbcFirebaseStage(id,mock(false));
+  assert.equal(r.current_stage,"FIREBASE_SYNCHRONIZATION");
+  assert.equal(r.media_hash,hashes.media);
+  assert.equal(JSON.parse(r.checkpoint_json).quality_gate.receipt_sha256,sha);
+  await assert.rejects(recoverBbcFirebaseStage(id,mock(false)),/NOT_ELIGIBLE/);
 });

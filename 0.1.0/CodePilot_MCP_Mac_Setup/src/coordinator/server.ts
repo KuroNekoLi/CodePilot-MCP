@@ -9,10 +9,10 @@ import {
   idempotent, issueWorker, listEvents, listJobs, openCoordinatorDatabase,
   registerArtifact, registerWorkflow, releaseLease, renewLease, reportCheckpoint,
   listJobArtifacts, listJobQualityReceipts, revokeWorker, stats, submitQualityReceipt, updateWorkerCapabilities,
-  type CoordinatorStatus, type StageDefinition,
+  type CoordinatorStatus, type StageDefinition, recoverBbcCoordinatorStage, beginBbcPublication, resumeBbcPublication, assertBbcPublisherOwnership, completeBbcPublication, markBbcPublicationAmbiguous, type BbcPublicationIntent, type BbcPublisherTarget,
 } from "./store.js";
 
-export type CoordinatorServerOptions = { databasePath: string; artifactDirectory: string; adminToken: string; dashboardToken?: string; maxArtifactBytes?: number; maxArtifactStorageBytes?: number };
+export type CoordinatorServerOptions = { databasePath: string; artifactDirectory: string; adminToken: string; dashboardToken?: string; maxArtifactBytes?: number; maxArtifactStorageBytes?: number; bbcPublisher?: {target:BbcPublisherTarget; publish:(intent:BbcPublicationIntent, artifacts:ReadonlyMap<string,string>, assertOwned:()=>void)=>Promise<Record<string,unknown>>} };
 const API = "/api/v1";
 const JSON_LIMIT = 256 * 1024;
 const HASH = /^[a-f0-9]{64}$/;
@@ -119,6 +119,23 @@ export function createCoordinatorServer(options:CoordinatorServerOptions):Server
   if(!Number.isSafeInteger(maxArtifactStorageBytes)||maxArtifactStorageBytes<maxArtifactBytes)throw new Error("COORDINATOR_ARTIFACT_QUOTA_INVALID");
   let reservedArtifactBytes=0;
   mkdirSync(artifactRoot,{recursive:true,mode:0o700});
+  async function executeBbcPublication(intent:BbcPublicationIntent){
+    const publisher=options.bbcPublisher!;
+    try{
+      const artifacts=new Map<string,string>();
+      for(const ref of intent.artifact_refs){
+        const target=artifactPath(artifactRoot,ref.sha256);
+        if(target.key!==ref.storage_key||await verifyStoredArtifact(target.path,ref.sha256,maxArtifactBytes)!==ref.size_bytes)throw new Error("COORDINATOR_BBC_ARTIFACT_MISMATCH");
+        artifacts.set(ref.sha256,target.path);
+      }
+      const assertOwned=()=>assertBbcPublisherOwnership(db,intent);
+      assertOwned();
+      const receipt=await publisher.publish(intent,artifacts,assertOwned);
+      for(const ref of intent.artifact_refs)if(await verifyStoredArtifact(artifacts.get(ref.sha256)!,ref.sha256,maxArtifactBytes)!==ref.size_bytes)throw new Error("COORDINATOR_BBC_ARTIFACT_MISMATCH");
+      const completed=completeBbcPublication(db,intent,receipt);
+      return {publication_id:intent.publication_id,state:"COMPLETED",job:completed};
+    }catch(error){markBbcPublicationAmbiguous(db,intent);throw error;}
+  }
   const server=createServer(async(req,res)=>{
     const requestId=randomUUID(),method=req.method??"GET",url=new URL(req.url??"/","http://coordinator.local"),path=url.pathname;
     try{
@@ -136,6 +153,14 @@ export function createCoordinatorServer(options:CoordinatorServerOptions):Server
         if(method==="GET"&&path===`${API}/admin/stats`)return send(res,200,{...stats(db),artifact_disk_bytes:artifactDiskBytes(artifactRoot),artifact_quota_bytes:maxArtifactStorageBytes});
         if(method==="GET"&&path===`${API}/admin/artifacts/gc-preview`){const hours=Number(url.searchParams.get("older_than_hours")??72);if(!Number.isFinite(hours)||hours<1||hours>24*365)throw new Error("COORDINATOR_GC_GRACE_INVALID");return send(res,200,previewArtifactGc(db,artifactRoot,hours*60*60_000,Date.now()));}
         if(method==="GET"&&path===`${API}/admin/jobs/export.csv`){const workflowId=url.searchParams.get("workflow_id");if(!workflowId)throw new Error("COORDINATOR_WORKFLOW_REQUIRED");const csv=exportProgressCsv(db,workflowId);res.writeHead(200,{"content-type":"text/csv; charset=utf-8","content-disposition":`attachment; filename=${workflowId}-progress.csv`,"cache-control":"no-store"});res.end(csv);return;}
+        const publicationRecovery=path.match(new RegExp("^"+API+"/admin/jobs/([^/]+)/recover-publication$"));
+        if(method==="POST"&&publicationRecovery){
+          if(!options.bbcPublisher)return fail(res,503,"COORDINATOR_SERVER_PUBLISHER_UNAVAILABLE",requestId,true);
+          const intent=resumeBbcPublication(db,decodeURIComponent(publicationRecovery[1]!),options.bbcPublisher.target);
+          return send(res,200,await executeBbcPublication(intent));
+        }
+        const recovery=path.match(new RegExp("^"+API+"/admin/jobs/([^/]+)/recover-stage$"));
+        if(method==="POST"&&recovery)return send(res,200,{job:recoverBbcCoordinatorStage(db,decodeURIComponent(recovery[1]!))});
         const events=path.match(new RegExp(`^${API}/admin/jobs/([^/]+)/events$`));
         if(method==="GET"&&events)return send(res,200,{events:listEvents(db,decodeURIComponent(events[1]!),Number(url.searchParams.get("limit")??100))});
         return fail(res,404,"COORDINATOR_ROUTE_NOT_FOUND",requestId);
@@ -166,12 +191,19 @@ export function createCoordinatorServer(options:CoordinatorServerOptions):Server
         if(method==="PUT"&&action==="checkpoint"){const input=parsed(checkpointSchema,await jsonBody(req));return send(res,200,{job:reportCheckpoint(db,jobId,{worker_id:worker.worker_id,fencing_token:input.fencing_token},{stage:input.stage,status:input.status,...(input.patch?{patch:input.patch}:{}),...(input.checkpoint?{checkpoint:input.checkpoint}:{})})});}
         if(method==="POST"&&action==="artifacts"){const input=parsed(artifactSchema,await jsonBody(req));const target=artifactPath(artifactRoot,input.sha256);if(!existsSync(target.path))throw new Error("COORDINATOR_ARTIFACT_NOT_UPLOADED");const size=await verifyStoredArtifact(target.path,input.sha256,maxArtifactBytes);if(size!==input.size_bytes)throw new Error("COORDINATOR_ARTIFACT_SIZE_MISMATCH");return send(res,201,registerArtifact(db,jobId,{worker_id:worker.worker_id,fencing_token:input.fencing_token},{sha256:input.sha256,size_bytes:input.size_bytes,artifact_type:input.artifact_type,storage_key:target.key,...(input.schema_version?{schema_version:input.schema_version}:{}),...(input.validator_version?{validator_version:input.validator_version}:{}),...(input.dependency_hash?{dependency_hash:input.dependency_hash}:{})}));}
         if(method==="POST"&&action==="quality-receipts"){const input=parsed(receiptSchema,await jsonBody(req));return send(res,201,submitQualityReceipt(db,jobId,{worker_id:worker.worker_id,fencing_token:input.fencing_token},input));}
-        if(method==="POST"&&action==="publications/prepare")return fail(res,503,"COORDINATOR_SERVER_PUBLISHER_UNAVAILABLE",requestId,true);
+        if(method==="POST"&&action==="publications/prepare"){
+          const publisher=options.bbcPublisher;
+          if(!publisher)return fail(res,503,"COORDINATOR_SERVER_PUBLISHER_UNAVAILABLE",requestId,true);
+          const input=parsed(leaseSchema.extend({idempotency_key:idSchema,manifest_hash:z.string().regex(HASH)}),await jsonBody(req));
+          if(req.headers["idempotency-key"]!==input.idempotency_key)throw new Error("COORDINATOR_IDEMPOTENCY_KEY_REQUIRED");
+          const intent=beginBbcPublication(db,jobId,{worker_id:worker.worker_id,fencing_token:input.fencing_token},input,publisher.target);
+          return send(res,200,await executeBbcPublication(intent));
+        }
       }
       return fail(res,404,"COORDINATOR_ROUTE_NOT_FOUND",requestId);
     }catch(error){
       const code=error instanceof Error?error.message:"COORDINATOR_INTERNAL_ERROR";
-      const status=code.includes("AUTH")?401:code.includes("FORBIDDEN")?403:code.includes("NOT_FOUND")?404:code.includes("CONFLICT")||code.includes("LEASE_LOST")||code.includes("ALREADY")||code.includes("EXISTS")||code.includes("IMMUTABLE")||code.includes("GATES_INCOMPLETE")||code.includes("STATE_INVALID")?409:code.includes("TOO_LARGE")||code.includes("QUOTA_EXCEEDED")?413:code.includes("INVALID")||code.includes("REQUIRED")||code.includes("RANGE")||code.includes("LIMIT")||code.includes("MISMATCH")?400:500;
+      const status=code.includes("AUTH")?401:code.includes("FORBIDDEN")?403:code.includes("NOT_FOUND")?404:code.includes("CONFLICT")||code.includes("LEASE_LOST")||code.includes("ALREADY")||code.includes("EXISTS")||code.includes("IMMUTABLE")||code.includes("GATES_INCOMPLETE")||code.includes("STATE_INVALID")||code.includes("NOT_ELIGIBLE")?409:code.includes("TOO_LARGE")||code.includes("QUOTA_EXCEEDED")?413:code.includes("INVALID")||code.includes("REQUIRED")||code.includes("RANGE")||code.includes("LIMIT")||code.includes("MISMATCH")?400:500;
       if(status===500)console.error(JSON.stringify({event:"coordinator_request_failed",request_id:requestId,error_code:code}));
       if(!res.headersSent)fail(res,status,code,requestId);
       else res.destroy();

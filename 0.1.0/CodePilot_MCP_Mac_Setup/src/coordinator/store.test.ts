@@ -8,7 +8,7 @@ import { BBC_COORDINATOR_WORKFLOW } from "./bbc-client.js";
 import {
   authenticateWorker, claimNextJob, createJobs, hashCanonical, issueWorker, listJobArtifacts,
   getJob, openCoordinatorDatabase, preparePublication, registerArtifact,
-  registerWorkflow, reportCheckpoint, revokeWorker, submitQualityReceipt, type WorkerIdentity,
+  registerWorkflow, reportCheckpoint, revokeWorker, submitQualityReceipt, recoverBbcCoordinatorStage, beginBbcPublication, resumeBbcPublication, completeBbcPublication, markBbcPublicationAmbiguous, assertBbcPublisherOwnership, exportProgressCsv, releaseLease, type WorkerIdentity,
 } from "./store.js";
 
 const NOW=1_800_000_000_000;
@@ -110,5 +110,101 @@ test("SQLite online backup reopens with its jobs and checkpoints intact",async()
     const before=getJob(f.db,String((f.db.prepare("SELECT job_id FROM coordinator_jobs WHERE job_key=?").get("bbc-video-006") as {job_id:string}).job_id))!;
     const backupPath=join(f.root,"snapshot.sqlite3");await f.db.backup(backupPath);
     const restored=openCoordinatorDatabase(backupPath);try{const after=getJob(restored,before.job_id);assert.deepEqual(after,before);assert.equal(Number(restored.pragma("integrity_check",{simple:true})==="ok"),1);}finally{restored.close();}
+  }finally{f.close();}
+});
+
+function centralBbcFixture(legacy=false){
+  const root=mkdtempSync(join(tmpdir(),"bbc-integrated-test-")),db=openCoordinatorDatabase(join(root,"state.sqlite3"));
+  const wf=BBC_COORDINATOR_WORKFLOW;
+  const old={...wf,stages:wf.stages.map(s=>s.id==="FIREBASE_SYNCHRONIZATION"?{...s,required_capabilities:["firebase.publish","firebase.readback"]}:s.id==="FINAL_VERIFICATION"?{...s,required_capabilities:["firebase.readback"]}:s)};
+  registerWorkflow(db,legacy?old:wf,NOW);
+  if(legacy)registerWorkflow(db,wf,NOW+1);
+  const caps=["elp.kit.validate","elp.native.validate","bbc.library.write","bbc.pipeline"];
+  issueWorker(db,worker("new-worker",caps),NOW);
+  issueWorker(db,worker("old-worker",[...caps,"firebase.publish","firebase.readback"]),NOW);
+  const hashes={media:"a".repeat(64),subtitle:"b".repeat(64),learning_content:"c".repeat(64)};
+  const manifest=hashCanonical(hashes);
+  const [job]=createJobs(db,wf.workflow_id,[{job_key:"BbcTest12345",title:"Test material",stage:"CONTENT_VALIDATION",max_attempts:20,checkpoint:{hashes}}],NOW);
+  for(const [i,stage,type] of [[0,"CONTENT_VALIDATION","content_validation"],[1,"NATIVE_VALIDATION","native_validation"],[2,"LOCAL_PUBLICATION","local_publication"]] as const){
+    const claim=claimNextJob(db,"new-worker",wf.workflow_id,30_000,NOW+2+i*10)!;
+    const lease={worker_id:"new-worker",fencing_token:claim.fencing_token};
+    if(i===0)for(const [kind,sha] of [["audio",hashes.media],["bilingual_srt",hashes.subtitle],["learning_content",hashes.learning_content]] as const)
+      registerArtifact(db,job!.job_id,lease,{sha256:sha,size_bytes:10,artifact_type:kind,storage_key:sha.slice(0,2)+"/"+sha},NOW+3);
+    const payload={passed:true,stage};
+    submitQualityReceipt(db,job!.job_id,lease,{receipt_type:type,receipt_sha256:hashCanonical(payload),dependency_hash:manifest,validator_version:"test-v1",payload},NOW+4+i*10);
+    reportCheckpoint(db,job!.job_id,lease,{stage,status:"PENDING"},NOW+5+i*10);
+  }
+  const cfg={project:"demo-bbc",bucket:"demo-bbc.appspot.com",uid:"test-owner"};
+  return {root,db,jobId:job!.job_id,hashes,manifest,cfg,wf,close(){db.close();rmSync(root,{recursive:true,force:true});}};
+}
+
+test("legacy worker and v1 definition are compatible but cannot submit publisher receipts or skip Firebase",()=>{
+  const f=centralBbcFixture(true);try{
+    const job=claimNextJob(f.db,"old-worker",f.wf.workflow_id,30_000,NOW+40)!;
+    assert.deepEqual(job.required_capabilities,["bbc.pipeline"]);
+    const lease={worker_id:"old-worker",fencing_token:job.fencing_token};
+    assert.throws(()=>reportCheckpoint(f.db,f.jobId,lease,{stage:"FIREBASE_SYNCHRONIZATION",status:"PENDING"},NOW+41),/SERVER_PUBLICATION_REQUIRED/);
+    const payload={verified:true};
+    assert.throws(()=>submitQualityReceipt(f.db,f.jobId,lease,{receipt_type:"firebase_readback",receipt_sha256:hashCanonical(payload),dependency_hash:f.manifest,validator_version:"legacy",payload},NOW+41),/SERVER_RECEIPT_FORBIDDEN/);
+    releaseLease(f.db,f.jobId,lease,NOW+42);
+    const next=claimNextJob(f.db,"new-worker",f.wf.workflow_id,30_000,NOW+43)!;
+    assert.equal(next.stage,"FIREBASE_SYNCHRONIZATION");
+    assert.throws(()=>reportCheckpoint(f.db,f.jobId,lease,{stage:next.stage,status:"RUNNING"},NOW+44),/LEASE_LOST/);
+  }finally{f.close();}
+});
+test("central recovery only repairs unleased historical final rows with complete bound local evidence",()=>{
+  const f=centralBbcFixture();try{
+    const job=claimNextJob(f.db,"old-worker",f.wf.workflow_id,30_000,NOW+40)!;
+    assert.throws(()=>recoverBbcCoordinatorStage(f.db,f.jobId,NOW+41),/NOT_ELIGIBLE/);
+    releaseLease(f.db,f.jobId,{worker_id:"old-worker",fencing_token:job.fencing_token},NOW+42);
+    // Historical fault injection in the isolated fixture only.
+    f.db.prepare("UPDATE coordinator_jobs SET stage='FINAL_VERIFICATION',status='REVIEW_REQUIRED' WHERE job_id=?").run(f.jobId);
+    const restored=recoverBbcCoordinatorStage(f.db,f.jobId,NOW+43);
+    assert.equal(restored.stage,"FIREBASE_SYNCHRONIZATION");assert.equal(restored.status,"RETRYABLE");
+    assert.throws(()=>recoverBbcCoordinatorStage(f.db,f.jobId,NOW+44),/NOT_ELIGIBLE/);
+  }finally{f.close();}
+});
+test("server-owned publication validates manifest, fences worker, commits readback and projects CSV from one ledger",()=>{
+  const f=centralBbcFixture();try{
+    const job=claimNextJob(f.db,"new-worker",f.wf.workflow_id,30_000,NOW+40)!;
+    const lease={worker_id:"new-worker",fencing_token:job.fencing_token};
+    const request={idempotency_key:"fixture-key",manifest_hash:f.manifest};
+    assert.throws(()=>beginBbcPublication(f.db,f.jobId,lease,{...request,manifest_hash:"f".repeat(64)},f.cfg,NOW+41),/MANIFEST_MISMATCH/);
+    const intent=beginBbcPublication(f.db,f.jobId,lease,request,f.cfg,NOW+42);
+    assert.throws(()=>beginBbcPublication(f.db,f.jobId,lease,request,f.cfg,NOW+43),/STATE_INVALID/);
+    assert.throws(()=>reportCheckpoint(f.db,f.jobId,lease,{stage:job.stage,status:"RUNNING",checkpoint:{hashes:{media:"d".repeat(64)}}},NOW+43),/PUBLICATION_CONFLICT/);
+    const readback={...f.hashes,...Object.fromEntries(["asset_index","material_index","subtitle_en","subtitle_zh","learning_index","materialTitle"].map(k=>[k,"e".repeat(64)]))};
+    const receipt={owner_uid:f.cfg.uid,video_id:job.job_key,material_id:"bbc_"+job.job_key,firebase_sync_status:"VERIFIED",readback,publication_generation:intent.generation,manifest_hash:f.manifest};
+    assert.throws(()=>completeBbcPublication(f.db,intent,{...receipt,readback:f.hashes},NOW+44),/READBACK_REQUIRED/);
+    assert.throws(()=>completeBbcPublication(f.db,intent,{...receipt,owner_uid:"wrong"},NOW+44),/MISMATCH/);
+    releaseLease(f.db,f.jobId,lease,NOW+44);
+    assert.equal(claimNextJob(f.db,"old-worker",f.wf.workflow_id,30_000,NOW+45),null);
+    const done=completeBbcPublication(f.db,intent,receipt,NOW+46);
+    assert.equal(done.stage,"FINAL_VERIFICATION");assert.equal(done.status,"COMPLETED");
+    const csv=exportProgressCsv(f.db,f.wf.workflow_id);
+    assert.ok(csv.includes("firebase_sync_receipt_sha256"));assert.ok(csv.includes(hashCanonical(receipt)));assert.ok(csv.includes("COMPLETED"));
+    assert.throws(()=>completeBbcPublication(f.db,intent,receipt,NOW+47),/LEASE_LOST/);
+  }finally{f.close();}
+});
+test("ambiguous central publisher outcome is durable, cannot be replayed or claimed by a worker",()=>{
+  const f=centralBbcFixture();try{
+    const job=claimNextJob(f.db,"new-worker",f.wf.workflow_id,30_000,NOW+40)!;
+    const lease={worker_id:"new-worker",fencing_token:job.fencing_token};
+    const intent=beginBbcPublication(f.db,f.jobId,lease,{idempotency_key:"ambiguous-key",manifest_hash:f.manifest},f.cfg,NOW+41);
+    markBbcPublicationAmbiguous(f.db,intent,NOW+42);
+    assert.throws(()=>resumeBbcPublication(f.db,f.jobId,f.cfg,NOW+43),/NOT_ELIGIBLE/);
+    assert.throws(()=>assertBbcPublisherOwnership(f.db,intent,NOW+43),/LEASE_LOST/);
+    releaseLease(f.db,f.jobId,lease,NOW+44);
+    assert.equal(claimNextJob(f.db,"old-worker",f.wf.workflow_id,30_000,NOW+45),null);
+    const row=f.db.prepare("SELECT state FROM coordinator_publications WHERE publication_id=?").get(intent.publication_id) as {state:string};
+    assert.equal(row.state,"RECONCILE_REQUIRED");
+    assert.throws(()=>resumeBbcPublication(f.db,f.jobId,{...f.cfg,uid:"other"},NOW+46),/CONFLICT/);
+    const resumed=resumeBbcPublication(f.db,f.jobId,f.cfg,NOW+47);
+    assert.equal(resumed.generation,intent.generation);
+    assert.equal(resumed.publication_id,intent.publication_id);
+    assert.notEqual(resumed.publisher_owner,intent.publisher_owner);
+    assert.throws(()=>assertBbcPublisherOwnership(f.db,intent,NOW+48),/LEASE_LOST/);
+    assert.throws(()=>resumeBbcPublication(f.db,f.jobId,f.cfg,NOW+48),/NOT_ELIGIBLE/);
+
   }finally{f.close();}
 });

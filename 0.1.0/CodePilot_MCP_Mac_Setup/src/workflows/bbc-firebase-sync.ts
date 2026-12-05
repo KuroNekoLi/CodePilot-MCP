@@ -13,9 +13,10 @@ const MAX_MEDIA = 200 * 1024 * 1024;
 const MAX_SMALL = 2 * 1024 * 1024;
 const HASH = /^[a-f0-9]{64}$/;
 
-type Config = { project: string; bucket: string; uid: string };
-type FirestoreDoc = { fields: Record<string, unknown>; updateTime?: string };
+export type BbcFirebaseConfig = { project: string; bucket: string; uid: string };
+export type FirestoreDoc = { fields: Record<string, unknown>; updateTime?: string };
 
+type Config = BbcFirebaseConfig;
 function config(): Config {
   const path = join(getDataDirectory(), "firebase-owner.json");
   try {
@@ -58,8 +59,8 @@ async function hashFile(path: string): Promise<string> {
   for await (const chunk of createReadStream(path)) digest.update(chunk as Buffer);
   return digest.digest("hex");
 }
-function checkedFile(path: string, max: number): { path: string; size: number; mtimeMs: number } {
-  const configured=process.env.BBC_LIBRARY_DIRECTORY?.trim();
+function checkedFile(path: string, max: number,libraryRoot?:string): { path: string; size: number; mtimeMs: number } {
+  const configured=libraryRoot??process.env.BBC_LIBRARY_DIRECTORY?.trim();
   const defaultLibrary=process.platform==="darwin"?join(homedir(),"Library","Mobile Documents","com~apple~CloudDocs","英文學習"):null;
   const library=configured||defaultLibrary;
   if(!library)throw new Error("BBC_LIBRARY_DIRECTORY_REQUIRED");
@@ -72,7 +73,7 @@ function checkedFile(path: string, max: number): { path: string; size: number; m
   return { path: target, size: info.size, mtimeMs: info.mtimeMs };
 }
 
-function encodeValue(value: unknown): Record<string, unknown> {
+export function encodeValue(value: unknown): Record<string, unknown> {
   if (value === null) return { nullValue: null };
   if (typeof value === "string") return { stringValue: value };
   if (typeof value === "boolean") return { booleanValue: value };
@@ -91,7 +92,7 @@ function decodeValue(value: Record<string, any>): unknown {
   if (value.arrayValue?.values) return value.arrayValue.values.map(decodeValue);
   throw new Error("BBC_FIREBASE_REMOTE_FIELD_INVALID");
 }
-function decodeFields(fields: Record<string, Record<string, any>>): Record<string, unknown> { return Object.fromEntries(Object.entries(fields).map(([k, v]) => [k, decodeValue(v)])); }
+export function decodeFields(fields: Record<string, Record<string, any>>): Record<string, unknown> { return Object.fromEntries(Object.entries(fields).map(([k, v]) => [k, decodeValue(v)])); }
 function canonical(value: any): any {
   if (Array.isArray(value)) return value.map(canonical);
   if (value && typeof value === "object") return Object.fromEntries(Object.keys(value).sort().map(key => [key, canonical(value[key])]));
@@ -102,7 +103,15 @@ function learningDocumentId(path: string): string {
   return hash(Buffer.from(JSON.stringify(["learning-document-v1", canonical(payload)])));
 }
 
-class FirebaseOwnerClient {
+export interface BbcFirebaseClient {
+  readDoc(path:readonly string[]):Promise<FirestoreDoc|null>;
+  listDocs(path:readonly string[]):Promise<Array<{id:string;document:FirestoreDoc}>>;
+  writeDoc(path:readonly string[],fields:Record<string,unknown>,previous:FirestoreDoc|null):Promise<void>;
+  ensureObject(path:string,filePath:string,mime:string,digest:string,size:number,metadata:Record<string,string>):Promise<"uploaded"|"skipped">;
+  verifyObject(path:string,digest:string,size:number,metadata:Record<string,string>):Promise<void>;
+  commit?():Promise<void>;
+}
+class FirebaseOwnerClient implements BbcFirebaseClient {
   constructor(readonly cfg: Config, private readonly accessToken: string) {}
   private firestore(path: readonly string[], params?: Record<string, string>): URL {
     const url = new URL(`https://firestore.googleapis.com/v1/projects/${this.cfg.project}/databases/(default)/documents/${path.map(encodeURIComponent).join("/")}`);
@@ -193,23 +202,23 @@ export type BbcFirebaseSyncResult = { video_id: string; owner_uid: string; mater
 export async function syncBbcJobToFirebase(job: {
   video_id: string; title: string; category: string | null; media_path: string | null; subtitle_path: string | null; learning_content_path: string | null;
   media_hash: string | null; subtitle_hash: string | null; learning_content_hash: string | null; quality_review_status: string | null; checkpoint_json: string;
-}): Promise<BbcFirebaseSyncResult> {
+}, internal?:{cfg:BbcFirebaseConfig;client:BbcFirebaseClient;libraryRoot:string}): Promise<BbcFirebaseSyncResult> {
   if (job.quality_review_status !== "PASSED") throw new Error("BBC_FIREBASE_QUALITY_REVIEW_REQUIRED");
   const checkpoint = JSON.parse(job.checkpoint_json) as Record<string, unknown>;
   const gate = checkpoint.quality_gate as Record<string, unknown> | undefined;
   if (!gate || gate.subtitle_reviewed !== true || gate.learning_reviewed !== true || gate.content_validation !== true) throw new Error("BBC_FIREBASE_QUALITY_GATE_REQUIRED");
   if (!job.media_path || !job.subtitle_path || !job.learning_content_path) throw new Error("BBC_FIREBASE_ARTIFACT_PATHS_INCOMPLETE");
-  const media = checkedFile(job.media_path, MAX_MEDIA), srt = checkedFile(job.subtitle_path, MAX_SMALL), learning = checkedFile(job.learning_content_path, MAX_SMALL);
+  const media = checkedFile(job.media_path, MAX_MEDIA,internal?.libraryRoot), srt = checkedFile(job.subtitle_path, MAX_SMALL,internal?.libraryRoot), learning = checkedFile(job.learning_content_path, MAX_SMALL,internal?.libraryRoot);
   for (const file of [media, srt, learning]) if (!basename(file.path).includes(`[${job.video_id}]`)) throw new Error("BBC_FIREBASE_VIDEO_ID_MISMATCH");
   const extension = extname(media.path).toLowerCase();
   const mediaType = extension === ".m4a" || extension === ".mp4" ? "audio/mp4" : extension === ".mp3" ? "audio/mpeg" : "";
   if (!mediaType) throw new Error("BBC_FIREBASE_MEDIA_TYPE_UNSUPPORTED");
   const nonEnglish = Array.isArray(checkpoint.non_english_cue_indexes) ? checkpoint.non_english_cue_indexes.filter(Number.isSafeInteger) as number[] : [];
-  const verified = await validateBbcArtifacts({ video_id: job.video_id, media_path: media.path, subtitle_path: srt.path, learning_content_path: learning.path, media_hash: job.media_hash, subtitle_hash: job.subtitle_hash, learning_content_hash: job.learning_content_hash, non_english_cues: nonEnglish });
+  const verified = await validateBbcArtifacts({ video_id: job.video_id, media_path: media.path, subtitle_path: srt.path, learning_content_path: learning.path, media_hash: job.media_hash, subtitle_hash: job.subtitle_hash, learning_content_hash: job.learning_content_hash, non_english_cues: nonEnglish },internal?.libraryRoot);
   if (!verified.ok || verified.stale) throw new Error("BBC_FIREBASE_LOCAL_QUALITY_GATE_FAILED");
   if (!job.media_hash || !job.subtitle_hash || !job.learning_content_hash || job.media_hash !== verified.hashes.media || job.subtitle_hash !== verified.hashes.subtitle || job.learning_content_hash !== verified.hashes.learning_content) throw new Error("BBC_FIREBASE_REVIEWED_HASHES_REQUIRED");
-  const cfg = config();
-  const client = new FirebaseOwnerClient(cfg, adminAccessToken());
+  const cfg = internal?.cfg??config();
+  const client:BbcFirebaseClient = internal?.client??new FirebaseOwnerClient(cfg, adminAccessToken());
   const mediaHash = verified.hashes.media!, subtitleHash = verified.hashes.subtitle!, learningHash = verified.hashes.learning_content!;
   const mediaBytes = media.size, subtitleBytes = srt.size, learningBytes = learning.size;
   const uid = cfg.uid, materialId = `bbc_${job.video_id}`, assetId = `bbc_${job.video_id}_${mediaHash.slice(0, 20)}`;
@@ -257,6 +266,7 @@ export async function syncBbcJobToFirebase(job: {
   const currentLearning = await client.readDoc(learningRef);
   if (!currentLearning || Object.entries(learningManifest).some(([k, v]) => currentLearning.fields[k] !== v)) await client.writeDoc(learningRef, learningManifest, currentLearning);
 
+  if(client.commit)await client.commit();
   const checks: Record<string, string> = {};
   for (const [label, path, digest, size, metadata] of [["media", mediaPath, mediaHash, mediaBytes, mediaMeta], ["subtitle", subtitlePath, subtitleHash, subtitleBytes, subtitleMeta], ["learning_content", learningPath, learningHash, learningBytes, learningMeta]] as const) {
     await client.verifyObject(path, digest, size, Object.fromEntries(Object.entries(metadata).filter(([key]) => !["opId", "payloadHash"].includes(key))));
@@ -282,7 +292,7 @@ export async function syncBbcJobToFirebase(job: {
   return { video_id: job.video_id, owner_uid: uid, material_id: materialId, uploaded, skipped, readback: checks, firebase_sync_status: "VERIFIED" };
 }
 
-async function publishCategory(client: FirebaseOwnerClient, collection: string[], uid: string, rawCategory: string | null): Promise<string | null> {
+async function publishCategory(client: BbcFirebaseClient, collection: string[], uid: string, rawCategory: string | null): Promise<string | null> {
   const category = rawCategory?.trim();
   if (!category) return null;
   if (category.length > 80 || /[\u0000-\u001f]/u.test(category)) throw new Error("BBC_FIREBASE_CATEGORY_INVALID");
@@ -293,7 +303,7 @@ async function publishCategory(client: FirebaseOwnerClient, collection: string[]
   return folderId;
 }
 
-async function publishLibraryChange(client: FirebaseOwnerClient, collection: string[], uid: string, field: string, id: string, value: string): Promise<void> {
+async function publishLibraryChange(client: BbcFirebaseClient, collection: string[], uid: string, field: string, id: string, value: string): Promise<void> {
   const path = [...collection, `${field}_${id}`];
   const current = await client.readDoc(path);
   if (current?.fields.ownerId !== undefined && (current.fields.ownerId !== uid || current.fields.field !== field || current.fields.entityId !== id)) throw new Error("BBC_FIREBASE_LIBRARY_INDEX_CONFLICT");

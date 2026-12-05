@@ -1,4 +1,5 @@
 import { validateCommitSubject } from "./commit-policy.js";
+import { verifyCommitGovernance } from "./governance.js";
 import { randomUUID, createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { lstat, mkdir, readFile, realpath, rename, writeFile } from "node:fs/promises";
@@ -299,6 +300,8 @@ export async function applyGitCommit(proposalId: string) {
   if (currentHead(root) !== proposal.head_sha || currentIndexHash(root) !== proposal.index_hash || sha256(currentDiff) !== proposal.diff_hash) throw new Error("GIT_STATE_CHANGED");
   const treeSha = git(root, ["write-tree"]).toString("utf8").trim();
   if (!/^[a-f0-9]{40,64}$/i.test(treeSha) || currentIndexHash(root) !== proposal.index_hash) throw new Error("GIT_STATE_CHANGED");
+  const governance = await verifyCommitGovernance(proposal.project_id, root, proposal.head_sha, treeSha);
+  if (currentHead(root) !== proposal.head_sha || currentIndexHash(root) !== proposal.index_hash) throw new Error("GIT_STATE_CHANGED");
   const commitArgs = ["commit-tree", treeSha];
   if (proposal.head_sha !== "(unborn)") commitArgs.push("-p", proposal.head_sha);
   commitArgs.push("-m", proposal.message);
@@ -308,5 +311,5 @@ export async function applyGitCommit(proposalId: string) {
   git(root, ["update-ref", "HEAD", commitSha, proposal.head_sha === "(unborn)" ? zeroSha : proposal.head_sha]);
   all[index] = { ...proposal, state: "applied" };
   await saveProposals(all);
-  return { status: "committed", project_id: proposal.project_id, proposal_id: proposalId, commit_sha: commitSha, message: proposal.message };
+  return { status: "committed", project_id: proposal.project_id, proposal_id: proposalId, commit_sha: commitSha, message: proposal.message, ...(governance ? { governance } : {}) };
 }
