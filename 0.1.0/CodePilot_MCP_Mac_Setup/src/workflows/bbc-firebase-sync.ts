@@ -196,13 +196,13 @@ class FirebaseOwnerClient implements BbcFirebaseClient {
   }
 }
 
-export type BbcFirebaseSyncResult = { video_id: string; owner_uid: string; material_id: string; uploaded: string[]; skipped: string[]; readback: Record<string, string>; firebase_sync_status: "VERIFIED" };
+export type BbcFirebaseSyncResult = { video_id: string; owner_uid: string; material_id: string; uploaded: string[]; skipped: string[]; readback: Record<string, string>; learning_storage_path?: string; firebase_sync_status: "VERIFIED" };
 
 /** Publishes only fully reviewed, Kit-validated BBC artifacts to the ELP owner namespace. No delete path exists. */
 export async function syncBbcJobToFirebase(job: {
   video_id: string; title: string; category: string | null; media_path: string | null; subtitle_path: string | null; learning_content_path: string | null;
   media_hash: string | null; subtitle_hash: string | null; learning_content_hash: string | null; quality_review_status: string | null; checkpoint_json: string;
-}, internal?:{cfg:BbcFirebaseConfig;client:BbcFirebaseClient;libraryRoot:string}): Promise<BbcFirebaseSyncResult> {
+}, internal?:{cfg:BbcFirebaseConfig;client:BbcFirebaseClient;libraryRoot:string;immutableLearning?:boolean}): Promise<BbcFirebaseSyncResult> {
   if (job.quality_review_status !== "PASSED") throw new Error("BBC_FIREBASE_QUALITY_REVIEW_REQUIRED");
   const checkpoint = JSON.parse(job.checkpoint_json) as Record<string, unknown>;
   const gate = checkpoint.quality_gate as Record<string, unknown> | undefined;
@@ -230,7 +230,7 @@ export async function syncBbcJobToFirebase(job: {
   const subtitlePath = `users/${uid}/subtitles/${materialId}/${subtitleHash}`;
   const subtitleMeta = { ownerId: uid, sha256: subtitleHash };
   (await client.ensureObject(subtitlePath, srt.path, "application/x-subrip", subtitleHash, subtitleBytes, subtitleMeta) === "uploaded" ? uploaded : skipped).push("subtitle");
-  const learningPath = `users/${uid}/learning/${materialId}/current`;
+  const learningPath = `users/${uid}/learning/${materialId}/${internal?.immutableLearning ? learningHash : "current"}`;
   const learningMeta = { ownerId: uid, sha256: learningHash };
   (await client.ensureObject(learningPath, learning.path, "application/json", learningMeta.sha256, learningBytes, learningMeta) === "uploaded" ? uploaded : skipped).push("learning_content");
 
@@ -289,7 +289,7 @@ export async function syncBbcJobToFirebase(job: {
   }
   const finalHashes = { media: await hashFile(media.path), subtitle: await hashFile(srt.path), learning_content: await hashFile(learning.path) };
   if (finalHashes.media !== mediaHash || finalHashes.subtitle !== subtitleHash || finalHashes.learning_content !== learningHash) throw new Error("BBC_FIREBASE_LOCAL_ARTIFACT_CHANGED_AFTER_SYNC");
-  return { video_id: job.video_id, owner_uid: uid, material_id: materialId, uploaded, skipped, readback: checks, firebase_sync_status: "VERIFIED" };
+  return { video_id: job.video_id, owner_uid: uid, material_id: materialId, uploaded, skipped, readback: checks, ...(internal?.immutableLearning ? {learning_storage_path: learningPath} : {}), firebase_sync_status: "VERIFIED" };
 }
 
 async function publishCategory(client: BbcFirebaseClient, collection: string[], uid: string, rawCategory: string | null): Promise<string | null> {

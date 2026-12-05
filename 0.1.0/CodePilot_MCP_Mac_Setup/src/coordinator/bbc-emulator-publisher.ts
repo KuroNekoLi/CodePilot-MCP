@@ -127,7 +127,7 @@ export function createEmulatorBbcPublisher(config:{target:BbcPublisherTarget;fir
       copyFileSync(source,media);copyFileSync(artifacts.get(intent.hashes.subtitle)!,subtitle);copyFileSync(artifacts.get(intent.hashes.learning_content)!,learning);
       const client=new EmulatorClient(intent,firestore,storage,owned);
       owned();
-      const result=await syncBbcJobToFirebase({video_id:intent.video_id,title:intent.title,category:intent.category,media_path:media,subtitle_path:subtitle,learning_content_path:learning,media_hash:intent.hashes.media,subtitle_hash:intent.hashes.subtitle,learning_content_hash:intent.hashes.learning_content,quality_review_status:"PASSED",checkpoint_json:JSON.stringify({quality_gate:{subtitle_reviewed:true,learning_reviewed:true,content_validation:true},non_english_cue_indexes:intent.non_english_cues})},{cfg:target,client,libraryRoot:root});
+      const result=await syncBbcJobToFirebase({video_id:intent.video_id,title:intent.title,category:intent.category,media_path:media,subtitle_path:subtitle,learning_content_path:learning,media_hash:intent.hashes.media,subtitle_hash:intent.hashes.subtitle,learning_content_hash:intent.hashes.learning_content,quality_review_status:"PASSED",checkpoint_json:JSON.stringify({quality_gate:{subtitle_reviewed:true,learning_reviewed:true,content_validation:true},non_english_cue_indexes:intent.non_english_cues})},{cfg:target,client,libraryRoot:root,immutableLearning:true});
       owned();
       return {...result,publication_generation:intent.generation,manifest_hash:intent.manifest_hash};
     }finally{rmSync(root,{recursive:true,force:true});}

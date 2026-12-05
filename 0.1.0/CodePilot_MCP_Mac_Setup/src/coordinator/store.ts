@@ -581,6 +581,7 @@ export function completeBbcPublication(db:Database.Database,intent:BbcPublicatio
     if(dependency!==intent.manifest_hash||receipt.owner_uid!==intent.target.uid||receipt.publication_generation!==intent.generation||receipt.manifest_hash!==intent.manifest_hash)
       throw new Error("COORDINATOR_BBC_READBACK_MISMATCH");
     assertFirebaseReadback({video_id:job.job_key,category:intent.category,media_hash:hashes.media,subtitle_hash:hashes.subtitle,learning_content_hash:hashes.learning_content},receipt);
+    if(receipt.learning_storage_path!==["users",intent.target.uid,"learning",intent.target.material_id,hashes.learning_content].join("/"))throw new Error("COORDINATOR_BBC_IMMUTABLE_LEARNING_PATH_REQUIRED");
     const digest=hashCanonical(receipt),projection=bbcPublicationProjection(job,digest),rowSha=hashCanonical(projection);
     const saved={...receipt,receipt_sha256:digest};
     const changed=db.prepare("UPDATE coordinator_publications SET state='COMPLETED',receipt_json=?,publisher_owner=NULL,publisher_lease_until_ms=NULL,last_error_code=NULL,updated_at_ms=? WHERE publication_id=? AND state='PUBLISHING' AND publisher_owner=?").run(JSON.stringify(saved),now,intent.publication_id,intent.publisher_owner).changes;

@@ -69,6 +69,19 @@ try{
   assert.equal(Object.keys(result.job.checkpoint.firebase_sync_receipt.readback).length,11);
   assert.equal(result.job.checkpoint.firebase_sync_receipt.uploaded.length,0);
   assert.equal(result.job.checkpoint.firebase_sync_receipt.skipped.length,3);
+  const learningPath=["users",target.uid,"learning","bbc_"+fixture.video_id,hashes.learning_content].join("/");
+  assert.equal(result.job.checkpoint.firebase_sync_receipt.learning_storage_path,learningPath);
+  const firestoreBase="http://"+process.env.FIRESTORE_EMULATOR_HOST+"/v1/projects/"+target.project+"/databases/(default)/documents/";
+  const pointer=await fetch(firestoreBase+"users/"+target.uid+"/materials/bbc_"+fixture.video_id+"/learningDocuments/current",{headers:{authorization:"Bearer owner"}});
+  assert.equal(pointer.status,200);
+  assert.equal((await pointer.json()).fields.storagePath.stringValue,learningPath);
+  const storageBase="http://"+process.env.FIREBASE_STORAGE_EMULATOR_HOST+"/storage/v1/b/"+target.bucket+"/o/";
+  const current=await fetch(storageBase+encodeURIComponent(learningPath.replace(hashes.learning_content,"current")),{headers:{authorization:"Bearer owner"}});
+  assert.equal(current.status,404);
+  const immutable=await fetch(storageBase+encodeURIComponent(learningPath)+"?alt=media",{headers:{authorization:"Bearer owner"}});
+  assert.equal(immutable.status,200);
+  assert.equal(createHash("sha256").update(Buffer.from(await immutable.arrayBuffer())).digest("hex"),hashes.learning_content);
+
   const csv=await fetch(base+"/admin/jobs/export.csv?workflow_id="+workflow.workflow_id,{headers:{"x-coordinator-admin-token":admin}});
   assert.equal(csv.status,200);assert.ok((await csv.text()).includes(result.job.checkpoint.final_verification_receipt.firebase_sync_receipt_sha256));
   const repeat=await publish();assert.equal(repeat.status,409);
