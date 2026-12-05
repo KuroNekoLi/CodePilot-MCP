@@ -25,11 +25,11 @@ node scripts/codepilot.mjs cli trust revoke
 node scripts/codepilot.mjs cli trust stop
 ```
 
-The UI opens on a random IPv4 loopback port and expires after 15 minutes. The grant has no chat/session expiration. The owner selects registered projects, verified Postman accounts and native Terminal access, reviews the exact scope, then enables Full Trust using macOS native owner authentication once. Scope changes require a new review/activation. Remote MCP exposes `trust_manage` status/audit/revoke/emergency_stop/local_ui; it cannot enable, expand or resume authority. Emergency Stop is sticky until the local owner explicitly selects a mode again.
+The UI opens on a random IPv4 loopback port and expires after 15 minutes. The grant has no chat/session expiration. The owner selects registered projects, verified Postman accounts and native Terminal access, reviews the exact scope, then enables Full Trust using macOS native owner authentication or Windows local account credential verification once. Scope changes require a new review/activation. Remote MCP exposes `trust_manage` status/audit/revoke/emergency_stop/local_ui; it cannot enable, expand or resume authority. Emergency Stop is sticky until the local owner explicitly selects a mode again.
 
 The UI protects its mutation APIs using a short-lived in-memory bearer token, exact host/origin/loopback checks, JSON requests, a scope review digest and a native owner-presence proof. The token travels in a URL fragment, is removed from browser history, and is never returned to MCP. There are no remote assets or frame embedding. Browser automation alone cannot replace the native owner check. Production has no environment-variable or MCP switch to simulate owner presence. Tests inject a verifier only into their own disposable controller.
 
-The native helper uses Apple's `LocalAuthentication` `deviceOwnerAuthentication` policy; macOS decides which configured methods are available. The current implementation supports Full Trust activation on macOS. Other platforms retain Restricted behavior until an equivalent native owner-verification implementation exists. This does not bypass Screen Recording, Accessibility, Keychain, Git/SSH or provider authentication.
+The native helper uses Apple's `LocalAuthentication` policy on macOS and the Windows credential dialog plus current-user logon verification on Windows. If local verification is unavailable or rejected, activation fails closed. This does not bypass Screen Recording, Accessibility, Keychain, Git/SSH or provider authentication.
 
 ## Scope and persistence
 

@@ -36,22 +36,23 @@ export class GitApprovalQueue {
     };
   }
   async requestWithPolicy(
-    project: string,
+    project: string | null,
     summary: unknown,
     execute: () => Promise<unknown>,
-    record: (project: string, event: string, data: unknown) => Promise<void>,
+    record: (project: string | null, event: string, data: unknown) => Promise<void>,
   ) {
-    const metadata = await getProjectMetadata(project);
-    const decision = centralTrust.decision({
-      project: metadata,
-      domain: "git",
-      operation: "git_write",
-      effect: "write",
-    });
-    if (decision.mode === "full") {
+    const grantId = project === null
+      ? centralTrust.requireGlobalFullTrust().grant_id
+      : centralTrust.decision({
+          project: await getProjectMetadata(project),
+          domain: "git",
+          operation: "git_write",
+          effect: "write",
+        }).grant_id;
+    if (grantId) {
       const data = await execute();
       await record(project, "git_full_trust_applied", {
-        grant_id: decision.grant_id,
+        grant_id: grantId,
       });
       return {
         ok: true,
@@ -61,6 +62,7 @@ export class GitApprovalQueue {
         data,
       };
     }
+    if (project === null) throw Error("TRUST_GLOBAL_FULL_TRUST_REQUIRED");
     return this.request(project, summary, execute);
   }
   show(project: string, id: string) {

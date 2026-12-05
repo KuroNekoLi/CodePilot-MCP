@@ -1,6 +1,10 @@
 # CodePilot Git tools
 
-All actions use `git_manage` and an approved `project_id`. No shell command input is accepted. Read actions work with read-only projects; writes require read/write project registration and a single-use Git App approval. A Postman Always allow grant does not authorize Git operations.
+Use `git_manage` with a repository target. Global Full Trust accepts an absolute `repository_path` for a repository on the host without project registration or `project_id`. On Windows, use a drive-qualified path such as `C:/work/my-repo`. For project access, pass the approved `project_id` and optionally a repository path relative to that project's root. Restricted writes require read/write project access and a single-use Git App approval. Full Trust writes use the preview and apply flow.
+
+```json
+{"action":"status","repository_path":"C:/work/my-repo"}
+```
 
 ## Read actions
 
@@ -39,7 +43,7 @@ The shared runtime validates the subject during preview and again during apply, 
 
 Stage: `stage_preview` with paths; `stage_apply` with proposal_id. Commit: `commit_preview` with message; `commit_apply` with proposal_id. Existing CLI stage/commit remains a troubleshooting fallback.
 
-Other operations: `operation_preview` with an operation and the parameters below, followed by `operation_apply` with the returned proposal_id. Apply only creates a pending card. The person reviews the exact target and chooses **允許並執行** or **拒絕**. The App records the decision, executes once, and returns context so the chat can verify status without repeating a write. Proposals expire after ten minutes; a restarted server needs a new card. Changes to HEAD, branch refs, index, tracked worktree, status or configured remote destinations invalidate the reviewed operation. A native Git failure may have changed partial state (for example a fetch); inspect status before a new proposal.
+Other operations use `operation_preview` with an operation and the parameters below, followed by `operation_apply` with the returned proposal ID. Repeat the same target for preview and apply. An absolute path preview is tied to the resolved repository, its Git directory and the active grant revision. In Restricted mode, apply creates a pending card where the person chooses **允許並執行** or **拒絕**. Proposals expire after ten minutes. Changes to HEAD, branch refs, index, tracked worktree, status or configured remote destinations invalidate the reviewed operation. A native Git failure may have changed partial state (for example a fetch). Inspect status before a new proposal.
 
 | operation | Parameters | Behavior |
 |---|---|---|

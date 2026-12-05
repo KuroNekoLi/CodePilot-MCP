@@ -9,12 +9,18 @@ export type OwnerProof = { readonly kind: "native_local_owner" };
 export class LocalOwnerVerifier {
   constructor(
     private readonly authenticate: () => Promise<boolean> = async () => {
-      if (process.platform !== "darwin")
+      if (process.platform !== "darwin" && process.platform !== "win32")
         throw Error("TRUST_NATIVE_AUTH_PLATFORM_UNSUPPORTED");
       try {
+        const executable = process.platform === "win32"
+          ? "powershell.exe"
+          : fileURLToPath(new URL("../local-owner-auth", import.meta.url));
+        const args = process.platform === "win32"
+          ? ["-NoLogo", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", fileURLToPath(new URL("../../native/local-owner-auth-windows.ps1", import.meta.url)), "-Authenticate"]
+          : ["--authenticate"];
         const out = await exec(
-          fileURLToPath(new URL("../local-owner-auth", import.meta.url)),
-          ["--authenticate"],
+          executable,
+          args,
           { env: getDefaultEnvironment(), timeout: 120000, maxBuffer: 2000 },
         );
         return JSON.parse(out.stdout).ok === true;

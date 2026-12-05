@@ -1,18 +1,23 @@
 import { validateCommitSubject } from "./commit-policy.js";
 import { randomUUID, createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
+import { realpathSync } from "node:fs";
 import { lstat, mkdir, readFile, realpath, rename, writeFile } from "node:fs/promises";
-import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
+import { dirname, isAbsolute, parse, relative, resolve, sep } from "node:path";
 import { createPatch } from "diff";
 import { getDataDirectory } from "../storage.js";
 import { getApprovedProject, requireProjectWriteAccess } from "../workspace/registry.js";
+import { centralTrust } from "../trust/manager.js";
 
 type StageFile = { path: string; expected_hash: string | null; mode: "100644" | "100755" | "delete" };
-type GitProposal = {
+export type GitProposalTarget = {
+  project_id: string | null;
+  repository_path?: string;
+  repository_binding?: { root: string; git_dir: string; revision: number };
+};
+type GitProposal = GitProposalTarget & {
   proposal_id: string;
   kind: "stage" | "commit";
-  project_id: string;
-  repository_path?: string;
   created_at: string;
   head_sha: string;
   index_hash: string;
@@ -80,19 +85,28 @@ function within(root: string, candidate: string): boolean {
   return rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
 }
 
-export async function projectRoot(projectId: string, repositoryPath = "."): Promise<string> {
-  const project = await getApprovedProject(projectId);
-  const root = await realpath(project.canonical_root);
-  if (root !== project.canonical_root) throw new Error("PROJECT_ROOT_MISMATCH");
-  if (!repositoryPath || isAbsolute(repositoryPath) || repositoryPath.includes("\\") || repositoryPath.split("/").some((part) => part === ".." || part === "")) {
-    if (repositoryPath !== ".") throw new Error("GIT_REPOSITORY_PATH_INVALID");
+export async function projectRoot(projectId: string | null, repositoryPath = "."): Promise<string> {
+  const absolute = isAbsolute(repositoryPath);
+  let root: string | undefined;
+  if (absolute) {
+    centralTrust.requireGlobalFullTrust();
+    if (process.platform === "win32" && parse(repositoryPath).root.length <= 1)
+      throw new Error("GIT_REPOSITORY_PATH_INVALID");
+    if (projectId !== null) await getApprovedProject(projectId);
+  } else {
+    if (projectId === null) throw new Error("GIT_ABSOLUTE_REPOSITORY_PATH_REQUIRED");
+    if (repositoryPath.includes("\\") || repositoryPath.split("/").some(part => part === ".." || part === ""))
+      throw new Error("GIT_REPOSITORY_PATH_INVALID");
+    root = (await getApprovedProject(projectId)).canonical_root;
   }
   let candidate: string;
-  try { candidate = await realpath(resolve(root, repositoryPath)); }
+  try { candidate = await realpath(root === undefined ? repositoryPath : resolve(root, repositoryPath)); }
   catch { throw new Error("GIT_REPOSITORY_PATH_INVALID"); }
-  if (!within(root, candidate)) throw new Error("GIT_REPOSITORY_OUTSIDE_PROJECT");
+  if (root !== undefined && !within(root, candidate)) throw new Error("GIT_REPOSITORY_OUTSIDE_PROJECT");
+  if (absolute) centralTrust.requireGlobalFullTrust();
   try {
-    const gitRoot = await realpath(git(candidate, ["rev-parse", "--show-toplevel"]).toString("utf8").trim());
+    const rootOption = absolute && isBareRepository(candidate) ? "--absolute-git-dir" : "--show-toplevel";
+    const gitRoot = await realpath(git(candidate, ["rev-parse", rootOption]).toString("utf8").replace(/\r?\n$/, ""));
     if (gitRoot !== candidate) throw new Error("GIT_ROOT_MISMATCH");
   }
   catch (error) {
@@ -102,14 +116,55 @@ export async function projectRoot(projectId: string, repositoryPath = "."): Prom
   return candidate;
 }
 
+export function isBareRepository(root: string): boolean {
+  return git(root, ["rev-parse", "--is-bare-repository"]).toString("utf8").trim() === "true";
+}
+
+export function gitProposalTarget(projectId: string | null, repositoryPath: string, root: string): GitProposalTarget {
+  const target = { project_id: projectId, repository_path: repositoryPath };
+  if (!isAbsolute(repositoryPath)) return target;
+  const { revision } = centralTrust.requireGlobalFullTrust();
+  const gitDir = realpathSync(git(root, ["rev-parse", "--absolute-git-dir"]).toString("utf8").replace(/\r?\n$/, ""));
+  return { ...target, repository_binding: { root, git_dir: gitDir, revision } };
+}
+
+export function assertGitProposalAuthority(target: GitProposalTarget): void {
+  if (!isAbsolute(target.repository_path ?? ".")) return;
+  const { revision } = centralTrust.requireGlobalFullTrust();
+  if (target.repository_binding?.revision !== revision) throw new Error("TRUST_AUTHORIZATION_CHANGED");
+}
+
+export async function gitProposalRoot(target: GitProposalTarget): Promise<string> {
+  assertGitProposalAuthority(target);
+  const root = await projectRoot(target.project_id, target.repository_path);
+  assertGitProposalAuthority(target);
+  if (target.repository_binding) {
+    const gitDir = realpathSync(git(root, ["rev-parse", "--absolute-git-dir"]).toString("utf8").replace(/\r?\n$/, ""));
+    if (root !== target.repository_binding.root || gitDir !== target.repository_binding.git_dir)
+      throw new Error("GIT_REPOSITORY_MISMATCH");
+  }
+  return root;
+}
+
+export async function requireGitWriteAccess(projectId: string | null): Promise<void> {
+  if (projectId === null) centralTrust.requireGlobalFullTrust();
+  else await requireProjectWriteAccess(projectId);
+}
+
 export function currentHead(root: string): string {
   try { return git(root, ["rev-parse", "--verify", "HEAD"]).toString("utf8").trim(); }
   catch (error) { if (error instanceof Error && /needed a single revision|unknown revision|not a valid object name/i.test(error.message)) return "(unborn)"; throw error; }
 }
 export function currentIndexHash(root: string): string { return sha256(git(root, ["ls-files", "--stage", "-z"])); }
 
-export async function gitStatus(projectId: string, repositoryPath = ".") {
+export async function gitStatus(projectId: string | null, repositoryPath = ".") {
   const root = await projectRoot(projectId, repositoryPath);
+  if (isAbsolute(repositoryPath) && isBareRepository(root)) {
+    let branch = "(detached)";
+    try { branch = git(root, ["symbolic-ref", "--short", "HEAD"]).toString("utf8").trim(); }
+    catch { /* A bare repository can also have a detached HEAD. */ }
+    return { project_id: projectId, branch, files: [], head_sha: currentHead(root), truncated: false, bare: true };
+  }
   const raw = git(root, ["status", "--porcelain=v1", "--branch", "--untracked-files=all", "-z"]).toString("utf8");
   const records = raw.split("\0").filter(Boolean);
   const branch = records[0]?.startsWith("## ") ? clean(records.shift()!.slice(3)) : "(unknown)";
@@ -118,8 +173,9 @@ export async function gitStatus(projectId: string, repositoryPath = ".") {
   return { project_id: projectId, branch, files: all.slice(0,500), head_sha: currentHead(root), truncated: all.length > 500 };
 }
 
-export async function gitDiff(projectId: string, repositoryPath = ".") {
+export async function gitDiff(projectId: string | null, repositoryPath = ".") {
   const root = await projectRoot(projectId, repositoryPath);
+  if (isAbsolute(repositoryPath) && isBareRepository(root)) throw new Error("GIT_WORKTREE_REQUIRED");
   const unstaged = clean(git(root, ["diff", "--no-ext-diff", "--no-textconv", "--unified=3", "--"]).toString("utf8"));
   const staged = clean(git(root, ["diff", "--cached", "--no-ext-diff", "--no-textconv", "--unified=3", "--"]).toString("utf8"));
   checkDiff(unstaged + staged);
@@ -185,9 +241,11 @@ async function stageFilePreview(root: string, path: string): Promise<{ file: Sta
   return { file: { path: normalized, expected_hash: current ? sha256(current) : null, mode: current ? mode ?? "100644" : "delete" }, diff };
 }
 
-export async function previewGitStage(projectId: string, paths: string[], repositoryPath = ".") {
+export async function previewGitStage(projectId: string | null, paths: string[], repositoryPath = ".") {
   if (!paths.length || paths.length > 100) throw new Error("GIT_STAGE_PATH_COUNT_INVALID");
   const root = await projectRoot(projectId, repositoryPath);
+  if (isAbsolute(repositoryPath) && isBareRepository(root)) throw new Error("GIT_WORKTREE_REQUIRED");
+  const target = gitProposalTarget(projectId, repositoryPath, root);
   const files: StageFile[] = [];
   const diffs: string[] = [];
   const seen = new Set<string>();
@@ -201,7 +259,7 @@ export async function previewGitStage(projectId: string, paths: string[], reposi
   }
   const diff = diffs.join("\n");
   checkDiff(diff);
-  const proposal: GitProposal = { proposal_id: `stage_${randomUUID().replaceAll("-", "")}`, kind: "stage", project_id: projectId, repository_path: repositoryPath, created_at: new Date().toISOString(), head_sha: currentHead(root), index_hash: currentIndexHash(root), state: "pending_approval", files };
+  const proposal: GitProposal = { ...target, proposal_id: `stage_${randomUUID().replaceAll("-", "")}`, kind: "stage", created_at: new Date().toISOString(), head_sha: currentHead(root), index_hash: currentIndexHash(root), state: "pending_approval", files };
   const all = await readProposals();
   all.push(proposal);
   await saveProposals(all);
@@ -212,7 +270,7 @@ export async function getGitStagePreview(proposalId: string) {
   const proposal = (await readProposals()).find((item) => item.proposal_id === proposalId && item.kind === "stage");
   if (!proposal || proposal.state !== "pending_approval" || !proposal.files) throw new Error("GIT_STAGE_NOT_PENDING");
   assertFresh(proposal);
-  const root = await projectRoot(proposal.project_id, proposal.repository_path);
+  const root = await gitProposalRoot(proposal);
   if (currentHead(root) !== proposal.head_sha || currentIndexHash(root) !== proposal.index_hash) throw new Error("GIT_STATE_CHANGED");
   const diffs: string[] = [];
   for (const file of proposal.files) {
@@ -231,8 +289,8 @@ export async function applyGitStage(proposalId: string) {
   const proposal = all[index];
   if (!proposal || proposal.state !== "pending_approval" || !proposal.files) throw new Error("GIT_STAGE_NOT_PENDING");
   assertFresh(proposal);
-  await requireProjectWriteAccess(proposal.project_id);
-  const root = await projectRoot(proposal.project_id, proposal.repository_path);
+  await requireGitWriteAccess(proposal.project_id);
+  const root = await gitProposalRoot(proposal);
   if (currentHead(root) !== proposal.head_sha || currentIndexHash(root) !== proposal.index_hash) throw new Error("GIT_STATE_CHANGED");
   const indexLines: Buffer[] = [];
   for (const file of proposal.files) {
@@ -246,10 +304,12 @@ export async function applyGitStage(proposalId: string) {
     }
     const bytes = await readFile(resolve(root, file.path));
     if (sha256(bytes) !== file.expected_hash) throw new Error("GIT_WORKTREE_CHANGED");
+    assertGitProposalAuthority(proposal);
     const blob = git(root, ["hash-object", "-w", "--stdin"], bytes).toString("utf8").trim();
     if (!/^[a-f0-9]{40,64}$/i.test(blob)) throw new Error("GIT_BLOB_FAILED");
     indexLines.push(Buffer.from(`${file.mode} ${blob}\t${file.path}\0`, "utf8"));
   }
+  assertGitProposalAuthority(proposal);
   git(root, ["update-index", "--add", "-z", "--index-info"], Buffer.concat(indexLines));
   all[index] = { ...proposal, state: "applied" };
   await saveProposals(all);
@@ -261,9 +321,11 @@ function validateCommitMessage(message: string): void {
   validateCommitSubject(message);
 }
 
-export async function previewGitCommit(projectId: string, message: string, repositoryPath = ".") {
+export async function previewGitCommit(projectId: string | null, message: string, repositoryPath = ".") {
   validateCommitMessage(message);
   const root = await projectRoot(projectId, repositoryPath);
+  if (isAbsolute(repositoryPath) && isBareRepository(root)) throw new Error("GIT_WORKTREE_REQUIRED");
+  const target = gitProposalTarget(projectId, repositoryPath, root);
   const diff = clean(git(root, ["diff", "--cached", "--binary", "--no-ext-diff", "--no-textconv", "--unified=3"]).toString("utf8"));
   if (!diff.trim()) throw new Error("GIT_INDEX_EMPTY");
   const numstat = git(root, ["diff", "--cached", "--numstat", "-z"]).toString("utf8");
@@ -271,7 +333,7 @@ export async function previewGitCommit(projectId: string, message: string, repos
   checkDiff(diff);
   const indexHash = currentIndexHash(root);
   const paths = git(root, ["diff", "--cached", "--name-only", "-z"]).toString("utf8").split("\0").filter(Boolean).map(clean);
-  const proposal: GitProposal = { proposal_id: `commit_${randomUUID().replaceAll("-", "")}`, kind: "commit", project_id: projectId, repository_path: repositoryPath, created_at: new Date().toISOString(), head_sha: currentHead(root), index_hash: indexHash, state: "pending_approval", diff, diff_hash: sha256(diff), message, paths };
+  const proposal: GitProposal = { ...target, proposal_id: `commit_${randomUUID().replaceAll("-", "")}`, kind: "commit", created_at: new Date().toISOString(), head_sha: currentHead(root), index_hash: indexHash, state: "pending_approval", diff, diff_hash: sha256(diff), message, paths };
   const all = await readProposals();
   all.push(proposal);
   await saveProposals(all);
@@ -293,8 +355,8 @@ export async function applyGitCommit(proposalId: string) {
   if (!proposal || proposal.state !== "pending_approval" || !proposal.message || !proposal.diff_hash) throw new Error("GIT_COMMIT_NOT_PENDING");
   assertFresh(proposal);
   validateCommitMessage(proposal.message);
-  await requireProjectWriteAccess(proposal.project_id);
-  const root = await projectRoot(proposal.project_id, proposal.repository_path);
+  await requireGitWriteAccess(proposal.project_id);
+  const root = await gitProposalRoot(proposal);
   const currentDiff = clean(git(root, ["diff", "--cached", "--binary", "--no-ext-diff", "--no-textconv", "--unified=3"]).toString("utf8"));
   if (currentHead(root) !== proposal.head_sha || currentIndexHash(root) !== proposal.index_hash || sha256(currentDiff) !== proposal.diff_hash) throw new Error("GIT_STATE_CHANGED");
   const treeSha = git(root, ["write-tree"]).toString("utf8").trim();
@@ -305,6 +367,7 @@ export async function applyGitCommit(proposalId: string) {
   const commitSha = git(root, commitArgs).toString("utf8").trim();
   if (!/^[a-f0-9]{40,64}$/i.test(commitSha)) throw new Error("GIT_COMMIT_FAILED");
   const zeroSha = "0".repeat(git(root, ["rev-parse", "--show-object-format"]).toString("utf8").trim() === "sha256" ? 64 : 40);
+  assertGitProposalAuthority(proposal);
   git(root, ["update-ref", "HEAD", commitSha, proposal.head_sha === "(unborn)" ? zeroSha : proposal.head_sha]);
   all[index] = { ...proposal, state: "applied" };
   await saveProposals(all);

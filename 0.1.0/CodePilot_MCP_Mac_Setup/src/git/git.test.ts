@@ -1,14 +1,16 @@
 import {validateCommitSubject, COMMIT_MESSAGE_INSTRUCTIONS} from './commit-policy.js';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {mkdtemp,mkdir,writeFile,readFile,rm,rename} from 'node:fs/promises';
+import {mkdtemp,mkdir,writeFile,readFile,rm,rename,symlink,unlink} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {resolve} from 'node:path';
 import {execFileSync} from 'node:child_process';
 import {Script} from 'node:vm';
 import {Client} from '@modelcontextprotocol/client';
 import {StdioClientTransport} from '@modelcontextprotocol/client/stdio';
-import {requestProjectRegistration,approveProjectRegistration} from '../workspace/registry.js';
+import {requestProjectRegistration,approveProjectRegistration,getProjectMetadata} from '../workspace/registry.js';
+import {centralTrust} from '../trust/manager.js';
+import {LocalOwnerVerifier} from '../trust/owner.js';
 import {gitLog,gitShow,gitCompare,gitFile,gitBlame} from './inspect.js';
 import {gitStatus,previewGitStage,applyGitStage,previewGitCommit,getGitCommitPreview,applyGitCommit} from './workflow.js';
 import {previewGitOperation,applyGitOperation} from './operations.js';
@@ -16,6 +18,91 @@ import {previewGitOperation,applyGitOperation} from './operations.js';
 const command=(root:string,...args:string[])=>execFileSync('git',['-C',root,...args],{encoding:'utf8',stdio:['ignore','pipe','pipe']}).trim();
 async function fixture(){const dir=await mkdtemp(resolve(tmpdir(),'codepilot-git-'));const previous=process.env.CODEPILOT_DATA_DIR;process.env.CODEPILOT_DATA_DIR=resolve(dir,'data');const root=resolve(dir,'repo');await mkdir(root);command(root,'init','-b','main');command(root,'config','user.name','Test Author');command(root,'config','user.email','test@example.test');const r=await requestProjectRegistration(root);const p=await approveProjectRegistration(r.request_id,'read_write');return {dir,root,id:p.project_id,close:async()=>{if(previous===undefined)delete process.env.CODEPILOT_DATA_DIR;else process.env.CODEPILOT_DATA_DIR=previous;await rm(dir,{recursive:true,force:true});}};}
 async function commit(root:string,message:string){command(root,'add','--all');command(root,'commit','-m',message);return command(root,'rev-parse','HEAD');}
+
+test('MCP global Full Trust reads and writes unregistered repositories by absolute path', async () => {
+ const f = await fixture();
+ const client = new Client({name:'global-git-test',version:'1'});
+ try {
+  const repositoryPath = resolve(f.dir, 'unregistered repo');
+  await mkdir(repositoryPath);
+  command(repositoryPath, 'init', '-b', 'main');
+  command(repositoryPath, 'config', 'user.name', 'Test Author');
+  command(repositoryPath, 'config', 'user.email', 'test@example.test');
+  await writeFile(resolve(repositoryPath, 'a.txt'), 'first\n');
+  await commit(repositoryPath, 'initial commit');
+  await client.connect(new StdioClientTransport({
+   command: process.execPath,
+   args: [resolve('dist/index.js')],
+   env: {...process.env as Record<string, string>, CODEPILOT_DATA_DIR: process.env.CODEPILOT_DATA_DIR!},
+   stderr: 'pipe',
+  }));
+  const call = (action: string, args: Record<string, unknown> = {}) =>
+   client.callTool({name:'git_manage',arguments:{action,repository_path:repositoryPath,...args}});
+  const previewId = async (action: string, args: Record<string, unknown>) => {
+   const result = await call(action, args);
+   assert.equal(result.isError, undefined, JSON.stringify(result.structuredContent));
+   return (result.structuredContent as { data: { proposal_id: string } }).data.proposal_id;
+  };
+  const errorCode = (result: Awaited<ReturnType<typeof call>>) =>
+   (result.structuredContent as {error: {code: string}}).error.code;
+  const owner = () => new LocalOwnerVerifier(async () => true).verify();
+  const project = await getProjectMetadata(f.id);
+  const enableGlobal = async () => centralTrust.enableFull({
+   global: true, projects: [], postman_accounts: [], adapters: [],
+   terminal: 'native_commands', browser_origins: '*', desktop_apps: '*',
+  }, await owner());
+
+  assert.equal(errorCode(await call('status')), 'TRUST_GLOBAL_FULL_TRUST_REQUIRED');
+  await centralTrust.enableFull({
+   projects: [{project_id:f.id,canonical_root:project.canonical_root,approval_id:project.approval_id}],
+   postman_accounts: [], adapters: [],
+   terminal: 'registered_commands', browser_origins: '*', desktop_apps: '*',
+  }, await owner());
+  assert.equal(errorCode(await call('status', {project_id:f.id})), 'TRUST_GLOBAL_FULL_TRUST_REQUIRED');
+  await enableGlobal();
+  const status = await call('status');
+  assert.equal(status.isError, undefined);
+  const statusData = status.structuredContent as {project_id: string | null; repository_path: string};
+  assert.equal(statusData.project_id, null);
+  assert.equal(statusData.repository_path, repositoryPath);
+  assert.equal(errorCode(await call('status', {repository_path:'.'})), 'GIT_ABSOLUTE_REPOSITORY_PATH_REQUIRED');
+
+  await writeFile(resolve(repositoryPath, 'a.txt'), 'second\n');
+  const stage = await previewId('stage_preview', {paths:['a.txt']});
+  assert.equal((await call('stage_apply', {proposal_id:stage})).isError, undefined);
+  assert.equal(command(repositoryPath, 'diff', '--cached', '--name-only'), 'a.txt');
+  const commitId = await previewId('commit_preview', {message:'fix: 更新測試內容'});
+  assert.equal((await call('commit_apply', {proposal_id:commitId})).isError, undefined);
+  assert.equal(command(repositoryPath, 'log', '-1', '--format=%s'), 'fix: 更新測試內容');
+
+  const bareRoot = resolve(f.dir, 'bare.git');
+  command(f.dir, 'clone', '--bare', repositoryPath, bareRoot);
+  const bare = await call('status', {repository_path:bareRoot});
+  assert.equal((bare.structuredContent as {data: {bare:boolean}}).data.bare, true);
+  const branch = await previewId('operation_preview', {operation:'branch_create',name:'global-branch',repository_path:bareRoot});
+  assert.equal(errorCode(await call('operation_apply', {proposal_id:branch})), 'GIT_REPOSITORY_MISMATCH');
+  assert.equal((await call('operation_apply', {proposal_id:branch,repository_path:bareRoot})).isError, undefined);
+  assert.ok(command(bareRoot, 'branch', '--list', 'global-branch'));
+
+  const alias = resolve(f.dir, 'repo alias');
+  await symlink(repositoryPath, alias, 'junction');
+  const rebound = await previewId('operation_preview', {operation:'branch_create',name:'rebound',repository_path:alias});
+  await unlink(alias);
+  await symlink(bareRoot, alias, 'junction');
+  assert.equal(errorCode(await call('operation_apply', {proposal_id:rebound,repository_path:alias})), 'GIT_REPOSITORY_MISMATCH');
+  assert.equal(command(bareRoot, 'branch', '--list', 'rebound'), '');
+
+  const stale = await previewId('operation_preview', {operation:'branch_create',name:'stale'});
+  centralTrust.revoke();
+  assert.equal(errorCode(await call('operation_apply', {proposal_id:stale})), 'TRUST_GLOBAL_FULL_TRUST_REQUIRED');
+  await enableGlobal();
+  assert.equal(errorCode(await call('operation_apply', {proposal_id:stale})), 'TRUST_AUTHORIZATION_CHANGED');
+  assert.equal(command(repositoryPath, 'branch', '--list', 'stale'), '');
+ } finally {
+  await client.close();
+  await f.close();
+ }
+});
 
 test('history includes complete metadata, root/merge parents, renamed/deleted files and reconstructable full diff',async()=>{
  const f=await fixture();try{

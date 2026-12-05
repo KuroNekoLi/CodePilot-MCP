@@ -78,6 +78,12 @@ export class CentralTrustManager {
       throw Error("TRUST_SCOPE_DENIED");
     return true;
   }
+  requireGlobalFullTrust() {
+    const state = this.assertRunning();
+    if (state.mode !== "full" || state.grant?.scope.global !== true)
+      throw Error("TRUST_GLOBAL_FULL_TRUST_REQUIRED");
+    return { revision: state.revision, grant_id: state.grant.id };
+  }
   decision(request: TrustRequest) {
     try {
       return this.evaluateDecision(request);

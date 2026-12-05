@@ -1,11 +1,13 @@
 import { applyGitStage, applyGitCommit } from "./workflow.js";
 import { applyGitOperation } from "./operations.js";
 import { centralTrust } from "../trust/manager.js";
-const [kind, project, id] = process.argv.slice(2);
+const [kind, projectArg, id] = process.argv.slice(2);
 try {
-  if (!project || !id || !["stage", "commit", "operation"].includes(kind ?? ""))
+  if (projectArg === undefined || !id || !["stage", "commit", "operation"].includes(kind ?? ""))
     throw Error("GIT_WORKER_ARGUMENTS_INVALID");
+  const project = projectArg || null;
   centralTrust.assertRunning();
+  if (project === null) centralTrust.requireGlobalFullTrust();
   const data =
     kind === "stage"
       ? await applyGitStage(id)

@@ -230,7 +230,7 @@ export async function startTrustUi(
           const scope = await snapshot(selected);
           if (hash(scope) !== selected.scope_digest)
             throw Error("TRUST_SCOPE_CHANGED");
-          const proof = await owner.verify();
+        const proof = await owner.verify();
           const fresh = await snapshot(selected);
           if (hash(fresh) !== selected.scope_digest)
             throw Error("TRUST_SCOPE_CHANGED");

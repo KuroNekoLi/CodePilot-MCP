@@ -5,6 +5,10 @@ import { centralTrust } from "./manager.js";
 import type { AdapterManager } from "../mcp-adapters/manager.js";
 import { listProjectMetadata } from "../workspace/registry.js";
 import { fileURLToPath } from "node:url";
+import { startTrustUi } from "./local-ui.js";
+import { spawn } from "node:child_process";
+import { discoverTrustAccounts } from "./connected-accounts.js";
+import { discoverOracleProfile } from "../oracle/profile.js";
 export function registerTrustTools(
   server: McpServer,
   adapters: AdapterManager,
@@ -38,8 +42,14 @@ export function registerTrustTools(
       try {
         let data: unknown;
         if (action === "audit") data = centralTrust.audit(after, limit);
-        else if (action === "local_ui")
+        else if (action === "local_ui") {
+          const ui = await startTrustUi({ accounts: discoverTrustAccounts, oracleProfiles: async () => [await discoverOracleProfile()], onEmergency: stop });
+          if (process.platform === "darwin") spawn("/usr/bin/open", [ui.url], { stdio: "ignore" }).unref();
+          else if (process.platform === "win32") spawn("rundll32.exe", ["url.dll,FileProtocolHandler", ui.url], { stdio: "ignore", windowsHide: true }).unref();
+          else { await ui.close(); throw Error("TRUST_NATIVE_AUTH_PLATFORM_UNSUPPORTED"); }
           data = {
+            opened: true,
+            expires_in_seconds: 900,
             local_command:
               "node " +
               fileURLToPath(
@@ -47,10 +57,13 @@ export function registerTrustTools(
               ) +
               " cli trust ui",
             enable: "requires_local_owner_presence",
-            native_auth:
-              "macOS Touch ID / Apple Watch / user password; never bypassed",
+            native_auth: process.platform === "win32"
+              ? "Windows Hello; native owner presence required, never bypassed"
+              : process.platform === "darwin"
+                ? "macOS Touch ID / Apple Watch / user password; never bypassed"
+                : "Native owner authentication required; never bypassed",
           };
-        else {
+        } else {
           if (action === "revoke") {
             centralTrust.revoke();
             await stop();
