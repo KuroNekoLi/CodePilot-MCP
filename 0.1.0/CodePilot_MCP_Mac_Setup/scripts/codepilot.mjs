@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { createInterface } from 'node:readline/promises';
+import { coordinatorReadiness } from './bbc-coordinator-tunnel.mjs';
 
 export const projectRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const tunnelPattern = /^tunnel_[a-z0-9_]{16,80}$/;
@@ -176,7 +177,7 @@ export function connectRuntime(config, { tunnel, npm, root = projectRoot, env = 
   let key = getKey(config);
   if (!key || /[\r\n\0]/.test(key)) throw new Error('Runtime key unavailable or invalid. The runtime was not stopped.');
   const childEnv = runtimeEnvironment(config, env);
-  if (process.platform === 'darwin' && !childEnv.BBC_WORKFLOW_WORKER_TOKEN) {
+  if (['darwin', 'win32'].includes(process.platform) && (childEnv.BBC_WORKFLOW_COORDINATOR_URL || childEnv.BBC_WORKFLOW_REQUIRE_COORDINATOR === '1') && !childEnv.BBC_WORKFLOW_WORKER_TOKEN) {
     try { childEnv.BBC_WORKFLOW_WORKER_TOKEN = getWorkerKey(); } catch { /* BBC Coordinator is optional until configured. */ }
   }
   // Some tunnel-client callers omit the MCP initialized notification after initialize.
@@ -279,14 +280,21 @@ export async function main(args = process.argv.slice(2)) {
   }
   if (!['key', 'connect', 'update', 'status', 'stop', 'doctor', 'start', 'cli'].includes(action)) throw new Error('Unknown command. Use --help.');
   const bbcDrainGeneration = action==='update' && rest.length===2 && rest[0]==='--bbc-drain-generation' && /^[a-f0-9-]{36}$/.test(rest[1]) ? rest[1] : undefined;
-  if (!bbcDrainGeneration && action !== 'cli' && rest.length && !(action === 'key' && rest.length === 1 && rest[0] === 'postman')) throw new Error('Unexpected arguments. Never pass a literal key on the command line.');
+  if (!bbcDrainGeneration && action !== 'cli' && rest.length && !(action === 'key' && rest.length === 1 && ['postman', 'bbc-worker'].includes(rest[0]))) throw new Error('Unexpected arguments. Never pass a literal key on the command line.');
   const required = !['doctor', 'start', 'cli'].includes(action);
   const config = loadConfig(paths, required);
   if (action === 'doctor') return doctor(paths, config);
   if (action === 'key') return keyAction('save', config, rest[0] || 'runtime');
   const env = runtimeEnvironment(config);
-  if (action === 'start' && process.platform === 'darwin' && !env.BBC_WORKFLOW_WORKER_TOKEN) {
+  if (['start', 'cli'].includes(action) && ['darwin', 'win32'].includes(process.platform) && (env.BBC_WORKFLOW_COORDINATOR_URL || env.BBC_WORKFLOW_REQUIRE_COORDINATOR === '1') && !env.BBC_WORKFLOW_WORKER_TOKEN) {
     try { env.BBC_WORKFLOW_WORKER_TOKEN = keyAction('load', config, 'bbc-worker'); } catch { /* BBC Coordinator is optional until configured. */ }
+  }
+  if (action === 'start' && process.platform === 'darwin') {
+    const readiness = coordinatorReadiness(env);
+    if (readiness !== 'not-configured') {
+      env.BBC_WORKFLOW_REQUIRE_COORDINATOR = '1';
+      console.error(`BBC Coordinator startup readiness: ${readiness}; central authority required.`);
+    }
   }
   if (action === 'start' || action === 'cli') {
     delete env.CONTROL_PLANE_API_KEY;

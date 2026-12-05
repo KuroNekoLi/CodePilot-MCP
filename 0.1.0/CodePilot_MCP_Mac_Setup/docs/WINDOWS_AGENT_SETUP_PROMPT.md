@@ -42,3 +42,5 @@ Official references:
 ## Setup guide
 
 The shared implementation and Windows setup details are in [`CROSS_PLATFORM_SETUP.md`](CROSS_PLATFORM_SETUP.md). The prompt intentionally requires a separate tunnel per concurrently active computer and a locally entered Runtime API key. A live connection also depends on the user's Platform permissions and ChatGPT workspace permissions.
+
+For shared BBC Pipeline work after the Runtime is ready, follow the [Windows BBC 同步接入指引](WINDOWS_BBC_SYNC_GUIDE.md).

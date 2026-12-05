@@ -1,0 +1,93 @@
+# Windows CodePilot — BBC 同步接入指引
+
+目的：讓新的 Windows 電腦使用同一個 VPS Workflow Coordinator，接續 Mac 已遷移的 BBC 任務，不複製舊電腦資料，也不取得 Firebase 發布私密憑證。此文件是 Windows 接入操作指引，並非 Windows 實機通過報告。
+
+## 1. 安裝 Windows Runtime
+
+使用包含本文件與 BBC Worker 憑證修正的 CodePilot 版本（合併至 main 前使用對應分支）。參考 [共用安裝指引](CROSS_PLATFORM_SETUP.md) 與 [Windows Agent Setup Prompt](WINDOWS_AGENT_SETUP_PROMPT.md)，在 Windows 使用獨立的 OpenAI Secure MCP Tunnel、Runtime key、Connector，先完成 hello 及 ready 驗證。
+
+在專案的 `0.1.0/CodePilot_MCP_Mac_Setup` 目錄使用 Node.js 22+、Git、npm；確認 Windows OpenSSH Client、FFmpeg/ffprobe、yt-dlp、實際可用的 ASR 工具與模型、Python 及 ELP Kit/Native Validator（依分配階段）均已準備好。只登錄本機已驗證的 capabilities；缺少原生驗證工具時，將任務保存並交回有該能力的 Worker，不偽造收據。
+
+## 2. 建立 Windows 專屬 SSH 連線
+
+OpenAI Secure MCP Tunnel 是 ChatGPT 到 Windows Gateway 的連線；以下 SSH local forward 是 Windows 到 VPS Coordinator 的另一條連線。
+
+由 VPS 管理者提供既有正式主機、SSH 帳號及已核對的主機金鑰指紋，並核准 Windows 專用公鑰。不可複製 Mac 私鑰，不可公開 Coordinator 18092。用 Windows OpenSSH 在目前帳號下建立專用 key，管理者僅取得公鑰；先用可信渠道核對 VPS host key，將其存入該帳號的 known_hosts。
+
+PowerShell（先替換範例值）：
+
+```powershell
+$VpsHost = 'user@your-approved-vps'
+$Key = Join-Path $env:USERPROFILE '.ssh\codepilot-vps-windows'
+ssh-keygen -t ed25519 -f $Key
+# 完成公鑰授權及 known_hosts 核對後，在獨立終端執行：
+ssh.exe -N -T -i $Key -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o ExitOnForwardFailure=yes -o ServerAliveInterval=30 -o ServerAliveCountMax=3 -L 127.0.0.1:18092:127.0.0.1:18092 $VpsHost
+```
+
+非互動連線需能透過已解鎖的 ssh-agent 或符合本機安全政策的專用身分使用 key。若 SSH 未能認證，修復授權，不關閉 host key 驗證。保持此終端運行；另開 PowerShell：
+
+```powershell
+Invoke-RestMethod http://127.0.0.1:18092/readyz
+```
+
+必須回報 ready。此為連線健康檢查，不等於 Worker 已驗證。Windows 自動重連/登入啟動可日後用 Task Scheduler 實作，本次不宣稱已安裝。Mac LaunchAgent 不適用於 Windows。
+
+## 3. 取得獨立中央 Worker Credential
+
+請 VPS 管理者透過既有受控 Coordinator admin provisioning（`scripts/bbc-coordinator-bootstrap.mjs worker` 或現行正式管理入口）註冊 Windows 專屬 worker_id、device_id、platform=win32 與已確認的 capabilities。注意 bootstrap 腳本從執行機的 OS 取得 platform；若在 Mac/VPS 執行，應使用可指定 Windows platform 的正式 admin 註冊入口，不冒用 Mac 身分。不要把 admin token 發給 Worker。
+
+將一次性 Worker Credential 透過核准安全渠道交給 Windows 使用者，於本機隱藏輸入提示保存：
+
+```powershell
+node scripts/codepilot.mjs key bbc-worker
+```
+
+這是 BBC Worker token，和 OpenAI Runtime key 不同。Windows 透過目前使用者的 DPAPI 加密存放，Launcher 啟動時自動載入。不得貼進 ChatGPT、Git、JSON 或命令參數，也不得讀回輸出至聊天。
+
+## 4. 持久化中央 Authority
+
+修改既有 `%APPDATA%\CodePilotMCP\config.json` 的 env 區段（保留 Tunnel ID、其他現有設定）：
+
+```json
+{
+  "BBC_WORKFLOW_COORDINATOR_URL": "http://127.0.0.1:18092",
+  "BBC_WORKFLOW_WORKER_ID": "<管理者註冊的獨立 Windows Worker ID>",
+  "BBC_WORKFLOW_REQUIRE_COORDINATOR": "1",
+  "BBC_WORKFLOW_ARTIFACT_DIRECTORY": "C:/Users/<使用者>/.codepilot-mcp/bbc-artifacts"
+}
+```
+
+將範例替換為實際絕對路徑。不要設定為 0；中央失聯時必須 fail-closed，禁止回退至本機 CSV/SQLite 或直接 Firebase 發布。保留原 Mac 的 Maintenance/Legacy 設定，不由 Windows 修改。
+
+```powershell
+node scripts/codepilot.mjs doctor
+node scripts/codepilot.mjs connect
+node scripts/codepilot.mjs status
+```
+
+Gateway 重啟後須保持中央配置；確認 process_running、healthy、ready 均為 true。重新連線 Windows Connector 或開新 ChatGPT 對話，確認最新工具包含 publication-prepare/status。
+
+## 5. 首次使用與驗收
+
+在 ChatGPT 選擇 CodePilot MCP - Windows，先要求查詢 BBC 中央狀態（`bbc_news_pipeline action=status`）。必須讀到 authority=vps-coordinator；中央不可用、未認證、Maintenance 中或 schema 過期就停止認領，修復連線後再接續。
+
+確認無誤後，只需輸入「BBC 同步」。每次依 Coordinator 租約認領任務，下載共享 Artifact、驗證 SHA-256、沿用 Checkpoint、定期 Heartbeat，完成原音與字幕／教材語意複核、L5 和 ELP Native Validation。依既有 server-owned Publisher 發布並讀回 Firebase，再由中央更新 COMPLETED/CSV。
+
+不需要 Mac 的 CSV、TXT、SQLite、歷史工作目錄、原始音檔或 Firebase Credential。未遷移完整的歷史任務仍隔離；不得重做已完成的可信工作。Mac 可關機，前提是 Windows 的 SSH、Runtime 與中央共享產物均已就緒。
+
+### 可交給 Windows Agent 的 Prompt
+
+> 使用本 repo 的 Windows CodePilot BBC 同步指引完成新 Worker 接入。先驗證 Windows Runtime、獨立 SSH local forward、中央 Worker ID 與 DPAPI 憑證配置，確認重啟後仍為 vps-coordinator。需要 VPS 管理者授權時列出精確操作，不暴露任何 token 或複製 Mac 金鑰。先查中央狀態，不依賴 Mac 檔案。已取得獨立 Worker 授權及確認中央可用後，執行 BBC 同步：接續一筆可恢復任務，驗證共享 Artifact SHA-256，沿用品質證據並完成剩餘工作。維持 Lease、Fencing、Quality First、Fail-closed；只使用 VPS Publisher。若缺少原生驗證能力，安全交回具能力 Worker。最終回報 Windows Runtime 身分、中央 authority、Job/Checkpoint 恢復證據、必要品質收據與正式 Publication/Readback、中央 CSV；未實測的項目不得宣告通過。
+
+## 6. 常見問題
+
+| 問題 | 處理 |
+|---|---|
+| BBC_COORDINATOR_UNAVAILABLE | 先檢查 SSH 終端、18092 轉發與 readyz；不要反覆認領或回退 Legacy。 |
+| BBC_COORDINATOR_CONFIGURATION_REQUIRED | 檢查持久化 config.json，保留 REQUIRE_COORDINATOR=1。 |
+| BBC_COORDINATOR_WORKER_CREDENTIALS_REQUIRED / 401 | 核對獨立 Worker ID、正式註冊與 DPAPI 保存的 token；必要時由管理者重新核發。 |
+| BBC_MAINTENANCE_DRAINING | 由正式管理入口確認維護狀態，不自行改 SQLite。 |
+| 原生驗證能力缺失 | 保存 Checkpoint，依正式租約流程交給已具能力的 Worker。 |
+| 發布工具未出現 | 更新 Windows Runtime，刷新對應 Windows Connector。 |
+
+正式驗收以實體 Windows 不依賴 Mac 歷史目錄的恢復、品質與遠端讀回證據為準；本文不代表該驗收已完成。

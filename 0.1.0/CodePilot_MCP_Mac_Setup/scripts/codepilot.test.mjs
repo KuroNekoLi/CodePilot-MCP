@@ -62,6 +62,8 @@ test('secret-store commands contain identifiers, never literal credentials', () 
   assert.equal(mac.args.at(-1), tunnelId);
   assert.equal(secretCommand('save', 'postman', 'darwin').args.at(-1), 'postman');
   assert.equal(secretCommand('load', 'bbc-worker', 'darwin').args.at(-1), 'bbc-worker');
+  assert.equal(secretCommand('save', 'bbc-worker', 'win32').args.at(-1), 'bbc-worker');
+  assert.equal(secretCommand('load', 'bbc-worker', 'win32').args.at(-1), 'bbc-worker');
   assert.throws(() => secretCommand('load', '../bad', 'win32'));
 });
 
@@ -125,7 +127,7 @@ test('reconnect builds before stopping, keeps secrets out of args/builds, and re
   assert.ok(!f.calls.some(c => c.args.includes('ci')));
 });
 
-test('BBC Worker Keychain token is passed only to the runtime and excluded from build environment', t => {
+test('BBC Worker OS credential is passed only to the runtime and excluded from build environment', t => {
   const f = fixture(t);
   connectRuntime(config, {
     ...f,
