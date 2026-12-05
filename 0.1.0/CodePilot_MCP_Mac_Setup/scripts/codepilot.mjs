@@ -161,7 +161,7 @@ export function mcpCommand(nodePath = process.execPath, scriptPath = fileURLToPa
   return `${quote(nodePath)} ${quote(scriptPath)} start`;
 }
 
-export function connectRuntime(config, { tunnel, npm, root = projectRoot, env = process.env, execute = run, getKey = loadKey } = {}) {
+export function connectRuntime(config, { tunnel, npm, root = projectRoot, env = process.env, execute = run, getKey = loadKey, bbcDrainGeneration } = {}) {
   validateConfig(config);
   let key = getKey(config);
   if (!key || /[\r\n\0]/.test(key)) throw new Error('Runtime key unavailable or invalid. The runtime was not stopped.');
@@ -197,6 +197,14 @@ export function connectRuntime(config, { tunnel, npm, root = projectRoot, env = 
       const raw = execute(tunnel, ['runtimes', 'status', alias, '--json'], { capture: true, timeout: 15000, env: childEnv });
       status = JSON.parse(raw);
     } catch { status = null; }
+    if (status?.process_running === true && status.tunnel_id && status.tunnel_id !== config.tunnelId) throw new Error('The alias is connected to another Tunnel. Choose a separate alias in config.json.');
+    let reservation;
+    if (bbcDrainGeneration) {
+      if (!status || typeof status.process_running !== 'boolean') throw new Error('BBC deployment requires known runtime status; runtime was not stopped.');
+      reservation = JSON.parse(execute(process.execPath, [join(root,'scripts','bbc-drain-control.mjs'),'reserve',bbcDrainGeneration], {capture:true,env:buildEnv}));
+      if (!reservation.drained || reservation.generation !== bbcDrainGeneration || !reservation.deployment_id) throw new Error('BBC deployment reservation invalid; runtime was not stopped.');
+      console.log(JSON.stringify({bbc_deployment_reservation:reservation.deployment_id,generation:bbcDrainGeneration}));
+    }
     if (status?.process_running === true) {
       if (status.tunnel_id && status.tunnel_id !== config.tunnelId) throw new Error('The alias is connected to another Tunnel. Choose a separate alias in config.json.');
       execute(tunnel, ['runtimes', 'stop', alias], { env: childEnv });
@@ -207,6 +215,7 @@ export function connectRuntime(config, { tunnel, npm, root = projectRoot, env = 
     const ready = JSON.parse(raw);
     console.log(raw);
     if (![ready.process_running, ready.healthy, ready.ready].every(v => v === true)) throw new Error('Runtime started but is not ready. Inspect tunnel-client status before connecting ChatGPT.');
+    if (reservation) execute(process.execPath,[join(root,'scripts','bbc-drain-control.mjs'),'release',bbcDrainGeneration,reservation.deployment_id],{env:buildEnv});
   } finally {
     delete childEnv.CONTROL_PLANE_API_KEY;
     key = '';
@@ -251,11 +260,12 @@ export async function main(args = process.argv.slice(2)) {
   const [action = 'help', ...rest] = args;
   if (action === 'setup') return setup(paths, rest);
   if (['help', '--help', '-h'].includes(action)) {
-    console.log('CodePilot Windows/macOS launcher\nsetup [--tunnel-id ID] | key [postman] | connect | update | status | stop | doctor | start | cli [...args]\nSecrets are accepted only through local hidden prompts or process environment.');
+    console.log('CodePilot Windows/macOS launcher\nsetup [--tunnel-id ID] | key [postman] | connect | update [--bbc-drain-generation UUID] | status | stop | doctor | start | cli [...args]\nSecrets are accepted only through local hidden prompts or process environment.');
     return;
   }
   if (!['key', 'connect', 'update', 'status', 'stop', 'doctor', 'start', 'cli'].includes(action)) throw new Error('Unknown command. Use --help.');
-  if (action !== 'cli' && rest.length && !(action === 'key' && rest.length === 1 && rest[0] === 'postman')) throw new Error('Unexpected arguments. Never pass a literal key on the command line.');
+  const bbcDrainGeneration = action==='update' && rest.length===2 && rest[0]==='--bbc-drain-generation' && /^[a-f0-9-]{36}$/.test(rest[1]) ? rest[1] : undefined;
+  if (!bbcDrainGeneration && action !== 'cli' && rest.length && !(action === 'key' && rest.length === 1 && rest[0] === 'postman')) throw new Error('Unexpected arguments. Never pass a literal key on the command line.');
   const required = !['doctor', 'start', 'cli'].includes(action);
   const config = loadConfig(paths, required);
   if (action === 'doctor') return doctor(paths, config);
@@ -272,7 +282,7 @@ export async function main(args = process.argv.slice(2)) {
   }
   const tunnel = findTunnel(config);
   if (action === 'status' || action === 'stop') return run(tunnel, ['runtimes', action, config.alias || paths.alias, ...(action === 'status' ? ['--json'] : [])]);
-  return connectRuntime(config, { tunnel, npm: findNpm() });
+  return connectRuntime(config, { tunnel, npm: findNpm(), bbcDrainGeneration });
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

@@ -64,6 +64,10 @@ function fixture(t, behavior = {}) {
   let statusCalls = 0;
   const execute = (command, args, options) => {
     calls.push({ command, args: [...args], env: { ...options.env } });
+    if (args[0]?.endsWith('bbc-drain-control.mjs')) {
+      if (args[1]==='reserve' && behavior.drainFails) throw new Error('BBC_DEPLOYMENT_NOT_DRAINED_OR_RESERVED');
+      return JSON.stringify({drained:true,generation:args[2],deployment_id:'reservation-1'});
+    }
     if (args.includes('build') && behavior.buildFails) throw new Error('build failed');
     if (args[1] === 'status') {
       statusCalls++;
@@ -125,4 +129,23 @@ test('Oracle profile settings accept native names and reject embedded credential
  assert.doesNotThrow(()=>validateConfig({version:1,env:{CODEPILOT_ORACLE_CONNECTION_NAME:'OracleChatGPT'}},false));
  assert.throws(()=>validateConfig({version:1,env:{CODEPILOT_ORACLE_CONNECTION_NAME:'user/password@service'}},false),/Invalid Oracle named connection/);
  assert.throws(()=>validateConfig({version:1,env:{CODEPILOT_ORACLE_CATALOG_FILE:'relative.sqlite3'}},false),/absolute local paths/);
+});
+
+test('guarded update reserves after build and before stop, releases only after ready',t=>{
+  const f=fixture(t);
+  connectRuntime(config,{...f,tunnel:'mock-tunnel',npm:'mock-npm-cli.js',getKey:()=> 'dummy',bbcDrainGeneration:'generation-1'});
+  const pos=(action)=>f.calls.findIndex(c=>c.args[1]===action);
+  assert.ok(f.calls.findIndex(c=>c.args.includes('build'))<pos('reserve'));
+  assert.ok(pos('reserve')<pos('stop'));
+  assert.ok(pos('connect')<pos('release'));
+  assert.ok(f.calls.findLastIndex(c=>c.args[1]==='status')<pos('release'));
+});
+
+test('guarded update refuses to stop if not drained; unhealthy restart retains reservation',t=>{
+  for(const behavior of [{drainFails:true},{notReady:true}]){
+    const f=fixture(t,behavior);
+    assert.throws(()=>connectRuntime(config,{...f,tunnel:'mock-tunnel',npm:'mock-npm-cli.js',getKey:()=> 'dummy',bbcDrainGeneration:'generation-1'}),behavior.drainFails?/NOT_DRAINED/:/not ready/);
+    if(behavior.drainFails) assert.ok(!f.calls.some(c=>c.args[1]==='stop'));
+    assert.ok(!f.calls.some(c=>c.args[1]==='release'));
+  }
 });

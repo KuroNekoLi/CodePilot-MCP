@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import assert from "node:assert/strict";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
@@ -5,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import Database from "better-sqlite3";
 import { after, before, test } from "node:test";
-import { claimBbcJob, checkpointBbcJob, heartbeatBbcJob, listBbcJobs, recoverExpiredBbcJobs, releaseBbcLease, recoverBbcFirebaseStage, recordFirebaseSync, upsertDiscoveredJob } from "./bbc-pipeline.js";
+import { claimBbcJob, checkpointBbcJob, heartbeatBbcJob, listBbcJobs, recoverExpiredBbcJobs, releaseBbcLease, recoverBbcFirebaseStage, recordFirebaseSync, upsertDiscoveredJob, bbcDrainStatus, setBbcMaintenance, reserveBbcDeployment, releaseBbcDeployment } from "./bbc-pipeline.js";
 
 const scratch = await mkdtemp(join(tmpdir(), "bbc-pipeline-test-"));
 const priorDataDir = process.env.CODEPILOT_DATA_DIR;
@@ -87,7 +88,10 @@ test("Firebase transition is guarded and actual sync result records completion",
   const readback = {...hashes,...Object.fromEntries(["asset_index","material_index","subtitle_en","subtitle_zh","learning_index","materialTitle"].map(k=>[k,"e".repeat(64)]))};
   const result = {video_id:id,owner_uid:"fixture",material_id:"bbc_"+id,uploaded:[],skipped:[],readback,firebase_sync_status:"VERIFIED" as const};
   assert.throws(()=>recordFirebaseSync(id,worker,{...result,readback:hashes}),/READBACK_REQUIRED/);
+  const maintenance=setBbcMaintenance(true);
   assert.equal(recordFirebaseSync(id,worker,result).stage_status,"COMPLETED");
+  assert.equal(listBbcJobs().find(j=>j.video_id===id)?.worker_id,null);
+  setBbcMaintenance(false,maintenance.generation);
 });
 
 test("changed subtitle hash invalidates downstream learning content", () => {
@@ -155,4 +159,77 @@ test("recovery preserves verified artifacts and refuses stale evidence", async (
   assert.equal(r.media_hash,hashes.media);
   assert.equal(JSON.parse(r.checkpoint_json).quality_gate.receipt_sha256,sha);
   await assert.rejects(recoverBbcFirebaseStage(id,mock(false)),/NOT_ELIGIBLE/);
+});
+
+test("maintenance blocks new claims and drains at checkpoint boundaries", () => {
+  const original=process.env.CODEPILOT_DATA_DIR;
+  process.env.CODEPILOT_DATA_DIR=join(scratch,"drain-data");
+  try {
+    upsertDiscoveredJob({video_id:"DrainActive1",title:"active"});
+    upsertDiscoveredJob({video_id:"DrainNewJob1",title:"new"});
+    claimBbcJob("DrainActive1","worker");
+    upsertDiscoveredJob({video_id:"DrainRelease1",title:"release"});
+    claimBbcJob("DrainRelease1","worker-release");
+    const mode=setBbcMaintenance(true);
+    assert.equal(mode.active_count,2);
+    assert.equal(mode.drained,false);
+    assert.equal(setBbcMaintenance(true).generation,mode.generation);
+    assert.throws(()=>claimBbcJob("DrainNewJob1","other"),/MAINTENANCE_DRAINING/);
+    assert.throws(()=>reserveBbcDeployment(mode.generation),/NOT_DRAINED/);
+    heartbeatBbcJob("DrainActive1","worker");
+    checkpointBbcJob({video_id:"DrainActive1",worker_id:"worker",stage:"DISCOVERY",status:"PENDING",checkpoint:{saved:true}});
+    assert.equal(bbcDrainStatus().drained,false);
+    assert.equal(releaseBbcLease("DrainRelease1","worker-release").current_stage,"DISCOVERY");
+    assert.equal(bbcDrainStatus().drained,true);
+    assert.throws(()=>claimBbcJob("DrainActive1","worker"),/MAINTENANCE_DRAINING/);
+    assert.throws(()=>setBbcMaintenance(false,"stale"),/GENERATION_MISMATCH/);
+    const reservation=reserveBbcDeployment(mode.generation);
+    assert.throws(()=>setBbcMaintenance(false,mode.generation),/DEPLOYMENT_RESERVED/);
+    assert.throws(()=>reserveBbcDeployment(mode.generation),/NOT_DRAINED_OR_RESERVED/);
+    assert.throws(()=>releaseBbcDeployment(mode.generation,"wrong"),/RESERVATION_MISMATCH/);
+    releaseBbcDeployment(mode.generation,reservation.deployment_id!);
+    setBbcMaintenance(false,mode.generation);
+    assert.equal(JSON.parse(claimBbcJob("DrainActive1","worker").checkpoint_json).saved,true);
+  } finally {process.env.CODEPILOT_DATA_DIR=original;}
+});
+
+test("expired lease is not proof of drain; automatic recovery is paused", () => {
+  const original=process.env.CODEPILOT_DATA_DIR;
+  const dir=join(scratch,"drain-expired");
+  process.env.CODEPILOT_DATA_DIR=dir;
+  try {
+    upsertDiscoveredJob({video_id:"DrainExpired1",title:"expired"});
+    claimBbcJob("DrainExpired1","worker");
+    const mode=setBbcMaintenance(true);
+    const db=new Database(join(dir,"bbc-pipeline.sqlite3"));
+    db.prepare("UPDATE bbc_pipeline_jobs SET lease_until=? WHERE video_id=?").run("2000-01-01T00:00:00.000Z","DrainExpired1");db.close();
+    assert.equal(bbcDrainStatus().active_count,0);
+    assert.equal(bbcDrainStatus().expired_count,1);
+    assert.equal(bbcDrainStatus().drained,false);
+    assert.equal(recoverExpiredBbcJobs(),0);
+    assert.throws(()=>reserveBbcDeployment(mode.generation),/NOT_DRAINED/);
+    setBbcMaintenance(false,mode.generation);
+    assert.equal(recoverExpiredBbcJobs(),1);
+  } finally {process.env.CODEPILOT_DATA_DIR=original;}
+});
+
+test("maintenance and deployment reservation survive new process",()=>{
+  const original=process.env.CODEPILOT_DATA_DIR;
+  process.env.CODEPILOT_DATA_DIR=join(scratch,"drain-restart");
+  try {
+    const mode=setBbcMaintenance(true);
+    const reserved=reserveBbcDeployment(mode.generation);
+    const url=JSON.stringify(new URL("./bbc-pipeline.js",import.meta.url).href);
+    const out=execFileSync(process.execPath,["--input-type=module","-e",`import * as m from ${url}; console.log(JSON.stringify(m.bbcDrainStatus()));`],{encoding:"utf8"});
+    const after=JSON.parse(out);
+    assert.equal(after.generation,mode.generation);
+    assert.equal(after.deployment_id,reserved.deployment_id);
+    assert.equal(after.drained,true);
+    upsertDiscoveredJob({video_id:"DrainRestart1",title:"restart"});
+    const child=execFileSync(process.execPath,["--input-type=module","-e",`import * as m from ${url}; try {m.claimBbcJob("DrainRestart1","other");process.exitCode=2;} catch(e){console.log(e.message);}`],{encoding:"utf8"});
+    assert.equal(child.trim(),"BBC_MAINTENANCE_DRAINING");
+    releaseBbcDeployment(mode.generation,reserved.deployment_id!);
+    setBbcMaintenance(false,mode.generation);
+    assert.equal(claimBbcJob("DrainRestart1","owner").stage_status,"RUNNING");
+  }finally{process.env.CODEPILOT_DATA_DIR=original;}
 });
