@@ -10,6 +10,7 @@ export const projectRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..'
 const tunnelPattern = /^tunnel_[a-z0-9_]{16,80}$/;
 const safeName = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/;
 const allowedEnv = new Set([
+  'BBC_WORKFLOW_COORDINATOR_URL', 'BBC_WORKFLOW_WORKER_ID', 'BBC_WORKFLOW_ARTIFACT_DIRECTORY',
   'CODEPILOT_MEMORY_LEXICAL_V2', 'CODEPILOT_MEMORY_FRESHNESS_V2', 'CODEPILOT_MEMORY_CONTEXT_V2', 'CODEPILOT_MEMORY_RELATIONS_V2',
   'CODEPILOT_MEMORY_SEMANTIC', 'CODEPILOT_MEMORY_EMBEDDING_MANIFEST',
 
@@ -70,6 +71,13 @@ export function validateConfig(config, requireTunnel = true) {
         const url = new URL(value);
         if (!['http:', 'https:'].includes(url.protocol) || !['localhost', '127.0.0.1', '[::1]'].includes(url.hostname) || url.username || url.password) throw new Error('JetBrains URL must use a loopback address without credentials.');
       }
+      if (key === 'BBC_WORKFLOW_COORDINATOR_URL') {
+        const url = new URL(value);
+        if (url.protocol !== 'https:' && !['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)) throw new Error('BBC Coordinator URL must use HTTPS or a loopback SSH tunnel.');
+        if (url.username || url.password || url.search || url.hash) throw new Error('BBC Coordinator URL must not contain credentials or query data.');
+      }
+      if (key === 'BBC_WORKFLOW_WORKER_ID' && !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,159}$/.test(value)) throw new Error('Invalid BBC Worker ID.');
+      if (key === 'BBC_WORKFLOW_ARTIFACT_DIRECTORY' && !isAbsolute(value)) throw new Error('BBC artifact directory must be absolute.');
     }
   }
   return config;
@@ -130,7 +138,7 @@ export function run(command, args, { capture = false, ...options } = {}) {
 }
 
 export function secretCommand(action, secretId, platform = process.platform, root = projectRoot) {
-  if (secretId !== 'postman' && !tunnelPattern.test(secretId)) throw new Error('Invalid secret identifier.');
+  if (secretId !== 'postman' && secretId !== 'bbc-worker' && !tunnelPattern.test(secretId)) throw new Error('Invalid secret identifier.');
   if (!['save', 'load'].includes(action)) throw new Error('Invalid credential action.');
   return platform === 'win32'
     ? { command: 'powershell.exe', args: ['-NoLogo', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', join(root, 'scripts', 'tunnel-key-windows.ps1'), '-Action', action, '-SecretId', secretId] }
@@ -138,7 +146,8 @@ export function secretCommand(action, secretId, platform = process.platform, roo
 }
 
 function keyAction(action, config, kind = 'runtime') {
-  const { command, args } = secretCommand(action, kind === 'postman' ? 'postman' : config.tunnelId);
+  const secretId = kind === 'postman' || kind === 'bbc-worker' ? kind : config.tunnelId;
+  const { command, args } = secretCommand(action, secretId);
   return run(command, args, { capture: action === 'load', timeout: action === 'load' ? 120000 : undefined }).trim();
 }
 
@@ -161,11 +170,14 @@ export function mcpCommand(nodePath = process.execPath, scriptPath = fileURLToPa
   return `${quote(nodePath)} ${quote(scriptPath)} start`;
 }
 
-export function connectRuntime(config, { tunnel, npm, root = projectRoot, env = process.env, execute = run, getKey = loadKey, bbcDrainGeneration } = {}) {
+export function connectRuntime(config, { tunnel, npm, root = projectRoot, env = process.env, execute = run, getKey = loadKey, getWorkerKey = () => keyAction('load', config, 'bbc-worker'), bbcDrainGeneration } = {}) {
   validateConfig(config);
   let key = getKey(config);
   if (!key || /[\r\n\0]/.test(key)) throw new Error('Runtime key unavailable or invalid. The runtime was not stopped.');
   const childEnv = runtimeEnvironment(config, env);
+  if (process.platform === 'darwin' && !childEnv.BBC_WORKFLOW_WORKER_TOKEN) {
+    try { childEnv.BBC_WORKFLOW_WORKER_TOKEN = getWorkerKey(); } catch { /* BBC Coordinator is optional until configured. */ }
+  }
   // Some tunnel-client callers omit the MCP initialized notification after initialize.
   // Keep CodePilot's stdio channel usable by enabling its compatible notification shim.
   childEnv.MCP_STDIO_SEND_INITIALIZED_NOTIFICATION = 'true';
@@ -180,6 +192,7 @@ export function connectRuntime(config, { tunnel, npm, root = projectRoot, env = 
   }
   const buildEnv = { ...childEnv };
   delete buildEnv.POSTMAN_API_KEY;
+  delete buildEnv.BBC_WORKFLOW_WORKER_TOKEN;
   const alias = config.alias || platformPaths().alias;
   const profile = config.profile || alias;
   try {
@@ -260,7 +273,7 @@ export async function main(args = process.argv.slice(2)) {
   const [action = 'help', ...rest] = args;
   if (action === 'setup') return setup(paths, rest);
   if (['help', '--help', '-h'].includes(action)) {
-    console.log('CodePilot Windows/macOS launcher\nsetup [--tunnel-id ID] | key [postman] | connect | update [--bbc-drain-generation UUID] | status | stop | doctor | start | cli [...args]\nSecrets are accepted only through local hidden prompts or process environment.');
+    console.log('CodePilot Windows/macOS launcher\nsetup [--tunnel-id ID] | key [postman|bbc-worker] | connect | update [--bbc-drain-generation UUID] | status | stop | doctor | start | cli [...args]\nSecrets are accepted only through local hidden prompts or process environment.');
     return;
   }
   if (!['key', 'connect', 'update', 'status', 'stop', 'doctor', 'start', 'cli'].includes(action)) throw new Error('Unknown command. Use --help.');
@@ -271,6 +284,9 @@ export async function main(args = process.argv.slice(2)) {
   if (action === 'doctor') return doctor(paths, config);
   if (action === 'key') return keyAction('save', config, rest[0] || 'runtime');
   const env = runtimeEnvironment(config);
+  if (action === 'start' && process.platform === 'darwin' && !env.BBC_WORKFLOW_WORKER_TOKEN) {
+    try { env.BBC_WORKFLOW_WORKER_TOKEN = keyAction('load', config, 'bbc-worker'); } catch { /* BBC Coordinator is optional until configured. */ }
+  }
   if (action === 'start' || action === 'cli') {
     delete env.CONTROL_PLANE_API_KEY;
     if (!env.POSTMAN_API_KEY && env.CODEPILOT_POSTMAN_COMMAND) {

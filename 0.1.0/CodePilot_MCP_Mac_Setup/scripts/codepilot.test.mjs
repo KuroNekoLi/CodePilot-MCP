@@ -32,6 +32,20 @@ test('configuration accepts scoped adapter settings and rejects secret fields or
   validateConfig({ ...config, env: { CODEPILOT_JETBRAINS_URL: 'http://127.0.0.1:64342/stream', CODEPILOT_GRAPH_ARGS_JSON: '["--ui=false"]' } });
 });
 
+test('BBC Coordinator settings require a safe URL, valid Worker ID, and absolute artifact directory', () => {
+  assert.doesNotThrow(() => validateConfig({ version: 1, env: {
+    BBC_WORKFLOW_COORDINATOR_URL: 'http://127.0.0.1:18092',
+    BBC_WORKFLOW_WORKER_ID: 'bbc-macos-primary-prod-v2',
+    BBC_WORKFLOW_ARTIFACT_DIRECTORY: '/Users/test/.codepilot-mcp/bbc-artifacts',
+  } }, false));
+  for (const value of ['http://coordinator.example', 'https://user:pass@coordinator.example', 'https://coordinator.example/?token=x']) {
+    assert.throws(() => validateConfig({ version: 1, env: { BBC_WORKFLOW_COORDINATOR_URL: value } }, false));
+  }
+  assert.throws(() => validateConfig({ version: 1, env: { BBC_WORKFLOW_WORKER_ID: '../bad' } }, false));
+  assert.throws(() => validateConfig({ version: 1, env: { BBC_WORKFLOW_ARTIFACT_DIRECTORY: 'relative/path' } }, false));
+  assert.throws(() => validateConfig({ version: 1, env: { BBC_WORKFLOW_WORKER_TOKEN: 'must-not-be-configured' } }, false));
+});
+
 test('MCP and CLI share data settings and explicit environment overrides adapter defaults', () => {
   const env = runtimeEnvironment({ dataDir: join(tmpdir(), 'configured-data'), env: { CODEPILOT_GRAPH_COMMAND: 'configured' } }, { CODEPILOT_DATA_DIR: join(tmpdir(), 'override-data'), CODEPILOT_GRAPH_COMMAND: 'override' });
   assert.equal(env.CODEPILOT_DATA_DIR, join(tmpdir(), 'override-data'));
@@ -46,6 +60,7 @@ test('secret-store commands contain identifiers, never literal credentials', () 
   assert.equal(mac.command, '/bin/bash');
   assert.equal(mac.args.at(-1), tunnelId);
   assert.equal(secretCommand('save', 'postman', 'darwin').args.at(-1), 'postman');
+  assert.equal(secretCommand('load', 'bbc-worker', 'darwin').args.at(-1), 'bbc-worker');
   assert.throws(() => secretCommand('load', '../bad', 'win32'));
 });
 
@@ -107,6 +122,24 @@ test('reconnect builds before stopping, keeps secrets out of args/builds, and re
   f.calls.length = 0;
   connectRuntime(config, options);
   assert.ok(!f.calls.some(c => c.args.includes('ci')));
+});
+
+test('BBC Worker Keychain token is passed only to the runtime and excluded from build environment', t => {
+  const f = fixture(t);
+  connectRuntime(config, {
+    ...f,
+    tunnel: 'mock-tunnel',
+    npm: 'mock-npm-cli.js',
+    getKey: () => 'fake',
+    getWorkerKey: () => 'bbc-worker-token-value',
+    env: { BBC_WORKFLOW_COORDINATOR_URL: 'http://127.0.0.1:18092', BBC_WORKFLOW_WORKER_ID: 'bbc-macos-primary-prod-v2' },
+  });
+  const connect = f.calls.find(c => c.args[1] === 'connect');
+  assert.equal(connect.env.BBC_WORKFLOW_WORKER_TOKEN, 'bbc-worker-token-value');
+  for (const call of f.calls.filter(c => c.args[0] === 'mock-npm-cli.js')) {
+    assert.equal(call.env.BBC_WORKFLOW_WORKER_TOKEN, undefined);
+  }
+  assert.ok(!f.calls.some(c => c.args.join(' ').includes('bbc-worker-token-value')));
 });
 
 test('an alias on another Tunnel is not stopped', t => {
