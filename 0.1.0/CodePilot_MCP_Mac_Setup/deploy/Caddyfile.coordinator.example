@@ -1,0 +1,6 @@
+# Merge this block into the existing /opt/migration/Caddyfile only after an approved deployment.
+# Replace the placeholder with a DNS name already managed by the existing Caddy instance.
+workflow-coordinator.example.invalid {
+    encode zstd gzip
+    reverse_proxy migration-workflow-coordinator:8090
+}

@@ -1,0 +1,46 @@
+services:
+  workflow-coordinator:
+    build:
+      context: .
+      dockerfile: Dockerfile.coordinator
+    container_name: migration-workflow-coordinator
+    restart: unless-stopped
+    environment:
+      WORKFLOW_COORDINATOR_PORT: 8090
+      WORKFLOW_COORDINATOR_DATA_DIR: /var/lib/workflow-coordinator
+      WORKFLOW_COORDINATOR_ADMIN_TOKEN: ${WORKFLOW_COORDINATOR_ADMIN_TOKEN:?set in an untracked deployment environment file}
+      WORKFLOW_COORDINATOR_DASHBOARD_TOKEN: ${WORKFLOW_COORDINATOR_DASHBOARD_TOKEN:-}
+      WORKFLOW_COORDINATOR_MAX_ARTIFACT_BYTES: 20971520
+      WORKFLOW_COORDINATOR_MAX_ARTIFACT_STORAGE_BYTES: 1073741824
+    expose:
+      - "8090"
+    volumes:
+      - workflow_coordinator_data:/var/lib/workflow-coordinator
+    networks:
+      - migration
+    mem_limit: 256m
+    cpus: 0.25
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m,noexec,nosuid
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8090/readyz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
+
+volumes:
+  workflow_coordinator_data:
+    name: migration_workflow_coordinator_data
+
+networks:
+  migration:
+    external: true

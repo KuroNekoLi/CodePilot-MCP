@@ -3,10 +3,10 @@ import { execFileSync } from "node:child_process";
 import { chmodSync, closeSync, createReadStream, lstatSync, mkdirSync, openSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { basename, extname, join, relative, resolve, sep } from "node:path";
 import { Readable } from "node:stream";
+import { homedir } from "node:os";
 import { validateBbcArtifacts } from "./bbc-quality.js";
 import { getDataDirectory } from "../storage.js";
 
-const LIBRARY = "/Users/linli/Library/Mobile Documents/com~apple~CloudDocs/英文學習";
 const FIREBASE_PROJECT = "english-learning-player-auth";
 const FIREBASE_BUCKET = "english-learning-player-auth.firebasestorage.app";
 const MAX_MEDIA = 200 * 1024 * 1024;
@@ -59,7 +59,11 @@ async function hashFile(path: string): Promise<string> {
   return digest.digest("hex");
 }
 function checkedFile(path: string, max: number): { path: string; size: number; mtimeMs: number } {
-  const root = resolve(LIBRARY), target = resolve(path), info = lstatSync(target);
+  const configured=process.env.BBC_LIBRARY_DIRECTORY?.trim();
+  const defaultLibrary=process.platform==="darwin"?join(homedir(),"Library","Mobile Documents","com~apple~CloudDocs","英文學習"):null;
+  const library=configured||defaultLibrary;
+  if(!library)throw new Error("BBC_LIBRARY_DIRECTORY_REQUIRED");
+  const root = resolve(library), target = resolve(path), info = lstatSync(target);
   if (!info.isFile() || info.isSymbolicLink() || info.size <= 0 || info.size > max) throw new Error("BBC_FIREBASE_ARTIFACT_FILE_INVALID");
   const rel = relative(root, target);
   if (!rel || rel === ".." || rel.startsWith(`..${sep}`) || target !== resolve(root, rel)) throw new Error("BBC_FIREBASE_LIBRARY_PATH_REQUIRED");

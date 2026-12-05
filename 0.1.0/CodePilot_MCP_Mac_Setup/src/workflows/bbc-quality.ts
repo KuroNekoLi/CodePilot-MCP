@@ -3,6 +3,7 @@ import { execFileSync } from "node:child_process";
 import { lstatSync, readFileSync, realpathSync } from "node:fs";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import { homedir } from "node:os";
 
 export type BbcSrtCue = { index: number; start_ms: number; end_ms: number; text: string };
 export type BbcSrtValidation = { ok: boolean; cue_count: number; duration_ms: number | null; errors: string[]; warnings: string[]; cues: BbcSrtCue[] };
@@ -57,7 +58,11 @@ export function validateBbcSrt(text: string, durationMs?: number, nonEnglishCues
 }
 
 export function assertBbcLibraryPath(path: string): string {
-  const library = realpathSync("/Users/linli/Library/Mobile Documents/com~apple~CloudDocs/英文學習");
+  const configured=process.env.BBC_LIBRARY_DIRECTORY?.trim();
+  const defaultLibrary=process.platform==="darwin"?join(homedir(),"Library","Mobile Documents","com~apple~CloudDocs","英文學習"):null;
+  const libraryPath=configured||defaultLibrary;
+  if(!libraryPath)throw new Error("BBC_LIBRARY_DIRECTORY_REQUIRED");
+  const library = realpathSync(libraryPath);
   const requested = resolve(path);
   const requestedStat = lstatSync(requested);
   if (!requestedStat.isFile() || requestedStat.isSymbolicLink() || requestedStat.size === 0) throw new Error("BBC_ARTIFACT_NOT_REGULAR_NONEMPTY_FILE");
@@ -105,7 +110,8 @@ export async function validateBbcLearningSidecar(srtPath: string, documentPath: 
   const srt = assertBbcLibraryPath(srtPath), document = assertBbcLibraryPath(documentPath);
   if (dirname(srt) !== dirname(document) || basename(srt).replace(/\.srt$/i, "") !== basename(document).replace(/\.learning\.json$/i, "")) throw new Error("BBC_SIDECAR_STEM_MISMATCH");
   const kit = fileURLToPath(new URL("../../skills/learning-content/chatgpt-learning-kit/learning_kit.py", import.meta.url));
-  const output = execFileSync("python3", [kit, "validate", "--srt", srt, "--document", document], { encoding: "utf8", timeout: 120_000, maxBuffer: 2 * 1024 * 1024, windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
+  const python=process.env.PYTHON_PATH??(process.platform==="win32"?"python":"python3");
+  const output = execFileSync(python, [kit, "validate", "--srt", srt, "--document", document], { encoding: "utf8", timeout: 120_000, maxBuffer: 2 * 1024 * 1024, windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
   const report = JSON.parse(output) as Array<Record<string, unknown>>;
   return { status: "valid", srt_path: srt, learning_content_path: document, srt_sha256: await sha256(srt), learning_content_sha256: await sha256(document), kit_report: report };
 }

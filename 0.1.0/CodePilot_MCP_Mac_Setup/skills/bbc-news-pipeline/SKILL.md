@@ -1,6 +1,6 @@
 ---
 name: bbc-news-pipeline
-description: Run, resume, inspect, retry, validate or synchronize the complete BBC News to English Learning Player pipeline. Trigger on "執行 BBC 流程", "繼續 BBC 流程", BBC subtitle/material requests, or BBC Firebase synchronization.
+description: Run, resume, inspect, retry, validate or synchronize the complete BBC News to English Learning Player pipeline. Trigger on "BBC 同步", "執行 BBC 流程", "繼續 BBC 流程", BBC subtitle/material requests, or BBC Firebase synchronization.
 ---
 
 # BBC News Pipeline v0.1.0
@@ -9,6 +9,7 @@ description: Run, resume, inspect, retry, validate or synchronize the complete B
 
 Call `bbc_news_pipeline` first for all of these requests, including in a new conversation:
 
+- 「BBC 同步」 — discover and claim eligible work through the shared Coordinator when configured, then continue stages from the returned central checkpoint.
 - 「執行 BBC 流程」 — all stages, including Firebase sync and final remote verification.
 - 「執行 BBC 流程，最多 N 部」 — same flow with the requested per-run discovery cap.
 - 「繼續 BBC 流程」 — resume incomplete/retryable jobs before adding newly discovered videos.
@@ -31,6 +32,18 @@ The default command includes every stage. No new/uncompleted jobs means report t
 - Do not rename/reorganize unrelated materials. Reuse a matching Traditional Chinese topic folder; only create a category after scanning the live tree.
 
 ## Durable task handling
+
+### Central Coordinator mode
+
+When `BBC_WORKFLOW_COORDINATOR_URL` is configured, the central VPS is the only job and lease authority. The tool requires the provisioned `BBC_WORKFLOW_WORKER_ID` and `BBC_WORKFLOW_WORKER_TOKEN`. It fails closed if the Coordinator is unreachable; never use the local SQLite ledger or locally recover a lease in this mode. A first `action=run` performs metadata-only discovery, creates central jobs idempotently and claims one eligible job. `action=status` queries central rows. The API does not copy old Mac CSV, TXT or SQLite files automatically; legacy history migration is a separately reviewed, dry-run-first operation.
+
+Use the returned `coordinator_job_id` and `fencing_token` on all remote lease, artifact, receipt and checkpoint actions. Worker capability lists are provisioned per worker and can be updated with `action=capabilities`; only report a capability after checking its runtime and dependencies. Stage routing requires the matching download, ASR, subtitle, learning, ELP validation, library publication or Firebase capability. The coordinator enforces `elp.native.validate` before native validation.
+
+For shared artifacts, store a working copy under `BBC_WORKFLOW_ARTIFACT_DIRECTORY` (defaults to `.bbc-workflow-artifacts` under the current directory), then call `artifact-upload` with its absolute path. The API enforces the 20 MiB per-file cap, SHA-256, content-addressed storage and a 1 GiB default total quota. Use `artifact-list` and `artifact-download` to resume by hash. Central checkpoints must contain portable identifiers, hashes, schema/validator versions and dependency hashes; never put a local absolute path in central metadata. Large audio stays in the authorized source or a worker cache unless the workflow explicitly needs a small manifest.
+
+Submit a quality receipt only after the named validation was actually performed. Before Firebase writes, call `publication-prepare` with a stable key such as `<video-id>-<manifest-sha256>` and the canonical manifest hash. After verifying Firebase Storage objects and Firestore indexes by remote readback, submit the canonical readback receipt through `publication-readback`; do not mark the final stage complete without the final verification receipt. An uncertain response is resumed with the same publication key and manifest. For Firebase publishing from a non-macOS worker, set `BBC_LIBRARY_DIRECTORY` to its local ELP library and provision its ADC/IAM access separately.
+
+Without `BBC_WORKFLOW_COORDINATOR_URL`, the compatibility local workflow below remains in effect.
 
 The MCP tool `bbc_news_pipeline` owns the CodePilot-local SQLite job ledger (`bbc-pipeline.sqlite3` in the configured CodePilot data directory), stage events, atomic claims, 5-minute worker leases, heartbeat and checkpoint state. For 「執行 BBC 流程」 or 「繼續 BBC 流程」 call it with `action=run` (the default) and the requested `limit` (default 50). This incrementally reads channel metadata, imports legacy incomplete jobs, recovers expired leases and returns a bounded prioritized work list with this Skill. It does not claim that the downstream stages have run. `action=discover` performs metadata/import only. Use `action=recover` to turn expired worker leases into retryable jobs while preserving the current stage and all artifacts. Use `action=heartbeat` during long-running work. Claim before file work; do not process the same Video ID from another worker. Persist every completed stage and its content hash before moving forward. Keep semantic work, source/model versions, uncertainty notes and evidence references in checkpoint data. Retry a stage only after classifying the error. Never erase history or mark an incomplete job complete. A user request to run/retry the BBC pipeline authorizes using the existing `youtube-download` workflow for the DOWNLOAD stage; do not require a separate rights-basis URL. Downloads must still be limited to media the user is authorized to download, with no DRM, paywall or access-control bypass.
 
