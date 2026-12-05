@@ -1,5 +1,6 @@
 services:
   workflow-coordinator:
+    image: ${WORKFLOW_COORDINATOR_IMAGE:-codepilot/workflow-coordinator:staging}
     build:
       context: .
       dockerfile: Dockerfile.coordinator
@@ -14,12 +15,18 @@ services:
       WORKFLOW_COORDINATOR_MAX_ARTIFACT_STORAGE_BYTES: 1073741824
     expose:
       - "8090"
+    ports:
+      - "127.0.0.1:18090:8090"
     volumes:
       - workflow_coordinator_data:/var/lib/workflow-coordinator
     networks:
       - migration
     mem_limit: 256m
     cpus: 0.25
+    pids_limit: 64
+    init: true
+    cap_drop:
+      - ALL
     security_opt:
       - no-new-privileges:true
     read_only: true

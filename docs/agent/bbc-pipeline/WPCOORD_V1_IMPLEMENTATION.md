@@ -39,25 +39,15 @@ WORKFLOW_COORDINATOR_ADMIN_TOKEN='...' BBC_WORKFLOW_COORDINATOR_URL='https://<ap
 
 Worker registration prints a bearer token; store it in the worker’s protected secret store. Repeating the same stable identity returns the same token. To rotate access, revoke the old worker ID and register a new one. Add capabilities only after their runtime is verified. Worker identifiers separate device, runtime, session and instance. Admin credential provisioning/revocation is a control-plane action, not exposed to regular workers.
 
-`bbc_news_pipeline` supports central `run`, `discover`, `status`, `claim`, `heartbeat`, `release`, `recover`, `capabilities`, `checkpoint`, `advance`, `validate`, `artifact-upload`, `artifact-download`, `artifact-list`, `quality-receipt`, `publication-prepare`, `publication-readback` and `sync`. All mutating worker requests need the current `coordinator_job_id` and `fencing_token`. Artifact upload paths must be absolute and under `BBC_WORKFLOW_ARTIFACT_DIRECTORY`. Central checkpoint metadata must not contain local file paths. Central `validate` and `sync` require the worker’s local artifact paths to already exist under `BBC_LIBRARY_DIRECTORY`; paths are used only for the current request and are never stored in the coordinator.
+`bbc_news_pipeline` supports central `run`, `discover`, `status`, `claim`, `heartbeat`, `release`, `recover`, `capabilities`, `checkpoint`, `advance`, `validate`, `artifact-upload`, `artifact-download`, `artifact-list`, `quality-receipt`, `publication-prepare` and `publication-readback`. Mutating worker requests require the current `coordinator_job_id` and `fencing_token`. Artifact upload paths must be absolute and under `BBC_WORKFLOW_ARTIFACT_DIRECTORY`. Central checkpoint metadata must not contain local file paths. Central `validate` uses worker-local artifact paths under `BBC_LIBRARY_DIRECTORY`; paths are used only for the request and never stored in the coordinator. Central `sync` currently fails closed until a server-side fenced Firebase publisher is implemented.
 
 The HTTP API includes worker/admin routes under `/api/v1`, `/healthz`, `/readyz`, and a read-only `/dashboard`. Dashboard access requires the separate `WORKFLOW_COORDINATOR_DASHBOARD_TOKEN`; it never uses the admin token. The admin API exposes CSV export and an artifact GC preview. The GC route only lists old unreferenced content; it does not delete files.
 
-## Staging Deployment Proposal
+## Phase 2–3 Security Hardening and Staging
 
-The current OVHcloud VPS audit supports SQLite on a local Docker volume. Host resources observed on 2026-12-05 were 2 vCPU, 3.7 GiB RAM with around 1.3 GiB available, and 22 GiB free disk. Compose caps the proposed container at 0.25 CPU / 256 MiB with a 1 GiB artifact quota. This is a proposal for staging, not measured production capacity.
+Phase 2–3 implementation, audit evidence, actual image build, VPS staging deployment, API acceptance results, resource samples, rollback steps and remaining limitations are recorded in [WPCOORD_V1_PHASE2_3_REPORT.md](WPCOORD_V1_PHASE2_3_REPORT.md). The staging service is isolated on the existing `migration` Docker network and publishes only to VPS loopback port 18090; macOS acceptance used an SSH tunnel. No Caddy change, public Coordinator route, formal ledger migration, production worker transition, or Firebase write occurred.
 
-For a separately approved staging deployment, merge the Compose service into the existing Compose project without invoking a broad `down` or recreating unrelated services. Place the admin/dashboard tokens outside Git. Validate the Caddy diff using the actual existing domain and reload Caddy only after review. The included Caddy example intentionally uses `.invalid`. Do not publish port 8090 directly to the host. The Compose overlay joins the existing `migration` Docker network and adds only `migration-workflow-coordinator`. `docker compose config` passed locally with a dummy admin token; an image build could not run because the local Docker daemon was unavailable.
-
-Suggested sequence after an owner-approved deployment window:
-
-1. Review the service/volume/resource/Caddy diff and active-worker barrier.
-2. Build only `workflow-coordinator`; check `/healthz` and `/readyz` on the private network.
-3. Register the workflow and one staging worker; test TLS/authentication and dashboard access.
-4. Run isolated acceptance tests against staging data. Do not import historical jobs or publish Firebase content during this smoke check.
-5. Confirm database/artifact backup and restore drill before considering production cutover.
-
-No deployment, Caddy edit, GitHub Actions workflow, cron change, production worker transition or Firebase write is performed by this implementation task.
+The report supersedes the initial deployment proposal and old dependency-advisory status below. The implemented Coordinator-mode Firebase action now fails closed until a server-side fenced publisher exists. Windows real-device acceptance, volume backup/restore, rollback switching, and full quota exhaustion remain open.
 
 ## Backup and Restore
 
@@ -69,7 +59,7 @@ For a restore drill, extract an archive into an isolated directory, run `npm run
 
 The central service and code support safe new jobs and a Firebase publication protocol, but legacy CSV/TXT/SQLite/Firebase history import is not implemented. Existing workers and local ledgers have not been snapshotted or migrated. No Lease barrier or production cutover has occurred. Before migration, build a dry-run reconciliation report over the active worker state, local SQLite, CSV, artifact manifests and Firebase readback; import conservatively and do not map legacy “complete” values directly to `COMPLETED`.
 
-The installed dependency graph also reports an existing critical `cross-spawn` advisory (with a package update available) and moderate transitive MCP/Hono advisories (the audit command reports no safe fix for the latter at this revision). These were not caused or changed by this work and remain a security follow-up before exposing the existing CodePilot service to untrusted Windows-controlled input.
+The Phase 2 dependency override resolves the audited `cross-spawn` and Hono advisories; the current `npm audit --audit-level=moderate` reports zero vulnerabilities. See the Phase 2–3 report for exact dependency paths and resolved versions.
 
 | Scenario | Current evidence |
 |---|---|
@@ -77,11 +67,11 @@ The installed dependency graph also reports an existing critical `cross-spawn` a
 | Expired lease, server time, fencing increments, stale rejection | PASS: isolated store test |
 | Capability routing | PASS: required capability waits for eligible worker in isolated test |
 | Artifact hash, stage gate, receipt and publication readback/idempotency | PASS: isolated store/API tests |
-| HTTP auth, structured errors, worker revoke, artifact upload, restart | Partial: API auth/upload/gate tested; full coordinator restart restore test remains |
-| macOS physical Worker against staging | NOT RUN |
+| HTTP auth, structured errors, worker revoke, artifact upload, restart | PASS: staging API acceptance, including restart persistence |
+| macOS Worker client against VPS staging | PASS: isolated credential, SSH tunnel, synthetic job, lease and checkpoint/artifact round trips |
 | Windows clean-install Worker / CPU or CUDA Whisper / native validator | NOT RUN; requires Windows runtime |
 | Firebase ambiguity recovery against isolated Firebase project | NOT RUN; central adapter uses the existing incremental sync/readback helper, but no staging Firebase write or failure injection was run |
-| VPS Compose/Caddy deployment and resource sample | NOT RUN; deployment config untouched |
+| VPS staging Compose deployment and resource sample | PASS: loopback only; Caddy intentionally unchanged |
 | Backup/restore drill | NOT RUN |
 | Legacy history migration and active-worker barrier | NOT RUN |
 

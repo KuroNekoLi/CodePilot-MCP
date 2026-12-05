@@ -9,8 +9,9 @@ import { createCoordinatorServer } from "./server.js";
 const ADMIN="a".repeat(48);
 const DASHBOARD="d".repeat(48);
 const workflow={workflow_id:"bbc-pipeline-test",version:"1.0.0",stages:[
-  {id:"SUBTITLE_REVIEW",completion_artifacts:["bilingual_srt"],completion_receipts:["subtitle_review"]},
+  {id:"DISCOVERY",required_capabilities:["bbc.pipeline"],completion_artifacts:["bilingual_srt"],completion_receipts:["subtitle_review"]},
   {id:"NATIVE_VALIDATION",required_capabilities:["elp.native.validate"],completion_receipts:["native_validation"]},
+  {id:"FINAL_VERIFICATION",completion_receipts:["final_verification"]},
 ]};
 async function fixture(){
   const root=mkdtempSync(join(tmpdir(),"coordinator-api-test-")),server=createCoordinatorServer({databasePath:join(root,"db","state.sqlite3"),artifactDirectory:join(root,"artifacts"),adminToken:ADMIN,dashboardToken:DASHBOARD});
@@ -26,19 +27,34 @@ test("HTTP API provisions identities, enforces lease fencing, hashes artifacts a
   const f=await fixture();try{
     assert.equal((await json(f.base,"/readyz")).response.status,200);
     const provision=await json(f.base,"/api/v1/admin/workflows",admin("POST",workflow));assert.equal(provision.response.status,201);
-    const identity={worker_id:"worker-mac",device_id:"device-mac",runtime_id:"codepilot",session_id:"session-a",instance_id:"instance-a",platform:"darwin",capabilities:["elp.native.validate"]};
+    const identity={worker_id:"worker-mac",device_id:"device-mac",runtime_id:"codepilot",session_id:"session-a",instance_id:"instance-a",platform:"darwin",capabilities:["bbc.pipeline"]};
     const created=await json(f.base,"/api/v1/admin/workers",{...admin("POST",identity),headers:{...admin("POST",identity).headers,"idempotency-key":"provision-mac"}});assert.equal(created.response.status,201);const token=created.body.token as string;
     const jobs=await json(f.base,"/api/v1/workflows/bbc-pipeline-test/jobs",{...worker(token,"POST",{jobs:[{job_key:"video-123456",title:"BBC item"}]}),headers:{...worker(token,"POST",{jobs:[]}).headers,"idempotency-key":"seed-one"}});assert.equal(jobs.response.status,200);assert.equal(jobs.body.jobs.length,1);
     const claim=await json(f.base,"/api/v1/workflows/bbc-pipeline-test/jobs/claim",{...worker(token,"POST",{lease_ms:30_000}),headers:{...worker(token,"POST",{}).headers,"idempotency-key":"claim-one"}});assert.equal(claim.response.status,200);const job=claim.body.job;assert.equal(job.lease_owner,"worker-mac");
+    const privateJob=await json(f.base,`/api/v1/jobs/${job.job_id}`,worker(token,"GET",undefined,{"x-fencing-token":String(job.fencing_token)}));assert.equal(privateJob.response.status,200);
+    const noFence=await json(f.base,`/api/v1/jobs/${job.job_id}`,worker(token,"GET"));assert.equal(noFence.response.status,400);
     const bytes=Buffer.from("bilingual subtitle artifact"),sha=createHash("sha256").update(bytes).digest("hex");
     const uploaded=await fetch(`${f.base}/api/v1/jobs/${job.job_id}/artifacts/${sha}/content`,{method:"PUT",headers:{authorization:`Bearer ${token}`,"x-fencing-token":String(job.fencing_token)},body:bytes});assert.equal(uploaded.status,201);
     const registered=await json(f.base,`/api/v1/jobs/${job.job_id}/artifacts`,worker(token,"POST",{fencing_token:job.fencing_token,sha256:sha,size_bytes:bytes.length,artifact_type:"bilingual_srt"}));assert.equal(registered.response.status,201);
-    const denied=await json(f.base,`/api/v1/jobs/${job.job_id}/checkpoint`,worker(token,"PUT",{fencing_token:job.fencing_token,stage:"SUBTITLE_REVIEW",status:"PENDING"}));assert.equal(denied.response.status,409);assert.equal(denied.body.error.code,"COORDINATOR_STAGE_GATES_INCOMPLETE");
+    const downloaded=await fetch(`${f.base}/api/v1/jobs/${job.job_id}/artifacts/${sha}/content`,{headers:{authorization:`Bearer ${token}`,"x-fencing-token":String(job.fencing_token)}});assert.equal(downloaded.status,200);assert.equal(createHash("sha256").update(Buffer.from(await downloaded.arrayBuffer())).digest("hex"),sha);
+    const denied=await json(f.base,`/api/v1/jobs/${job.job_id}/checkpoint`,worker(token,"PUT",{fencing_token:job.fencing_token,stage:"DISCOVERY",status:"PENDING"}));assert.equal(denied.response.status,409);assert.equal(denied.body.error.code,"COORDINATOR_STAGE_GATES_INCOMPLETE");
     const payload={reviewed:true,validator_version:"subtitle-review-1"},receiptSha=createHash("sha256").update(JSON.stringify(payload,Object.keys(payload).sort())).digest("hex");
     const receipt=await json(f.base,`/api/v1/jobs/${job.job_id}/quality-receipts`,worker(token,"POST",{fencing_token:job.fencing_token,receipt_type:"subtitle_review",receipt_sha256:receiptSha,dependency_hash:sha,validator_version:"subtitle-review-1",payload}));assert.equal(receipt.response.status,201);
-    const advanced=await json(f.base,`/api/v1/jobs/${job.job_id}/checkpoint`,worker(token,"PUT",{fencing_token:job.fencing_token,stage:"SUBTITLE_REVIEW",status:"PENDING",checkpoint:{hashes:{subtitle:sha}}}));assert.equal(advanced.response.status,200);assert.equal(advanced.body.job.stage,"NATIVE_VALIDATION");
+    const advanced=await json(f.base,`/api/v1/jobs/${job.job_id}/checkpoint`,worker(token,"PUT",{fencing_token:job.fencing_token,stage:"DISCOVERY",status:"PENDING",checkpoint:{hashes:{subtitle:sha}}}));assert.equal(advanced.response.status,200);assert.equal(advanced.body.job.stage,"NATIVE_VALIDATION");
+    const staleRead=await fetch(`${f.base}/api/v1/jobs/${job.job_id}/artifacts/${sha}/content`,{headers:{authorization:`Bearer ${token}`,"x-fencing-token":String(job.fencing_token)}});assert.equal(staleRead.status,409);
     const wrong=await json(f.base,`/api/v1/jobs/${job.job_id}/checkpoint`,worker(token,"PUT",{fencing_token:job.fencing_token,stage:"NATIVE_VALIDATION",status:"PENDING"}));assert.equal(wrong.response.status,409);
     const malformed=await json(f.base,"/api/v1/admin/jobs",admin("GET"));assert.equal(malformed.response.status,200);
+  }finally{await f.close();}
+});
+
+test("workers cannot grant themselves capabilities or create jobs beyond the initial stage",async()=>{
+  const f=await fixture();try{
+    await json(f.base,"/api/v1/admin/workflows",admin("POST",workflow));
+    const identity={worker_id:"worker-limited",device_id:"device-limited",runtime_id:"codepilot",session_id:"session-limited",instance_id:"instance-limited",platform:"darwin",capabilities:[]};
+    const created=await json(f.base,"/api/v1/admin/workers",{...admin("POST",identity),headers:{...admin("POST",identity).headers,"idempotency-key":"provision-limited"}});assert.equal(created.response.status,201);const token=created.body.token as string;
+    const escalation=await json(f.base,"/api/v1/workers/worker-limited/capabilities",worker(token,"PUT",{capabilities:["bbc.pipeline","firebase.publish"]}));assert.equal(escalation.response.status,403);
+    const creation=await json(f.base,"/api/v1/workflows/bbc-pipeline-test/jobs",{...worker(token,"POST",{jobs:[{job_key:"skip-123456",title:"Skip stages",stage:"NATIVE_VALIDATION"}]}),headers:{...worker(token,"POST",{jobs:[]}).headers,"idempotency-key":"skip-stage"}});assert.equal(creation.response.status,403);
+    const noDiscovery=await json(f.base,"/api/v1/workflows/bbc-pipeline-test/jobs",{...worker(token,"POST",{jobs:[{job_key:"denied-123456",title:"No discovery capability"}]}),headers:{...worker(token,"POST",{jobs:[]}).headers,"idempotency-key":"no-discovery"}});assert.equal(noDiscovery.response.status,403);
   }finally{await f.close();}
 });
 
