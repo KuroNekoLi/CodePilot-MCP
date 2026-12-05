@@ -3,7 +3,7 @@ import {
   type IncomingMessage,
   type ServerResponse,
 } from "node:http";
-import { randomBytes, timingSafeEqual, createHash } from "node:crypto";
+import { randomBytes, randomInt, timingSafeEqual, createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { LocalOwnerVerifier } from "./owner.js";
 import { CentralTrustManager, centralTrust } from "./manager.js";
@@ -25,6 +25,7 @@ const selection = z.strictObject({
     .max(10)
     .default([]),
   native_terminal: z.boolean(),
+  auth_method: z.enum(["native", "windows_uac"]).optional(),
   scope_digest: z
     .string()
     .regex(/^[a-f0-9]{64}$/)
@@ -63,7 +64,7 @@ export async function startTrustUi(
   let verifiedAccounts: Array<{ provider: "postman"; account_id: string }> = [];
   const safeError = (e: unknown) =>
     e instanceof Error &&
-    /^(TRUST|PROJECT|MCP|POSTMAN)_[A-Z_]+$/.test(e.message)
+    /^(TRUST|PROJECT|MCP|POSTMAN)_[A-Z0-9_]+$/.test(e.message)
       ? e.message
       : "TRUST_LOCAL_UI_FAILED";
   const response = (res: ServerResponse, status: number, value: unknown) => {
@@ -192,6 +193,7 @@ export async function startTrustUi(
             enabled: a.enabled,
           })),
           activation: "native_local_owner_authentication",
+          windows_uac_available: process.platform === "win32",
           terminal_notice:
             "Native commands have OS-user rights. Cwd is not a filesystem sandbox.",
         });
@@ -215,6 +217,10 @@ export async function startTrustUi(
         if (Buffer.byteLength(body) > 32768) throw Error("TRUST_REQUEST_LIMIT");
       }
       const input = JSON.parse(body || "{}");
+      if (busy) {
+        response(res, 409, { error: { code: "TRUST_LOCAL_OPERATION_BUSY" } });
+        return;
+      }
       busy = true;
       try {
         if (url.pathname === "/api/preview") {
@@ -230,11 +236,15 @@ export async function startTrustUi(
           const scope = await snapshot(selected);
           if (hash(scope) !== selected.scope_digest)
             throw Error("TRUST_SCOPE_CHANGED");
-        const proof = await owner.verify();
+          if (selected.auth_method === "windows_uac" && !scope.global)
+            throw Error("TRUST_UAC_GLOBAL_SCOPE_REQUIRED");
+          const revision = manager.query().revision;
+          const proof = await owner.verify(selected.auth_method);
           const fresh = await snapshot(selected);
           if (hash(fresh) !== selected.scope_digest)
             throw Error("TRUST_SCOPE_CHANGED");
-          await manager.enableFull(fresh, proof);
+          if (res.destroyed) return;
+          await manager.enableFull(fresh, proof, revision);
           response(res, 200, { ok: true, trust: manager.query() });
           return;
         }
@@ -264,7 +274,31 @@ export async function startTrustUi(
       response(res, 400, { ok: false, error: { code: safeError(e) } });
     }
   });
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  let listening = false;
+  for (let attempt = 0; attempt < 64 && !listening; attempt++) {
+    // Keep the loopback UI in the IANA dynamic/private range. Some browsers
+    // reject common low ports (for example 5061) before sending any request.
+    const port = randomInt(49152, 65536);
+    await new Promise<void>((resolve, reject) => {
+      const onError = (error: NodeJS.ErrnoException) => {
+        server.off("listening", onListening);
+        reject(error);
+      };
+      const onListening = () => {
+        server.off("error", onError);
+        resolve();
+      };
+      server.once("error", onError);
+      server.once("listening", onListening);
+      server.listen(port, "127.0.0.1");
+    }).then(
+      () => { listening = true; },
+      (error: NodeJS.ErrnoException) => {
+        if (error.code !== "EADDRINUSE") throw error;
+      },
+    );
+  }
+  if (!listening) throw Error("TRUST_LOCAL_LISTEN_FAILED");
   const address = server.address();
   if (!address || typeof address === "string")
     throw Error("TRUST_LOCAL_LISTEN_FAILED");
@@ -276,7 +310,10 @@ export async function startTrustUi(
     15 * 60 * 1000,
   ).unref();
   return {
-    url: origin + "/#" + token,
+    // Windows URL handlers and browser bridges may discard URL fragments before
+    // the page script can read them. Keep the one-time bearer in a loopback-only
+    // query parameter; the page removes it from the address bar immediately.
+    url: origin + "/?session=" + token,
     origin,
     close: () =>
       new Promise<void>((resolve) => {

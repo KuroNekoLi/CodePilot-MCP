@@ -69,7 +69,7 @@
     <div id="status">正在載入…</div>
     <small
       >Full Trust / Always Allow 會覆蓋範圍內舊的唯讀、Trusted Mode
-      與逐次核准設定。持續有效，直到撤銷；不取代 macOS
+      與逐次核准設定。持續有效，直到撤銷；不取代作業系統
       與第三方服務的原生認證。</small
     >
     <pre id="current"></pre>
@@ -100,17 +100,21 @@
     </p>
     <button id="preview">1. 檢視授權範圍</button>
     <pre id="scope">請先檢視範圍。</pre>
+    <button id="enable-uac" hidden disabled>2. 使用 Windows UAC 啟用</button>
     <button id="enable" disabled>2. 啟用 Full Trust / Always Allow</button
     ><small
-      >啟用時由 macOS 驗證本機使用者一次；一般工具操作不再重複驗證。</small
+      >啟用時由本機作業系統驗證使用者一次；一般工具操作不再重複驗證。</small
     >
   </section>
   <p id="message" role="status"></p>
   <script nonce="__NONCE__">
-    const token = location.hash.slice(1);
+    const token =
+      new URLSearchParams(location.search).get("session") ||
+      location.hash.slice(1);
     history.replaceState(null, "", "/");
     let digest = "",
-      busy = false;
+      busy = false,
+      windowsUac = false;
     const $ = (id) => document.getElementById(id);
     const buttons = [...document.querySelectorAll("button")];
     function selection() {
@@ -145,8 +149,17 @@
     }
     function invalidate() {
       digest = "";
-      $("enable").disabled = true;
+      updateEnableButtons();
       $("scope").textContent = "範圍已變更，請重新檢視。";
+    }
+    function updateEnableButtons() {
+      const showUac = windowsUac && $("global").checked;
+      $("enable-uac").hidden = !showUac;
+      $("enable-uac").disabled = busy || !digest || !showUac;
+      $("enable").disabled = busy || !digest;
+      $("enable").textContent = showUac
+        ? "使用 Windows Hello 或帳號密碼啟用"
+        : "2. 啟用 Full Trust / Always Allow";
     }
     function check(container, value, text, available = true, selected = available) {
       const label = document.createElement("label"),
@@ -168,6 +181,7 @@
           ? "Full Trust / Always Allow 已啟用"
           : "Restricted Mode";
       $("current").textContent = JSON.stringify(s.trust, null, 2);
+      windowsUac = s.windows_uac_available === true;
       $("global").checked = s.trust.grant?.scope.global === true;
       $("projects").replaceChildren();
       for (const p of s.projects)
@@ -210,26 +224,36 @@
               : "僅限已註冊指令。")
         : s.trust.emergency_stopped
           ? "Emergency Stop 已生效；需由本機使用者重新選擇模式。"
-          : "目前尚未啟用 Full Trust。請先按「1. 檢視授權範圍」，再按「2. 啟用 Full Trust / Always Allow」並完成 macOS 驗證。";
+          : "請先檢視授權範圍，再選擇本機驗證方式。";
     }
-    async function act(fn) {
+    const authErrors = {
+      TRUST_OWNER_AUTH_DENIED_WINRT_TIMEOUT: "Windows 驗證逾時，請重試。",
+      TRUST_OWNER_AUTH_DENIED_UAC_TIMEOUT: "Windows UAC 確認逾時，請重試。",
+      TRUST_OWNER_AUTH_DENIED_UAC_CANCELED: "已取消 Windows UAC 確認。",
+      TRUST_OWNER_AUTH_DENIED_UAC_UNELEVATED_ADMIN_REQUIRED:
+        "此選項需要使用可透過 UAC 提升的系統管理員帳號，並從一般桌面啟動 CodePilot。",
+      TRUST_OWNER_AUTH_DENIED_UAC_SECURE_CONSENT_POLICY_REQUIRED:
+        "目前的 Windows 原則無法提供安全桌面的管理員確認。可改用 Windows Hello 或帳號密碼。",
+      TRUST_STATE_CHANGED_DURING_AUTH: "授權狀態已變更。請重新整理並檢視範圍。",
+    };
+    async function act(fn, pendingMessage = "處理中…") {
       if (busy) return;
       busy = true;
       buttons.forEach((b) => (b.disabled = true));
       document.querySelectorAll("input").forEach((i) => (i.disabled = true));
-      $("message").textContent = "處理中…";
+      $("message").textContent = pendingMessage;
       try {
         const message = await fn();
         $("message").textContent = message ?? "";
       } catch (e) {
-        $("message").textContent = e.message;
+        $("message").textContent = authErrors[e.message] ?? e.message;
       } finally {
         busy = false;
         buttons.forEach((b) => (b.disabled = false));
         document
           .querySelectorAll("input")
           .forEach((i) => (i.disabled = i.dataset.unavailable === "true"));
-        $("enable").disabled = !digest;
+        updateEnableButtons();
       }
     }
     $("refresh").onclick = () => act(refresh);
@@ -239,11 +263,11 @@
         const s = await api("preview", selection());
         digest = s.scope_digest;
         $("scope").textContent = JSON.stringify(s.scope, null, 2);
-        return "授權範圍已預覽，尚未啟用。請確認上方範圍，再按「2. 啟用 Full Trust / Always Allow」。";
+        return "請確認上方授權範圍，再選擇啟用方式。";
       });
-    $("enable").onclick = () =>
+    function enable(method) {
       act(async () => {
-        const result = await api("enable", selection());
+        const result = await api("enable", { ...selection(), auth_method: method });
         if (
           result.trust?.mode !== "full" ||
           !result.trust.active ||
@@ -251,7 +275,12 @@
         )
           throw Error("TRUST_ACTIVATION_NOT_CONFIRMED");
         return await refresh();
-      });
+      }, method === "windows_uac"
+        ? "請在 Windows UAC 提示確認「TCP/IP Ping 命令」（Microsoft Windows）。此命令只驗證本機核准。"
+        : "請在本機作業系統的驗證視窗完成確認…");
+    }
+    $("enable").onclick = () => enable("native");
+    $("enable-uac").onclick = () => enable("windows_uac");
     for (const action of ["revoke", "emergency", "restricted"])
       $(action).onclick = () =>
         act(async () => {

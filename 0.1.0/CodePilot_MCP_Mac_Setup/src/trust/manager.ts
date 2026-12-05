@@ -186,7 +186,7 @@ export class CentralTrustManager {
     updateTrustState((s) => s, "restricted_workspace_changed");
     return value;
   }
-  async enableFull(scopeInput: FullTrustScopeInput, proof: OwnerProof) {
+  async enableFull(scopeInput: FullTrustScopeInput, proof: OwnerProof, expectedRevision?: number) {
     consumeOwnerProof(proof);
     const scope = fullTrustScope.parse(scopeInput);
     if(scope.global){if(scope.terminal!=="native_commands"||scope.browser_origins!=="*"||scope.desktop_apps!=="*")throw Error("TRUST_GLOBAL_SCOPE_INVALID");}
@@ -204,17 +204,21 @@ export class CentralTrustManager {
       workspacePermission({ ...current, trusted_mode: false });
     }
     return updateTrustState(
-      (s) => ({
-        ...s,
-        identity: this.identity(),
-        mode: "full",
-        emergency_stopped: false,
-        grant: {
-          id: randomUUID(),
-          scope,
-          enabled_at: new Date().toISOString(),
-        },
-      }),
+      (s) => {
+        if (expectedRevision !== undefined && s.revision !== expectedRevision)
+          throw Error("TRUST_STATE_CHANGED_DURING_AUTH");
+        return {
+          ...s,
+          identity: this.identity(),
+          mode: "full",
+          emergency_stopped: false,
+          grant: {
+            id: randomUUID(),
+            scope,
+            enabled_at: new Date().toISOString(),
+          },
+        };
+      },
       "full_trust_enabled",
     );
   }

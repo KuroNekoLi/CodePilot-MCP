@@ -58,7 +58,7 @@ export function registerTrustTools(
               " cli trust ui",
             enable: "requires_local_owner_presence",
             native_auth: process.platform === "win32"
-              ? "Windows Hello; native owner presence required, never bypassed"
+              ? "Windows Hello, the current account password, or local UAC consent for global Full Trust"
               : process.platform === "darwin"
                 ? "macOS Touch ID / Apple Watch / user password; never bypassed"
                 : "Native owner authentication required; never bypassed",

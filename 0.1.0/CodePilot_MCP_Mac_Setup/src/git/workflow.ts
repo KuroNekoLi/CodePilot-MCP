@@ -32,6 +32,13 @@ type GitProposal = GitProposalTarget & {
 const MAX_DIFF_BYTES = 2 * 1024 * 1024;
 const TTL_MS = 10 * 60 * 1000;
 const SECRET_TEXT = /(?:authorization|proxy-authorization|cookie|set-cookie)\s*[:=]\s*(?:(?:bearer|basic)\s+)?[A-Za-z0-9._~+/=-]{12,}|(?:api[_-]?key|access[_-]?token|refresh[_-]?token|password|client[_-]?secret|secret)\s*[:=]\s*["']?[^\s"']{8,}|-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----/i;
+// A PowerShell StringBuilder initialized with a numeric capacity is empty.
+// Match the whole statement so lines with string initializers still get scanned.
+const EMPTY_POWERSHELL_BUFFER = /^[ +\-]?[ \t]*\$[A-Za-z_]\w*[ \t]*=[ \t]*New-Object[ \t]+(?:System\.)?Text\.StringBuilder[ \t]+[0-9]{1,5}[ \t]*;?[ \t]*\r?$/gim;
+
+function hasSecretText(text: string): boolean {
+  return SECRET_TEXT.test(text.replace(EMPTY_POWERSHELL_BUFFER, ""));
+}
 
 function proposalsFile(): string { return resolve(getDataDirectory(), "git-proposals.json"); }
 function sha256(value: string | Buffer): string { return createHash("sha256").update(value).digest("hex"); }
@@ -48,7 +55,7 @@ function gitEnvironment(): NodeJS.ProcessEnv {
 }
 export function checkDiff(diff: string): void {
   if (Buffer.byteLength(diff, "utf8") > MAX_DIFF_BYTES) throw new Error("GIT_DIFF_TOO_LARGE");
-  if (SECRET_TEXT.test(diff)) throw new Error("GIT_SECRET_REVIEW_BLOCKED");
+  if (hasSecretText(diff)) throw new Error("GIT_SECRET_REVIEW_BLOCKED");
 }
 function assertFresh(item: GitProposal): void { if (Date.now() - Date.parse(item.created_at) > TTL_MS) throw new Error("GIT_PROPOSAL_EXPIRED"); }
 
@@ -225,7 +232,7 @@ async function stageFilePreview(root: string, path: string): Promise<{ file: Sta
     current = await readFile(real);
     if (current.includes(0)) throw new Error("BINARY_FILE_DENIED");
     const text = current.toString("utf8");
-    if (text.includes("\uFFFD") || SECRET_TEXT.test(text)) throw new Error("GIT_SECRET_REVIEW_BLOCKED");
+    if (text.includes("\uFFFD") || hasSecretText(text)) throw new Error("GIT_SECRET_REVIEW_BLOCKED");
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
   }
