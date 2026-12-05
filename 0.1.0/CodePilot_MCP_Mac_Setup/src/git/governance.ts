@@ -76,7 +76,8 @@ function invoke(command: string, args: string[], cwd: string, timeout: number) {
   return { code: r.status, json };
 }
 /** Validate the exact immutable tree passed to commit-tree. No agent receipt accepted. */
-export async function verifyCommitGovernance(project: string, root: string, head: string, tree: string): Promise<Receipt | null> {
+export async function verifyCommitGovernance(project: string | null, root: string, head: string, tree: string): Promise<Receipt | null> {
+  if (!project) return null;
   const p = await governancePolicy(project, root);
   if (!p) return null;
   if (!/^[a-f0-9]{40}$/.test(head) || !/^[a-f0-9]{40}$/.test(tree))

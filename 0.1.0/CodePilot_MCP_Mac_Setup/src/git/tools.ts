@@ -7,16 +7,17 @@ import {
   RESOURCE_MIME_TYPE,
 } from "@modelcontextprotocol/ext-apps/server";
 import { readFile } from "node:fs/promises";
+import { isAbsolute } from "node:path";
 import { z } from "zod";
 import {
   gitStatus,
   gitDiff,
   previewGitStage,
   getGitStagePreview,
-  applyGitStage,
   previewGitCommit,
   getGitCommitPreview,
-  applyGitCommit,
+  requireGitWriteAccess,
+  gitProposalRoot,
 } from "./workflow.js";
 import {
   gitLog,
@@ -29,15 +30,26 @@ import {
 import {
   previewGitOperation,
   readGitOperation,
-  applyGitOperation,
 } from "./operations.js";
 import { GitApprovalQueue } from "./approval.js";
-import { requireProjectWriteAccess } from "../workspace/registry.js";
+import { centralTrust } from "../trust/manager.js";
+import { appendTrustAudit } from "../trust/store.js";
 export function registerGitTools(
   server: McpServer,
   record: (project: string, event: string, data: unknown) => Promise<void>,
 ) {
   const queue = new GitApprovalQueue();
+  async function recordGit(project: string | null, event: string, detail: unknown) {
+    if (project !== null) return record(project, event, detail);
+    appendTrustAudit({
+      event,
+      domain: "git",
+      revision: centralTrust.state().revision,
+      ...(detail && typeof detail === "object"
+        ? { detail: detail as Record<string, unknown> }
+        : {}),
+    });
+  }
   const uri = "ui://codepilot/git-approval-v2.html";
   registerAppResource(
     server as never,
@@ -143,10 +155,10 @@ export function registerGitTools(
     {
       title: "Read Git history, compare commits and manage changes",
       description:
-        "READ: status, diff, log (paginated), show (full message/author/dates/parents + files + paginated full binary diff), commit_files, file_diff (path required), compare (base_ref to ref), file_show, blame, branches, tags, remotes (names only), reflog, stash_list. Merge show defaults to parent=1; root commits compare to the empty tree. Follow next_offset until null; output over 2 MiB is rejected explicitly, never silently truncated. WRITE: stage_preview/stage_apply, commit_preview/commit_apply; operation_preview/operation_apply for unstage, branch_create/switch/delete, tag_create/delete, stash_push/apply/drop, fetch, pull_ff, push. For reopening a pending card use git_approval_show instead of repeating apply. Full Trust authorizes scoped writes without approval cards. Restricted writes require effective project write access plus the Git MCP App Allow/Deny card; no CLI required. Use explicit remote and branch name for remote operations. No force push, hard reset, rebase, arbitrary commands or automatic conflict resolution. Hooks/signing disabled; restore operations with custom filters require local review. Read-only calls do not change repository state. " + COMMIT_MESSAGE_INSTRUCTIONS,
+        "READ: status, diff, log (paginated), show (full message/author/dates/parents + files + paginated full binary diff), commit_files, file_diff (path required), compare (base_ref to ref), file_show, blame, branches, tags, remotes (names only), reflog, stash_list. Merge show defaults to parent=1; root commits compare to the empty tree. Follow next_offset until null; output over 2 MiB is rejected explicitly, never silently truncated. WRITE: stage_preview/stage_apply, commit_preview/commit_apply; operation_preview/operation_apply for unstage, branch_create/switch/delete, tag_create/delete, stash_push/apply/drop, fetch, pull_ff, push. With global Full Trust, pass an absolute repository root as repository_path and omit project_id; no project registration is needed. Use the same target for preview and apply. With a registered project, repository_path can be relative to its root. Full Trust authorizes scoped writes without approval cards. Restricted writes require effective project write access plus the Git MCP App Allow/Deny card; reopen a pending card with git_approval_show. Use explicit remote and branch name for remote operations. No force push, hard reset, rebase, arbitrary commands or automatic conflict resolution. Hooks/signing disabled; restore operations with custom filters require local review. Read-only calls do not change repository state. " + COMMIT_MESSAGE_INSTRUCTIONS,
       inputSchema: {
-        project_id: z.string().min(1).max(100),
-        repository_path: z.string().min(1).max(4096).optional().describe("Optional repo directory relative to the approved Full Trust project root; must resolve inside that root. Defaults to the project root."),
+        project_id: z.string().min(1).max(100).optional().describe("Approved project ID. Omit it when using an absolute repository path with global Full Trust."),
+        repository_path: z.string().min(1).max(4096).optional().describe("Absolute repository root with global Full Trust, or path relative to the approved project. Defaults to the project root when project_id is provided."),
         action: z.enum([
           "status",
           "diff",
@@ -203,9 +215,11 @@ export function registerGitTools(
       },
     },
     async (input) => {
-      const { project_id: project, action } = input;
+      const { project_id: project = null, action } = input;
       const repositoryPath = input.repository_path ?? ".";
       try {
+        if (project === null && !isAbsolute(repositoryPath))
+          throw new Error("GIT_ABSOLUTE_REPOSITORY_PATH_REQUIRED");
         let data: unknown;
         switch (action) {
           case "status":
@@ -272,16 +286,20 @@ export function registerGitTools(
           case "reflog":
             data = await gitOverview(project, action, repositoryPath);
             break;
-          case "stage_preview":
+          case "stage_preview": {
             if (!input.paths) throw new Error("GIT_PATHS_REQUIRED");
-            await requireProjectWriteAccess(project);
-            data = await previewGitStage(project, input.paths, repositoryPath);
+            await requireGitWriteAccess(project);
+            const preview = await previewGitStage(project, input.paths, repositoryPath);
+            data = project === null ? { ...preview, status: "preview" } : preview;
             break;
-          case "commit_preview":
+          }
+          case "commit_preview": {
             if (!input.message) throw new Error("GIT_COMMIT_MESSAGE_REQUIRED");
-            await requireProjectWriteAccess(project);
-            data = await previewGitCommit(project, input.message, repositoryPath);
+            await requireGitWriteAccess(project);
+            const preview = await previewGitCommit(project, input.message, repositoryPath);
+            data = project === null ? { ...preview, status: "preview" } : preview;
             break;
+          }
           case "stage_apply":
           case "commit_apply": {
             if (!input.proposal_id) throw new Error("GIT_PROPOSAL_REQUIRED");
@@ -294,7 +312,8 @@ export function registerGitTools(
               throw new Error("GIT_PROJECT_MISMATCH");
             if ((proposal.repository_path ?? ".") !== repositoryPath)
               throw new Error("GIT_REPOSITORY_MISMATCH");
-            await requireProjectWriteAccess(project);
+            await requireGitWriteAccess(project);
+            await gitProposalRoot(proposal);
             data = await queue.requestWithPolicy(
               project,
               proposal,
@@ -305,7 +324,7 @@ export function registerGitTools(
                   id,
                   repositoryPath,
                 ),
-              record,
+              recordGit,
             );
             break;
           }
@@ -326,21 +345,21 @@ export function registerGitTools(
             const plan = await readGitOperation(id, project);
             if ((plan.repository_path ?? ".") !== repositoryPath)
               throw new Error("GIT_REPOSITORY_MISMATCH");
-            await requireProjectWriteAccess(project);
+            await requireGitWriteAccess(project);
+            await gitProposalRoot(plan);
             data = await queue.requestWithPolicy(
               project,
               plan.summary,
               () => executeGitMutation(project, "operation", id, repositoryPath),
-              record,
+              recordGit,
             );
             break;
           }
         }
-        await record(project, "git_" + action, {
+        await recordGit(project, "git_" + action, {
           action,
           proposal_id: input.proposal_id ?? null,
-          ref: input.ref ?? null,
-          path: input.path ?? null,
+          ...(project === null ? {} : { ref: input.ref ?? null, path: input.path ?? null }),
         });
         if (
           data &&
@@ -365,7 +384,12 @@ export function registerGitTools(
             structuredContent: pending as Record<string, unknown>,
           };
         }
-        const result = { ok: true, project_id: project, data };
+        const result = {
+          ok: true,
+          project_id: project,
+          ...(project === null ? { repository_path: repositoryPath } : {}),
+          data,
+        };
         return {
           content: [{ type: "text", text: JSON.stringify(result) }],
           structuredContent: result,
@@ -378,7 +402,7 @@ export function registerGitTools(
           )
             ? e.message
             : "GIT_OPERATION_FAILED";
-        await record(project, "git_operation_rejected", { action, code });
+        await recordGit(project, "git_operation_rejected", { action, code });
         const result = {
           ok: false,
           project_id: project,
@@ -387,6 +411,10 @@ export function registerGitTools(
             message:
               code === "PROJECT_READ_ONLY"
                 ? "Request read/write access to this project through its project access App."
+                : code === "TRUST_GLOBAL_FULL_TRUST_REQUIRED"
+                  ? "An absolute repository path requires global Full Trust."
+                : code === "GIT_ABSOLUTE_REPOSITORY_PATH_REQUIRED"
+                  ? "Provide an absolute repository_path when omitting project_id."
                 : code === "GIT_COMMIT_MESSAGE_POLICY_INVALID"
                   ? COMMIT_MESSAGE_INSTRUCTIONS
                   : "Git operation failed; inspect status before retrying a write.",

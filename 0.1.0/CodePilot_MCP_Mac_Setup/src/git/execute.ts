@@ -4,14 +4,14 @@ import { getDataDirectory } from "../storage.js";
 import { fileURLToPath } from "node:url";
 import { projectRoot } from "./workflow.js";
 export async function executeGitMutation(
-  project: string,
+  project: string | null,
   kind: "stage" | "commit" | "operation",
   id: string,
   repositoryPath = ".",
 ) {
   const result = await runOwnedProcess(
     process.execPath,
-    [fileURLToPath(new URL("./worker.js", import.meta.url)), kind, project, id],
+    [fileURLToPath(new URL("./worker.js", import.meta.url)), kind, project ?? "", id],
     {
       cwd: await projectRoot(project, repositoryPath),
       timeout: 120000,

@@ -9,6 +9,10 @@ import { requestProjectRegistration, approveProjectRegistration } from "../works
 import { previewGitCommit, applyGitCommit } from "./workflow.js";
 import { governancePolicy, verifyCommitGovernance, probeGovernanceGraph } from "./governance.js";
 
+test("global Full Trust commits without a project skip project-specific governance",async()=>{
+  assert.equal(await verifyCommitGovernance(null,"/unregistered/repository","invalid-head","invalid-tree"),null);
+});
+
 const hash = (s: string) => createHash("sha256").update(s).digest("hex");
 const git = (root: string, ...args: string[]) =>
   execFileSync("git", ["-C", root, ...args], {encoding:"utf8",stdio:["ignore","pipe","pipe"]}).trim();

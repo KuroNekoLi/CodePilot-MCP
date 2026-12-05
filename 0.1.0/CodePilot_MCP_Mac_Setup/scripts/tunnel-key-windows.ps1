@@ -5,23 +5,28 @@ param(
 $ErrorActionPreference = 'Stop'
 $secureValue = $null
 $pointer = [IntPtr]::Zero
+$stage = 'read secure input'
 $secretRoot = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'CodePilotMCP\secrets'
 $secretPath = Join-Path $secretRoot ($SecretId + '.xml')
 try {
     if ($Action -eq 'save') {
         $secureValue = Read-Host "$SecretId API key (hidden; saved with Windows current-user DPAPI)" -AsSecureString
+        $stage = 'validate secure input'
         if ($secureValue.Length -eq 0) { throw 'No key was entered.' }
+        $stage = 'prepare secure storage'
         New-Item -ItemType Directory -Path $secretRoot -Force | Out-Null
         $credential = New-Object System.Management.Automation.PSCredential('CodePilot-Tunnel', $secureValue)
         $temporary = $secretPath + '.tmp'
         try {
+            $stage = 'encrypt credential'
             $credential | Export-Clixml -LiteralPath $temporary
-            $acl = New-Object System.Security.AccessControl.FileSecurity
-            $acl.SetAccessRuleProtection($true, $false)
-            $currentUser = [System.Security.Principal.WindowsIdentity]::GetCurrent().User
-            $acl.SetOwner($currentUser)
-            $acl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule($currentUser, 'FullControl', 'Allow')))
-            Set-Acl -LiteralPath $temporary -AclObject $acl
+            $stage = 'protect credential file permissions'
+            $currentUser = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
+            $icacls = Join-Path $env:SystemRoot 'System32\icacls.exe'
+            if (-not (Test-Path -LiteralPath $icacls)) { throw 'Windows ACL utility unavailable.' }
+            & $icacls $temporary '/inheritance:r' '/grant:r' "$($currentUser):(F)" 'SYSTEM:(F)' | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw 'Windows ACL utility failed.' }
+            $stage = 'finalize secure storage'
             Move-Item -LiteralPath $temporary -Destination $secretPath -Force
         }
         finally {
@@ -30,6 +35,7 @@ try {
         Write-Host 'Stored for this Windows account. Re-run key to replace it.'
     }
     else {
+        $stage = 'load secure credential'
         if (-not (Test-Path -LiteralPath $secretPath)) { throw 'Runtime key not configured.' }
         $credential = Import-Clixml -LiteralPath $secretPath
         if ($credential -isnot [System.Management.Automation.PSCredential]) { throw 'Invalid stored credential.' }
@@ -39,7 +45,7 @@ try {
     }
 }
 catch {
-    [Console]::Error.WriteLine('CodePilot credential operation failed. Configure the key again under this Windows account.')
+    [Console]::Error.WriteLine(("CodePilot credential operation failed while trying to {0} ({1}, HRESULT 0x{2:X8}). Configure the key again under this Windows account." -f $stage, $_.Exception.GetType().Name, $_.Exception.HResult))
     exit 1
 }
 finally {

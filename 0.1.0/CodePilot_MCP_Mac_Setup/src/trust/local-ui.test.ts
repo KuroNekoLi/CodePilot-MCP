@@ -51,7 +51,10 @@ async function fixture(
 }
 function headers(ui: Awaited<ReturnType<typeof startTrustUi>>) {
   return {
-    Authorization: "Bearer " + ui.url.split("#")[1],
+    Authorization:
+      "Bearer " +
+      (new URL(ui.url).searchParams.get("session") ??
+        new URL(ui.url).hash.slice(1)),
     Origin: ui.origin,
     "Content-Type": "application/json",
   };
