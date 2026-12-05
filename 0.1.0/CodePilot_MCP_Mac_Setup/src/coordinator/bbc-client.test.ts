@@ -1,0 +1,31 @@
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { createServer } from "node:http";
+import { createReadStream, mkdtempSync, rmSync, statSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import { downloadArtifactRemote } from "./bbc-client.js";
+
+test("downloadArtifactRemote streams and verifies artifacts larger than 20 MiB", async t => {
+  const directory=mkdtempSync(join(tmpdir(),"bbc-artifact-download-")),content=Buffer.alloc(21*1024*1024,0x61),size=content.length;
+  t.after(()=>rmSync(directory,{recursive:true,force:true}));
+  const sha256=createHash("sha256").update(content).digest("hex");
+  const server=createServer((request,response)=>{
+    if(request.url!==`/api/v1/jobs/job/artifacts/${sha256}/content`||request.headers.authorization!=="Bearer worker-token"||request.headers["x-fencing-token"]!=="7"){
+      response.writeHead(403).end();return;
+    }
+    response.writeHead(200,{"content-length":String(size)});response.end(content);
+  });
+  await new Promise<void>(resolve=>server.listen(0,"127.0.0.1",resolve));
+  t.after(()=>server.close());
+  const address=server.address();assert.ok(address&&typeof address!=="string");
+  const original=process.env.BBC_WORKFLOW_ARTIFACT_DIRECTORY;process.env.BBC_WORKFLOW_ARTIFACT_DIRECTORY=directory;
+  t.after(()=>{if(original===undefined)delete process.env.BBC_WORKFLOW_ARTIFACT_DIRECTORY;else process.env.BBC_WORKFLOW_ARTIFACT_DIRECTORY=original;});
+  const result=await downloadArtifactRemote({baseUrl:`http://127.0.0.1:${address.port}`,workerId:"worker",token:"worker-token",timeoutMs:1000},"job",7,sha256);
+  assert.equal(result.sha256,sha256);
+  assert.equal(result.size_bytes,size);
+  assert.equal(statSync(result.local_cache_path).size,size);
+  const downloaded=createHash("sha256");for await(const block of createReadStream(result.local_cache_path))downloaded.update(block);
+  assert.equal(downloaded.digest("hex"),sha256);
+});
