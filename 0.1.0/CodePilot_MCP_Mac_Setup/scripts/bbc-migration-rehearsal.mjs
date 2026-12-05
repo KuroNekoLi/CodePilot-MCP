@@ -94,6 +94,8 @@ try {
       if (typeof path === "string") pathRefs.set(path, typeof hash === "string" && /^[a-f0-9]{64}$/.test(hash) ? `legacy-artifact://${type}/sha256/${hash}` : `legacy-artifact://${type}/${basename(path)}`);
     }
     const historicalCheckpoint = sanitizeHistorical(checkpointJson, "", pathRefs);
+    const historicalCsv = sanitizeHistorical(csvRow ?? {}, "", pathRefs);
+    if (typeof historicalCsv.url === "string") historicalCsv.url = noSecretUrl(historicalCsv.url);
     const provenance = {
       source_record_sha256: sha(JSON.stringify({ videoId, old, csvRow, source_url: old?.source_url || urlById.get(videoId) || "" })),
       legacy_video_id: videoId,
@@ -107,6 +109,7 @@ try {
       historical_event_counts: Object.fromEntries([...eventCounts].filter(([key]) => key.startsWith(`${videoId}\0`)).map(([key, count]) => [key.split("\0")[1], count])),
       checkpoint_field_names: Object.keys(checkpointJson).sort(),
       historical_artifact_metadata: artifactMeta,
+      legacy_csv_row: historicalCsv,
       historical_checkpoint: historicalCheckpoint,
       historical_events: eventsByVideo.get(videoId) ?? [],
       reconciliation_required: true,

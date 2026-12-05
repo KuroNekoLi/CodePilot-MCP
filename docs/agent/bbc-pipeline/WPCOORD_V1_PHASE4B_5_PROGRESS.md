@@ -8,20 +8,22 @@
 - Coordinator 啟動時清除超過一小時、符合私有臨時檔命名格式的 abandoned upload temp；GC API 僅由 admin 驗證，且只移除超過保留期限、未登錄、未被目前 upload 使用的 blob。重複 GC 冪等。Registry 中所有 artifact 均保留，因此仍被 Job/Checkpoint/Receipt/Publication 關聯的內容不會被 GC 刪除。
 - Artifact 隔離測試已涵蓋同 SHA 並行上傳、32-byte 測試 quota、1 GiB quota 邊界（使用 sparse logical file，不消耗 1 GiB 實體空間）、GC 保留已登錄 blob、清除舊 temp 與重複 GC。磁碟真正 ENOSPC 故障注入尚未執行。
 - Coordinator CSV 匯出改為 SQLite read transaction，讓分頁讀取使用同一一致性 snapshot。
+- `bbc-pipeline-v1` CSV API 輸出恢復舊七欄順序與欄位，遷移列沿用歷史 CSV 欄值；Coordinator 尚未 reconciliation 的列輸出 `RECONCILIATION_REQUIRED`，並在 notes 保留舊 status，避免把歷史 Firebase 狀態冒充中央完成狀態。
 - 新增 `scripts/bbc-migration-rehearsal.mjs`：預設 dry-run，以 SQLite online backup 取得一致性 ledger，再逐一穩定檢查 CSV/links；產生私有 snapshot、manifest 與差異報告。Apply 模式使用穩定 `bbc-{video_id}` job key、API batch idempotency、增量去重、衝突跳過、歷史 checkpoint/event metadata 保存、路徑重映射、completion fail-closed，且不上傳媒體。Apply 必須明確 `--apply`、HTTPS/loopback 及受限 worker/admin credentials，並要求完成後撤銷 migration worker。尚未對 VPS 執行 Apply。
-- 備份腳本已增補 SQLite online backup、全 artifact directory、SHA-256 manifest、verify-backup、14 日本機 retention 及可選 rclone offsite copy；新增 restore script 會檢查 tar 路徑、manifest、資料庫與 artifact hashes，並只還原到不存在的新目錄。實際 bundle/restore drill 尚未執行。
+- 備份腳本已增補 SQLite online backup、全 artifact directory、SHA-256 manifest、verify-backup、14 日本機 retention 及可選 rclone offsite copy；新增 restore script 會檢查 tar 路徑、manifest、資料庫與 artifact hashes，並只還原到不存在的新目錄。驗證器由指定 Docker Image 執行以支援 VPS 操作。實際 bundle/restore drill 尚未執行。
+- 新增 `docker-compose.migration-rehearsal.yml`，採獨立 loopback port、container、SQLite/artifact named volumes、CPU/RAM/PID limits、healthcheck、read-only rootfs、log rotation；未加入 Caddy/public network 或 Firebase publisher credential。
 - ELP hook 由 `git rev-parse --show-toplevel` 解析當前 worktree，保留 pinned gate runner/hash、Dart package config hash 和完整架構審核。原兩項 staged 測試修改由正常 hook 通過並提交 `7979213`。
 
 ## BBC 唯讀來源快照
 
-`bbc-migration-rehearsal.mjs` 最近 dry-run：`f06ea0d1-df6c-4aae-9e15-d68e803ef179`，UTC `2026-12-05T07:03:24.750Z`。SQLite `integrity_check=ok`。
+`bbc-migration-rehearsal.mjs` 最近 dry-run：`6a8cb1d2-48f2-4636-a58f-03e81d1fdf42`，UTC `2026-12-05T07:13:38.743Z`。SQLite `integrity_check=ok`。
 
 | 來源 | 數量 / 容量 |
 |---|---:|
 | SQLite jobs | 238 |
-| SQLite events | 4,105 |
-| SQLite：COMPLETED / REVIEW_REQUIRED / RUNNING / PENDING | 141 / 88 / 6 / 3 |
-| 有效 lease（快照時間） | 6 個 jobs / 6 個 worker identities |
+| SQLite events | 4,159 |
+| SQLite：COMPLETED / REVIEW_REQUIRED / RUNNING / PENDING | 141 / 89 / 5 / 3 |
+| 有效 lease（快照時間） | 5 個 jobs / 5 個 worker identities |
 | 非空 checkpoint | 238 |
 | `BBCNews_progress.csv` | 228 rows，7 欄：index、video_id、url、audio、subtitle、status、notes |
 | `BBCNews_links.txt` | 15,729 個唯一 video IDs |
@@ -41,7 +43,7 @@ SQLite 以 SQLite online backup 建立；CSV 與 links 各自於複製前後檢�
 - 已透過專用 key 的實際私鑰檔完成 SSH 唯讀連線；`~/.ssh/codepilot-vps` 本身是目錄，私鑰位於其子目錄，未輸出或複製秘密。
 - VPS 為 2 vCPU、3.7 GiB RAM、根磁碟 38 GiB（約 19 GiB 可用、約 51% 已用）；Coordinator 原 staging 限額為 0.25 CPU / 256 MiB。
 - VPS 現有 Coordinator 為 `migration-workflow-coordinator`，其 SQLite volume 為既有 `migration_workflow_coordinator_data`。其他既有容器只做唯讀盤點，未停止或修改。
-- 本機 Docker daemon 現在可用；實際 Image Build、image digest、隔離 VPS Migration Rehearsal、Backup/Restore 與 Rollback 尚待執行。隔離部署不得掛載上述既有 Coordinator volume，並使用獨立 loopback port、volume 和 credentials。
+- 本機 Docker daemon 現在可用；`13166b1` runtime code 已成功建置 `linux/amd64` image，digest `sha256:bb9c7a16e0cf50e971147f712011a57d1ddccb767ed4bfdd39b5acaaf68a94fc`。此 digest 尚未包含後續 CSV compatibility code。隔離 VPS Migration Rehearsal、Backup/Restore 與 Rollback 尚待執行。隔離部署不得掛載上述既有 Coordinator volume，並使用獨立 loopback port、volume 和 credentials。
 - 不得把此階段的 migration candidates 接到正式 Worker；所有匯入起始為 PENDING，且 checkpoint 標記 `reconciliation_required`，絕不由 CSV 或歷史狀態直接宣告完成。
 
 ## ELP 現況與限制

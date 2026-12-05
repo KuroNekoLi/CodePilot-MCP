@@ -16,7 +16,8 @@ python3 - "$archive" <<'PY'
 import sys,tarfile
 with tarfile.open(sys.argv[1],'r:gz') as t:
     for member in t.getmembers():
-        name=member.name.lstrip('./')
+        name=member.name
+        while name.startswith('./'): name=name[2:]
         if name.startswith('/') or '..' in name.split('/') or member.issym() or member.islnk() or not (member.isfile() or member.isdir()):
             raise SystemExit('backup archive contains an unsafe path or entry')
 PY
@@ -44,7 +45,11 @@ for current,dirs,names in os.walk(root,followlinks=False):
         if digest.hexdigest()!=item['sha256']: raise SystemExit('backup manifest hash mismatch')
 if actual!=set(expected): raise SystemExit('backup manifest file set mismatch')
 PY
-node dist/coordinator/verify-backup.js "$temp/coordinator.sqlite3" "$temp/artifacts"
+if [[ -n "${COORDINATOR_VERIFY_IMAGE:-}" ]]; then
+  docker run --rm --network none --user 0:0 -v "$temp:/restore:ro" "$COORDINATOR_VERIFY_IMAGE" node dist/coordinator/verify-backup.js /restore/coordinator.sqlite3 /restore/artifacts
+else
+  node dist/coordinator/verify-backup.js "$temp/coordinator.sqlite3" "$temp/artifacts"
+fi
 mv "$temp" "$destination"
 trap - EXIT
 printf '%s\n' "$destination"

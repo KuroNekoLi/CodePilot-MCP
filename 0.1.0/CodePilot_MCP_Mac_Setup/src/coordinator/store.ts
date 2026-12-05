@@ -524,6 +524,19 @@ export function exportProgressCsv(db: Database.Database, workflowId: string) {
     workflow(db,workflowId);
     const jobs=[] as CoordinatorJob[];for(let offset=0;;offset+=500){const batch=listJobs(db,{workflow_id:workflowId,limit:500,offset});jobs.push(...batch);if(batch.length<500)break;}
     const field=(value:unknown)=>`"${String(value??"").replace(/"/g,'""')}"`;
+    if(workflowId==="bbc-pipeline-v1"){
+      const header=["index","video_id","url","audio","subtitle","status","notes"];
+      const rows=jobs.map((job,index)=>{
+        const provenance=job.checkpoint.migration_provenance&&typeof job.checkpoint.migration_provenance==="object"?job.checkpoint.migration_provenance as Record<string,any>:null;
+        const legacy=provenance?.legacy_csv_row&&typeof provenance.legacy_csv_row==="object"?provenance.legacy_csv_row as Record<string,unknown>:{};
+        const artifact=(type:string)=>String(provenance?.historical_artifact_metadata?.find((item:any)=>item.type===type)?.sha256??"");
+        const subtitleRef=artifact("subtitle"),mediaRef=artifact("media");
+        const legacyStatus=String(legacy.status??provenance?.legacy_status??"");
+        const notes=[String(legacy.notes??""),...(provenance?.reconciliation_required?[`historical_status=${legacyStatus||"unknown"}; coordinator=reconciliation_required`]:[])].filter(Boolean).join("; ");
+        return [legacy.index??index+1,provenance?.legacy_video_id??job.job_key.replace(/^bbc-/,""),legacy.url??job.checkpoint.source_url??"",legacy.audio??(mediaRef?`legacy-artifact://media/sha256/${mediaRef}`:""),legacy.subtitle??(subtitleRef?`legacy-artifact://subtitle/sha256/${subtitleRef}`:""),provenance?.reconciliation_required?"RECONCILIATION_REQUIRED":legacyStatus||job.status,notes].map(field).join(",");
+      });
+      return [header.map(field).join(","),...rows].join("\r\n")+"\r\n";
+    }
     const header=["job_id","job_key","title","stage","status","attempt","worker_id","lease_until_ms","updated_at_ms"];
     return [header.map(field).join(","),...jobs.map(job=>[job.job_id,job.job_key,job.title,job.stage,job.status,job.attempt,job.lease_owner,job.lease_until_ms,job.updated_at_ms].map(field).join(","))].join("\r\n")+"\r\n";
   })();

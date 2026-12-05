@@ -16,7 +16,8 @@ docker exec "$container_name" node dist/coordinator/backup-db.js "$remote_db"
 docker cp "$container_name:$remote_db" "$snapshot/coordinator.sqlite3"
 docker exec "$container_name" rm -f "$remote_db"
 docker cp "$container_name:$artifact_dir" "$snapshot/artifacts"
-node dist/coordinator/verify-backup.js "$snapshot/coordinator.sqlite3" "$snapshot/artifacts"
+verify_image="${COORDINATOR_VERIFY_IMAGE:-$(docker inspect --format '{{.Config.Image}}' "$container_name")}"
+docker run --rm --network none --user 0:0 -v "$snapshot:/restore:ro" "$verify_image" node dist/coordinator/verify-backup.js /restore/coordinator.sqlite3 /restore/artifacts
 
 python3 - "$snapshot" "$timestamp" <<'PY'
 import hashlib,json,os,sys

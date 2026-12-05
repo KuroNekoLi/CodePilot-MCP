@@ -144,3 +144,15 @@ test("dashboard uses a separate read-only token",async()=>{
     const dashboard=await json(f.base,"/api/v1/dashboard",{headers:{"x-coordinator-dashboard-token":DASHBOARD}});assert.equal(dashboard.response.status,200);assert.deepEqual(dashboard.body.jobs,[]);
   }finally{await f.close();}
 });
+
+test("BBC export API retains its legacy CSV columns and labels imported completion as reconciliation required",async()=>{
+  const f=await fixture();try{
+    const bbcWorkflow={workflow_id:"bbc-pipeline-v1",version:"1.0.0",stages:[{id:"DISCOVERY",required_capabilities:["bbc.pipeline"],completion_artifacts:[],completion_receipts:[]}]};
+    await json(f.base,"/api/v1/admin/workflows",admin("POST",bbcWorkflow));
+    const identity={worker_id:"worker-csv",device_id:"device-csv",runtime_id:"codepilot",session_id:"session-csv",instance_id:"instance-csv",platform:"darwin",capabilities:["bbc.pipeline"]};
+    const created=await json(f.base,"/api/v1/admin/workers",{...admin("POST",identity),headers:{...admin("POST",identity).headers,"idempotency-key":"provision-csv"}});const token=created.body.token as string;
+    const job=await json(f.base,"/api/v1/workflows/bbc-pipeline-v1/jobs",{...worker(token,"POST",{jobs:[{job_key:"bbc-export-video",title:"Export test",checkpoint:{source_url:"https://example.test/video",migration_provenance:{legacy_video_id:"export-video",legacy_status:"FIREBASE_VERIFIED",reconciliation_required:true,legacy_csv_row:{index:"9",video_id:"export-video",url:"https://example.test/video",status:"FIREBASE_VERIFIED",notes:"legacy note"}}}}]}),headers:{...worker(token,"POST",{}).headers,"idempotency-key":"csv-job"}});assert.equal(job.response.status,200);
+    const exported=await fetch(`${f.base}/api/v1/admin/jobs/export.csv?workflow_id=bbc-pipeline-v1`,admin("GET"));assert.equal(exported.status,200);assert.match(exported.headers.get("content-type")??"",/text\/csv/);
+    const csv=await exported.text();assert.ok(csv.startsWith('"index","video_id","url","audio","subtitle","status","notes"\r\n'));assert.match(csv,/"9","export-video","https:\/\/example\.test\/video","","","RECONCILIATION_REQUIRED","legacy note; historical_status=FIREBASE_VERIFIED; coordinator=reconciliation_required"/);
+  }finally{await f.close();}
+});
