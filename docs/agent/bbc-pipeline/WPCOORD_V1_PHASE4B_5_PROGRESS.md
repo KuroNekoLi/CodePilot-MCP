@@ -45,9 +45,9 @@ SQLite 以 SQLite online backup 建立；CSV 與 links 各自於複製前後檢�
 - 已透過專用 key 的實際私鑰檔完成 SSH 唯讀連線；`~/.ssh/codepilot-vps` 本身是目錄，私鑰位於其子目錄，未輸出或複製秘密。
 - VPS 為 2 vCPU、3.7 GiB RAM、根磁碟 38 GiB（約 19 GiB 可用、約 51% 已用）；Coordinator 原 staging 限額為 0.25 CPU / 256 MiB。
 - VPS 現有 Coordinator 為 `migration-workflow-coordinator`，其 SQLite volume 為既有 `migration_workflow_coordinator_data`。其他既有容器只做唯讀盤點，未停止或修改。
-- 本機 Docker buildx 已實際建置 `linux/amd64` Image，revision label 對應 Git `272b2c04d893a66868fc147934ee58e776c51567`，tag `codepilot/workflow-coordinator:phase4b-272b2c0`，manifest digest `sha256:52107a520e326b2dca1839635f12a14a2806412c403c3216a026523ad7c0a7fd`；VPS Image inspect 得到相同 digest 與 revision。
-- VPS 新增 service/container `migration-workflow-coordinator-rehearsal`，僅綁定 `127.0.0.1:18091`；以 SSH tunnel 從 Mac 驗收。獨立 named volumes：`migration_workflow_coordinator_rehearsal_data`、`migration_workflow_coordinator_rehearsal_artifacts`；health/readiness `ok/ready`、schema 2；限制 0.25 CPU、256 MiB RAM、64 PIDs、read-only rootfs、log rotation 10 MiB × 3；未設定 Publisher/Firebase target。SQLite、Dashboard 與 API 未公開網路暴露。
-- 07:50 VPS 資源讀值：2 vCPU、3.7 GiB RAM，used 約 2.6 GiB、available 約 1.2 GiB；根磁碟 38 GiB，used 顯示 20 GiB、available 19 GiB（51%）。部署前讀值約 used 2.5 GiB、available 1.2 GiB、disk used 19 GiB/available 19 GiB；`df -h` 為四捨五入，不是精確位元組比較。測試 quota 的 sparse file 實際 allocated blocks 為 0 並已刪除。
+- 最終 Image 以 `linux/amd64` buildx 實際建置，`org.opencontainers.image.revision=64028b357c659416dace25e45dcbe30fe726cb18`，tag `codepilot/workflow-coordinator:phase4b-64028b3`，manifest/Image ID `sha256:5ef02ea48e96891b8d9e29663113c6e4e4cc864707028fd4824b95f52479584c`。Docker build npm audit `found 0 vulnerabilities`；VPS Image inspect revision、platform 與 digest 均一致。Image 建置對應 code commit `64028b3`，其後只修改驗收文件。
+- VPS service/container `migration-workflow-coordinator-rehearsal` 使用最終 Image，僅綁定 `127.0.0.1:18091`，經 SSH tunnel 從 Mac 驗收。獨立 named volumes：`migration_workflow_coordinator_rehearsal_data`、`migration_workflow_coordinator_rehearsal_artifacts`；health/readiness `ok/ready`、schema 2；限制 0.25 CPU、256 MiB RAM、64 PIDs、read-only rootfs、log rotation 10 MiB × 3；未設定 Publisher/Firebase target。SQLite、Dashboard 與 API 未公開網路暴露。以新 image 和全新 named volumes 驗證兩個資料目錄為 `node:node`，健康啟動後已刪除測試 volumes。
+- 最終資源讀值：2 vCPU、3.7 GiB RAM，used 約 2.5 GiB、available 約 1.2 GiB；根磁碟 38 GiB，used 顯示 20 GiB、available 19 GiB（52%）。部署前讀值約 used 2.5 GiB、available 1.2 GiB、disk used 19 GiB/available 19 GiB；`df -h` 為四捨五入，不是精確位元組比較。Quota 測試 sparse file 實際 allocated blocks 為 0 並已刪除。
 - 部署前後其他既有容器持續執行：`migration-workflow-coordinator`、dictionary API、MySQL、linlinews、TWSE strategy、Caddy、fulltext RSS；沒有停止、重建、重設 volume 或更改其設定。既有 Coordinator health 為 healthy。
 - 不得把此階段的 migration candidates 接到正式 Worker；所有匯入起始為 PENDING，且 checkpoint 標記 `reconciliation_required`，絕不由 CSV 或歷史狀態直接宣告完成。
 
@@ -74,7 +74,7 @@ SQLite 以 SQLite online backup 建立；CSV 與 links 各自於複製前後檢�
 1. Staging rehearsal 使用獨立的 image tag、service/container、loopback port、SQLite volume、artifact volume 與 secrets 檔；rollback 僅停止該 rehearsal container，再以記錄的 prior image 指向同一 rehearsal volume。
 2. 若 schema 新版不向後相容，先在空白的 rehearsal volume 以已驗證 backup restore，確認 integrity、job/checkpoint/artifact readback，再啟動舊 image；不得讓舊 image 直接讀取不相容 schema。
 3. 保留 backup archive、manifest、Git revision、image digest 與 schema version 對照。正式切換日若 Firebase 已發布，rollback 必須先 reconcile Firebase manifest/readback，禁止只還原 SQLite 並覆蓋或遺失較新發布。
-4. 已在獨立 restore copy 以 Phase 4A Image `codepilot/workflow-coordinator:phase4a-finalization`（revision `c4a7f1d4bf1d2750ad4f462c6928eb777c55638b`）實際回退；Health/Readiness schema 2、遷移 Job/checkpoint、已註冊 artifact 的 API SHA-256 readback 均通過。主 rehearsal container 未回退，仍運行 revision `272b2c0`。
+4. 已在獨立 restore copy 以 Phase 4A Image `codepilot/workflow-coordinator:phase4a-finalization`（revision `c4a7f1d4bf1d2750ad4f462c6928eb777c55638b`）實際回退；Health/Readiness schema 2、遷移 Job/checkpoint、已註冊 artifact 的 API SHA-256 readback 均通過。主 rehearsal container 維持最終 revision `64028b3`。
 
 ## Staging 操作與回退步驟
 
