@@ -408,20 +408,67 @@ export function submitQualityReceipt(db: Database.Database, jobId: string, lease
   return {receipt_id:saved.receipt_id,receipt_type:input.receipt_type,receipt_sha256:input.receipt_sha256,dependency_hash:input.dependency_hash,validator_version:input.validator_version};
 }
 
-export function preparePublication(db: Database.Database, jobId: string, lease: Lease, input: {idempotency_key:string;manifest_hash:string}, now = Date.now()) {
+export function preparePublication(db: Database.Database, jobId: string, lease: Lease, input: {idempotency_key:string;manifest_hash:string;target:PublicationTarget;quality_receipt_id:string}, now = Date.now()) {
   if (!validId(input.idempotency_key) || !HASH.test(input.manifest_hash)) throw new Error("COORDINATOR_PUBLICATION_INVALID");
-  const row = assertLease(db,jobId,lease,now), requestHash = hashCanonical({job_id:jobId,manifest_hash:input.manifest_hash});
-  const publicationId = randomUUID();
-  db.prepare(`INSERT INTO coordinator_publications(publication_id,job_id,idempotency_key,manifest_hash,state,request_hash,target_key,target_json,
-    publication_generation,authorized_fencing_token,request_worker_id,created_at_ms,updated_at_ms)
-    VALUES(?,?,?,?,'REQUESTED',?,NULL,NULL,NULL,?,?,?,?) ON CONFLICT(job_id,idempotency_key) DO NOTHING`)
-    .run(publicationId,jobId,input.idempotency_key,input.manifest_hash,requestHash,lease.fencing_token,lease.worker_id,now,now);
-  const saved = db.prepare("SELECT publication_id,manifest_hash,state,request_hash,receipt_json FROM coordinator_publications WHERE job_id=? AND idempotency_key=?").get(jobId,input.idempotency_key) as {
-    publication_id:string;manifest_hash:string;state:string;request_hash:string;receipt_json:string|null
-  };
-  if (saved.request_hash !== requestHash || saved.manifest_hash !== input.manifest_hash) throw new Error("COORDINATOR_PUBLICATION_IDEMPOTENCY_CONFLICT");
-  event(db,{workflow_id:row.workflow_id,job_id:jobId,worker_id:lease.worker_id,event_type:"PUBLICATION_PREPARED",fencing_token:lease.fencing_token,payload:{publication_id:saved.publication_id,idempotency_key:input.idempotency_key,manifest_hash:input.manifest_hash,state:saved.state},now});
-  return {publication_id:saved.publication_id,idempotency_key:input.idempotency_key,manifest_hash:input.manifest_hash,state:saved.state,prior_receipt:saved.receipt_json?JSON.parse(saved.receipt_json):null};
+  const create=db.transaction(()=>{
+    const job=db.prepare("SELECT job_key,workflow_id FROM coordinator_jobs WHERE job_id=?").get(jobId) as {job_key:string;workflow_id:string}|undefined;
+    if(!job)throw new Error("COORDINATOR_JOB_NOT_FOUND");
+    const target={...input.target,material_id:input.target.material_id||`bbc_${job.job_key}`},targetKey=hashCanonical({project:target.project,bucket:target.bucket,uid:target.uid,material_id:target.material_id});
+    const requestHash = hashCanonical({job_id:jobId,manifest_hash:input.manifest_hash,target,quality_receipt_id:input.quality_receipt_id});
+    const existing=db.prepare("SELECT publication_id,manifest_hash,state,request_hash,receipt_json,idempotency_key,publication_generation,target_key,target_json,request_worker_id FROM coordinator_publications WHERE job_id=? AND idempotency_key=?").get(jobId,input.idempotency_key) as any;
+    if(existing){if(existing.request_worker_id!==lease.worker_id||existing.request_hash!==requestHash||existing.manifest_hash!==input.manifest_hash)throw new Error("COORDINATOR_PUBLICATION_IDEMPOTENCY_CONFLICT");return existing;}
+    const row=assertLease(db,jobId,lease,now);
+    if(row.stage!=="FIREBASE_SYNCHRONIZATION")throw new Error("COORDINATOR_PUBLICATION_STAGE_INVALID");
+    const quality=db.prepare("SELECT dependency_hash,stage,producer_worker_id,fencing_token FROM coordinator_quality_receipts WHERE receipt_id=? AND job_id=? AND receipt_type='firebase_publication_quality'").get(input.quality_receipt_id,jobId) as {dependency_hash:string;stage:string;producer_worker_id:string;fencing_token:number}|undefined;
+    if(!quality||quality.dependency_hash!==input.manifest_hash||quality.stage!==row.stage||quality.producer_worker_id!==lease.worker_id||quality.fencing_token!==lease.fencing_token)throw new Error("COORDINATOR_PUBLICATION_QUALITY_RECEIPT_REQUIRED");
+    const generationRow=db.prepare("SELECT MAX(publication_generation) AS generation FROM coordinator_publications WHERE target_key=?").get(targetKey) as {generation:number|null};
+    const generation=(generationRow.generation??0)+1,publicationId=randomUUID();
+    db.prepare(`INSERT INTO coordinator_publications(publication_id,job_id,idempotency_key,manifest_hash,state,request_hash,receipt_json,target_key,target_json,
+      publication_generation,authorized_fencing_token,quality_receipt_id,request_worker_id,created_at_ms,updated_at_ms)
+      VALUES(?,?,?,?,'REQUESTED',?,NULL,?,?,?,?,?,?,?,?)`)
+      .run(publicationId,jobId,input.idempotency_key,input.manifest_hash,requestHash,targetKey,JSON.stringify(target),generation,lease.fencing_token,input.quality_receipt_id,lease.worker_id,now,now);
+    // Atomically fence all subsequent writes from the submitting Worker while publication owns the job.
+    db.prepare("UPDATE coordinator_jobs SET status='BLOCKED',lease_owner=NULL,lease_until_ms=NULL,fencing_token=fencing_token+1,updated_at_ms=? WHERE job_id=? AND fencing_token=?")
+      .run(now,jobId,lease.fencing_token);
+    event(db,{workflow_id:row.workflow_id,job_id:jobId,worker_id:lease.worker_id,event_type:"PUBLICATION_PREPARED",fencing_token:lease.fencing_token,payload:{publication_id:publicationId,idempotency_key:input.idempotency_key,manifest_hash:input.manifest_hash,state:"REQUESTED",publication_generation:generation},now});
+    return {publication_id:publicationId,manifest_hash:input.manifest_hash,state:"REQUESTED",request_hash:requestHash,receipt_json:null,idempotency_key:input.idempotency_key,publication_generation:generation,target_key:targetKey,target_json:JSON.stringify(target)};
+  });
+  const saved=create.immediate() as {publication_id:string;manifest_hash:string;state:string;request_hash:string;receipt_json:string|null;idempotency_key:string;publication_generation:number;target_json:string};
+  return {publication_id:saved.publication_id,idempotency_key:saved.idempotency_key,manifest_hash:saved.manifest_hash,state:saved.state,publication_generation:saved.publication_generation,target:JSON.parse(saved.target_json),prior_receipt:saved.receipt_json?JSON.parse(saved.receipt_json):null};
+}
+
+export type PublicationRow={publication_id:string;job_id:string;manifest_hash:string;state:string;target_key:string;target_json:string;publication_generation:number;quality_receipt_id:string;publisher_owner:string|null;publisher_lease_until_ms:number|null;execution_attempt:number;request_worker_id:string|null;authorized_fencing_token:number|null};
+export function claimPublication(db:Database.Database,owner:string,now=Date.now(),leaseMs=120_000):PublicationRow|null{
+  const claim=db.transaction(()=>{
+    const row=db.prepare(`SELECT * FROM coordinator_publications WHERE state IN ('REQUESTED','RECONCILE_REQUIRED','RETRYABLE_FAILURE','PUBLISHING','VERIFYING') AND (publisher_lease_until_ms IS NULL OR publisher_lease_until_ms<=?) ORDER BY created_at_ms LIMIT 1`).get(now) as PublicationRow|undefined;
+    if(!row)return null;
+    const changed=db.prepare("UPDATE coordinator_publications SET state='PUBLISHING',publisher_owner=?,publisher_lease_until_ms=?,execution_attempt=execution_attempt+1,updated_at_ms=? WHERE publication_id=? AND (publisher_lease_until_ms IS NULL OR publisher_lease_until_ms<=?)").run(owner,now+leaseMs,now,row.publication_id,now).changes;
+    if(changed!==1)return null;
+    db.prepare("INSERT INTO coordinator_events(event_id,workflow_id,job_id,event_type,payload_json,occurred_at_ms) SELECT ?,workflow_id,?,'PUBLISHER_CLAIMED',?,? FROM coordinator_jobs WHERE job_id=?").run(randomUUID(),row.job_id,JSON.stringify({publication_id:row.publication_id,attempt:row.execution_attempt+1}),now,row.job_id);
+    return db.prepare("SELECT * FROM coordinator_publications WHERE publication_id=?").get(row.publication_id) as PublicationRow;
+  });return claim.immediate();
+}
+export function renewPublicationOwnership(db:Database.Database,publicationId:string,owner:string,now=Date.now(),leaseMs=120_000){
+  const changed=db.prepare("UPDATE coordinator_publications SET publisher_lease_until_ms=?,updated_at_ms=? WHERE publication_id=? AND publisher_owner=? AND state='PUBLISHING' AND publisher_lease_until_ms>?").run(now+leaseMs,now,publicationId,owner,now).changes;
+  if(changed!==1)throw new Error("COORDINATOR_PUBLISHER_OWNERSHIP_LOST");
+}
+export function finishPublication(db:Database.Database,row:PublicationRow,owner:string,receipt:Record<string,unknown>,now=Date.now()){
+  const finish=db.transaction(()=>{
+    const current=db.prepare("SELECT * FROM coordinator_publications WHERE publication_id=?").get(row.publication_id) as PublicationRow|undefined;
+    if(!current||current.publisher_owner!==owner||!current.publisher_lease_until_ms||current.publisher_lease_until_ms<=now||current.state!=="PUBLISHING")throw new Error("COORDINATOR_PUBLISHER_OWNERSHIP_LOST");
+    const receiptJson=JSON.stringify(receipt);
+    db.prepare("UPDATE coordinator_publications SET state='COMPLETED',receipt_json=?,publisher_owner=NULL,publisher_lease_until_ms=NULL,last_error_code=NULL,updated_at_ms=? WHERE publication_id=? AND publisher_owner=?").run(receiptJson,now,row.publication_id,owner);
+    db.prepare("UPDATE coordinator_jobs SET status='COMPLETED',lease_owner=NULL,lease_until_ms=NULL,updated_at_ms=? WHERE job_id=? AND status='BLOCKED'").run(now,row.job_id);
+    db.prepare("INSERT INTO coordinator_events(event_id,workflow_id,job_id,event_type,payload_json,occurred_at_ms) SELECT ?,workflow_id,?,'PUBLICATION_COMPLETED',?,? FROM coordinator_jobs WHERE job_id=?").run(randomUUID(),row.job_id,JSON.stringify({publication_id:row.publication_id,receipt_hash:hashCanonical(receipt)}),now,row.job_id);
+  });finish.immediate();
+}
+export function failPublication(db:Database.Database,row:PublicationRow,owner:string,errorCode:string,now=Date.now()){
+  if(!/^[A-Z0-9_]{1,100}$/.test(errorCode))errorCode="COORDINATOR_PUBLICATION_FAILED";
+  const permanent=/_INVALID|_MISMATCH|_MISSING|_REQUIRED|_AMBIGUOUS|_CONFLICT|_UNSUPPORTED|_TOO_LONG|_STALE|VIDEO_ID_INVALID|LOCAL_QUALITY_GATE_FAILED/.test(errorCode);
+  const next=permanent?"PERMANENT_FAILURE":"RECONCILE_REQUIRED";
+  const changed=db.prepare("UPDATE coordinator_publications SET state=?,publisher_owner=NULL,publisher_lease_until_ms=?,last_error_code=?,updated_at_ms=? WHERE publication_id=? AND publisher_owner=? AND publisher_lease_until_ms>?").run(next,permanent?null:now+5_000,errorCode,now,row.publication_id,owner,now).changes;
+  if(changed!==1)throw new Error("COORDINATOR_PUBLISHER_OWNERSHIP_LOST");
+  if(permanent)db.prepare("UPDATE coordinator_jobs SET status='FAILED',lease_owner=NULL,lease_until_ms=NULL,updated_at_ms=? WHERE job_id=? AND status='BLOCKED'").run(now,row.job_id);
 }
 
 export function getJob(db: Database.Database, jobId: string) {

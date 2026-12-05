@@ -9,7 +9,7 @@ import { validateBbcArtifacts } from "./bbc-quality.js";
 import { configureBbcFirebaseOwner, syncBbcJobToFirebase } from "./bbc-firebase-sync.js";
 import { getDataDirectory } from "../storage.js";
 import { requireProjectWriteAccess } from "../workspace/registry.js";
-import { capabilityRemote, checkpointRemote, claimRemote, discoverRemote, downloadArtifactRemote, getRemoteJob, hashCanonical, listArtifactsRemote, listQualityReceiptsRemote, listRemote, preparePublicationRemote, recoverRemote, releaseRemote, remoteConfig, renewRemote, runRemote, submitReceiptRemote, uploadArtifactRemote } from "../coordinator/bbc-client.js";
+import { capabilityRemote, checkpointRemote, claimRemote, discoverRemote, downloadArtifactRemote, getRemoteJob, hashCanonical, listArtifactsRemote, listQualityReceiptsRemote, listRemote, preparePublicationRemote, publicationStatusRemote, recoverRemote, releaseRemote, remoteConfig, renewRemote, runRemote, submitReceiptRemote, uploadArtifactRemote } from "../coordinator/bbc-client.js";
 
 export const BBC_STAGES = ["DISCOVERY", "DOWNLOAD", "CLASSIFICATION", "TRANSCRIPTION", "SUBTITLE_GENERATION", "SUBTITLE_REVIEW", "LEARNING_CONTENT_GENERATION", "CONTENT_VALIDATION", "LOCAL_PUBLICATION", "FIREBASE_SYNCHRONIZATION", "FINAL_VERIFICATION"] as const;
 export type BbcStage = typeof BBC_STAGES[number];
@@ -316,13 +316,13 @@ export function registerBbcPipeline(server: McpServer) {
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
     inputSchema: z.object({
       project_id: z.string().min(1).max(100),
-      action: z.enum(["run", "skill", "status", "discover", "validate", "configure-owner", "sync", "claim", "heartbeat", "recover", "checkpoint", "advance", "release", "capabilities", "artifact-upload", "artifact-download", "artifact-list", "quality-receipt", "publication-prepare"]).default("run"),
+      action: z.enum(["run", "skill", "status", "discover", "validate", "configure-owner", "sync", "claim", "heartbeat", "recover", "checkpoint", "advance", "release", "capabilities", "artifact-upload", "artifact-download", "artifact-list", "quality-receipt", "publication-prepare", "publication-status"]).default("run"),
       video_id: z.string().optional(), worker_id: z.string().optional(), stage: z.enum(BBC_STAGES).optional(),
       coordinator_job_id: z.string().optional(), fencing_token: z.number().int().positive().optional(), capabilities: z.array(z.string()).optional(),
       artifact_path: z.string().optional(), artifact_sha256: z.string().optional(), artifact_type: z.string().optional(), schema_version: z.string().optional(), validator_version: z.string().optional(), dependency_hash: z.string().optional(),
       media_path: z.string().optional(), subtitle_path: z.string().optional(), learning_content_path: z.string().optional(), media_hash: z.string().optional(), subtitle_hash: z.string().optional(), learning_content_hash: z.string().optional(),
       receipt_type: z.string().optional(), receipt_sha256: z.string().optional(), receipt_payload: z.record(z.string(),z.unknown()).optional(),
-      idempotency_key: z.string().optional(), manifest_hash: z.string().optional(), readback_receipt: z.record(z.string(),z.unknown()).optional(),
+      idempotency_key: z.string().optional(), manifest_hash: z.string().optional(), publication_id: z.string().optional(),
       stage_status: z.enum(BBC_JOB_STATUSES).optional(), patch: z.record(z.string(), z.unknown()).optional(),
       checkpoint: z.record(z.string(), z.unknown()).optional(), limit: z.number().int().min(1).max(500).default(50),
       owner_uid: z.string().optional(),
@@ -348,6 +348,7 @@ export function registerBbcPipeline(server: McpServer) {
       if(input.action==="artifact-list"){if(!jobId||!token)throw new Error("BBC_COORDINATOR_ARTIFACT_FIELDS_REQUIRED");const result=await listArtifactsRemote(coordinator,jobId,token);return {content:[{type:"text" as const,text:JSON.stringify(result)}],structuredContent:result};}
       if(input.action==="quality-receipt"){if(!jobId||!token||!input.receipt_type||!input.receipt_sha256||!input.dependency_hash||!input.validator_version||!input.receipt_payload)throw new Error("BBC_COORDINATOR_RECEIPT_FIELDS_REQUIRED");const result=await submitReceiptRemote(coordinator,jobId,token,{receiptType:input.receipt_type,receiptSha256:input.receipt_sha256,dependencyHash:input.dependency_hash,validatorVersion:input.validator_version,payload:input.receipt_payload});return {content:[{type:"text" as const,text:JSON.stringify(result)}],structuredContent:result};}
       if(input.action==="publication-prepare"){if(!jobId||!token||!input.idempotency_key||!input.manifest_hash)throw new Error("BBC_COORDINATOR_PUBLICATION_FIELDS_REQUIRED");const result=await preparePublicationRemote(coordinator,jobId,token,input.idempotency_key,input.manifest_hash);return {content:[{type:"text" as const,text:JSON.stringify(result)}],structuredContent:result};}
+      if(input.action==="publication-status"){if(!jobId||!input.publication_id)throw new Error("BBC_COORDINATOR_PUBLICATION_FIELDS_REQUIRED");const result=await publicationStatusRemote(coordinator,jobId,input.publication_id);return {content:[{type:"text" as const,text:JSON.stringify(result)}],structuredContent:result};}
       if(input.action==="checkpoint"||input.action==="advance"){if(!jobId||!token||!input.stage)throw new Error("BBC_COORDINATOR_CHECKPOINT_FIELDS_REQUIRED");if(input.action==="advance"&&input.stage_status!==undefined)throw new Error("BBC_ADVANCE_STATUS_NOT_ALLOWED");const status=input.action==="advance"?"PENDING":input.stage_status;if(!status)throw new Error("BBC_CHECKPOINT_STATUS_REQUIRED");const payload:{stage:string;status:string;patch?:Record<string,unknown>;checkpoint?:Record<string,unknown>}={stage:input.stage,status,...(input.patch?{patch:input.patch}:{}),...(input.checkpoint?{checkpoint:input.checkpoint}:{})};const result=await checkpointRemote(coordinator,jobId,token,payload);return {content:[{type:"text" as const,text:JSON.stringify(result)}],structuredContent:result};}
       throw new Error("BBC_COORDINATOR_ACTION_REQUIRES_ARTIFACT_OR_PUBLICATION_ADAPTER");
     }

@@ -1,0 +1,169 @@
+{
+  "schemaVersion": 1,
+  "source": {
+    "sourceLanguage": "en",
+    "targetLanguage": "zh-TW",
+    "englishContentHash": "71c3e4790532b4e1ac9f55b5cddb1d9043b9464aeef2a2149bfade1a16a610f2",
+    "englishAnchorHash": "1e4947fd92fec58438fab1ad88bbdf01e7de5ba8678639f53c5d1c9445cd576a",
+    "chineseAnchorHash": "5187a10f3ce916385dcc3de9e8f0a3969f58e193085b87b76f5d9b0dd4d3fc94",
+    "originalBytesHash": "b6a946c654d8056e0043ad268c8812af51cbee4a7495770af5f8509cc1e7a9f8"
+  },
+  "generation": {
+    "engineVersion": "1",
+    "promptVersion": "1",
+    "analysisProfile": "synthetic",
+    "generatedAt": "2026-12-01T00:00:00Z"
+  },
+  "summary": {
+    "estimatedLevel": "B2",
+    "topics": [
+      "synthetic"
+    ]
+  },
+  "sentences": [
+    {
+      "sentenceId": "s0",
+      "text": "Dr. Lee will come under fire today.",
+      "uncertain": false,
+      "sourceSpans": [
+        {
+          "cueOrdinal": 0,
+          "cueTextHash": "1d391d9aff934c9f55383f208a6dbf7618b6296221d7c76f6204d519175af9f9",
+          "rawStartMs": 1000,
+          "rawEndMs": 3000,
+          "start": 0,
+          "end": 17
+        },
+        {
+          "cueOrdinal": 1,
+          "cueTextHash": "57a42375194382dabf01e7e78aac98143260d63263d60e984e5e3dee8da29c8b",
+          "rawStartMs": 3000,
+          "rawEndMs": 6000,
+          "start": 0,
+          "end": 17
+        }
+      ]
+    },
+    {
+      "sentenceId": "s1",
+      "text": "We agree.",
+      "uncertain": false,
+      "sourceSpans": [
+        {
+          "cueOrdinal": 1,
+          "cueTextHash": "57a42375194382dabf01e7e78aac98143260d63263d60e984e5e3dee8da29c8b",
+          "rawStartMs": 3000,
+          "rawEndMs": 6000,
+          "start": 18,
+          "end": 27
+        }
+      ]
+    }
+  ],
+  "items": [
+    {
+      "itemId": "0fe32a5a519395a01b206dc1b07fb08319af63bb30f2f950084e5381c814adcd",
+      "kind": "expression",
+      "subtype": "idiom",
+      "key": "come-under-fire",
+      "displayText": "come under fire",
+      "cefrEstimate": "B2",
+      "meaningZhTw": "受到批評",
+      "explanationZhTw": "合成教材範例。",
+      "occurrences": [
+        {
+          "sentenceId": "s0",
+          "start": 13,
+          "end": 28,
+          "matchedText": "come under fire"
+        }
+      ],
+      "generatedExamples": [],
+      "details": {
+        "usage": "受到批評。",
+        "alternatives": [
+          "face criticism"
+        ]
+      }
+    },
+    {
+      "itemId": "ec08a688dc57999d97bb0b25389eb98f8baf18452634a4eb6c2fde362e447558",
+      "kind": "vocabulary",
+      "subtype": "word",
+      "key": "fire-criticism",
+      "displayText": "fire",
+      "cefrEstimate": "B2",
+      "meaningZhTw": "批評",
+      "explanationZhTw": "合成教材範例。",
+      "occurrences": [
+        {
+          "sentenceId": "s0",
+          "start": 24,
+          "end": 28,
+          "matchedText": "fire"
+        }
+      ],
+      "generatedExamples": [],
+      "details": {
+        "lemma": "fire",
+        "partOfSpeech": "noun",
+        "sense": "criticism",
+        "collocations": [],
+        "wordFamily": []
+      }
+    },
+    {
+      "itemId": "261a6879fb32a51688e3d0d16637e5285e1664c02bef44b83a438ebe2fe58f2f",
+      "kind": "grammar",
+      "subtype": "tense",
+      "key": "will-future",
+      "displayText": "will + verb",
+      "cefrEstimate": "B2",
+      "meaningZhTw": "未來式",
+      "explanationZhTw": "合成教材範例。",
+      "occurrences": [
+        {
+          "sentenceId": "s0",
+          "start": 8,
+          "end": 17,
+          "matchedText": "will come"
+        }
+      ],
+      "generatedExamples": [],
+      "details": {
+        "rule": "will + 原形動詞",
+        "structure": "主詞 + will + 動詞",
+        "rewrite": "Dr. Lee is going to come under fire today.",
+        "commonMistakes": []
+      }
+    },
+    {
+      "itemId": "e8a581eb860da839e174e412af75d8c718106847198cf9ffbf524bc0ea30f8e0",
+      "kind": "sentenceAnalysis",
+      "subtype": "complexSentence",
+      "key": "synthetic-sentence",
+      "displayText": "句型解析",
+      "cefrEstimate": "B2",
+      "meaningZhTw": "句型拆解",
+      "explanationZhTw": "合成教材範例。",
+      "occurrences": [
+        {
+          "sentenceId": "s0",
+          "start": 0,
+          "end": 35,
+          "matchedText": "Dr. Lee will come under fire today."
+        }
+      ],
+      "generatedExamples": [],
+      "details": {
+        "mainClause": "Dr. Lee will come under fire today.",
+        "steps": [
+          {
+            "text": "will come",
+            "explanationZhTw": "未來式。"
+          }
+        ]
+      }
+    }
+  ]
+}

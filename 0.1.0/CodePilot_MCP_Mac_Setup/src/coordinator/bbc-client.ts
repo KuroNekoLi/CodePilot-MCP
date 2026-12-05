@@ -139,6 +139,9 @@ export async function submitReceiptRemote(config:RemoteConfig,jobId:string,fenci
 export async function preparePublicationRemote(config:RemoteConfig,jobId:string,fencingToken:number,idempotencyKey:string,manifestHash:string) {
   return coordinatorRequest(config,`/jobs/${encodeURIComponent(jobId)}/publications/prepare`,{method:"POST",headers:{"idempotency-key":idempotencyKey},body:JSON.stringify({fencing_token:fencingToken,idempotency_key:idempotencyKey,manifest_hash:manifestHash})});
 }
+export async function publicationStatusRemote(config:RemoteConfig,jobId:string,publicationId:string) {
+  return coordinatorRequest(config,`/jobs/${encodeURIComponent(jobId)}/publications/${encodeURIComponent(publicationId)}`);
+}
 export const BBC_COORDINATOR_WORKFLOW = {
   workflow_id:WORKFLOW_ID,version:WORKFLOW_VERSION,
   stages:STAGES.map(id=>({id,

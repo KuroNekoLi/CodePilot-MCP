@@ -7,7 +7,7 @@ import test from "node:test";
 import { BBC_COORDINATOR_WORKFLOW } from "./bbc-client.js";
 import {
   authenticateWorker, claimNextJob, createJobs, hashCanonical, issueWorker, listJobArtifacts,
-  getJob, openCoordinatorDatabase, preparePublication, registerArtifact,
+  getJob, openCoordinatorDatabase, preparePublication, registerArtifact, claimPublication, finishPublication,
   registerWorkflow, reportCheckpoint, revokeWorker, submitQualityReceipt, type WorkerIdentity,
 } from "./store.js";
 
@@ -96,11 +96,18 @@ test("checkpoint manifests deduplicate artifact bytes and require verified quali
 test("publication request is idempotent and worker-provided Firebase readback is not an authority",()=>{
   const f=fixture();try{
     issueWorker(f.db,worker("mac",["elp.native.validate"]),NOW);createJobs(f.db,WORKFLOW.workflow_id,[{job_key:"bbc-video-005",title:"BBC video",stage:"FIREBASE_SYNCHRONIZATION"}],NOW);
-    const job=claimNextJob(f.db,"mac",WORKFLOW.workflow_id,30_000,NOW)!;const manifest="b".repeat(64);
-    const one=preparePublication(f.db,job.job_id,{worker_id:"mac",fencing_token:job.fencing_token},{idempotency_key:"bbc-video-005-current",manifest_hash:manifest},NOW+1);
-    const two=preparePublication(f.db,job.job_id,{worker_id:"mac",fencing_token:job.fencing_token},{idempotency_key:"bbc-video-005-current",manifest_hash:manifest},NOW+2);
-    assert.equal(one.publication_id,two.publication_id);assert.throws(()=>preparePublication(f.db,job.job_id,{worker_id:"mac",fencing_token:job.fencing_token},{idempotency_key:"bbc-video-005-current",manifest_hash:"c".repeat(64)},NOW+3),/COORDINATOR_PUBLICATION_IDEMPOTENCY_CONFLICT/);
+    const job=claimNextJob(f.db,"mac",WORKFLOW.workflow_id,30_000,NOW)!;const manifest="b".repeat(64),target={project:"demo-test",bucket:"demo-test.appspot.com",uid:"isolated-owner",material_id:"bbc_bbc-video-005"};
+    const payload={quality_review_status:"PASSED"},quality=submitQualityReceipt(f.db,job.job_id,{worker_id:"mac",fencing_token:job.fencing_token},{receipt_type:"firebase_publication_quality",receipt_sha256:hashCanonical(payload),dependency_hash:manifest,validator_version:"test",payload},NOW+1);
+    const request={idempotency_key:"bbc-video-005-current",manifest_hash:manifest,target,quality_receipt_id:quality.receipt_id};
+    const one=preparePublication(f.db,job.job_id,{worker_id:"mac",fencing_token:job.fencing_token},request,NOW+2);
+    const two=preparePublication(f.db,job.job_id,{worker_id:"mac",fencing_token:job.fencing_token},request,NOW+3);
+    assert.equal(one.publication_id,two.publication_id);assert.throws(()=>preparePublication(f.db,job.job_id,{worker_id:"mac",fencing_token:job.fencing_token},{...request,manifest_hash:"c".repeat(64)},NOW+3),/COORDINATOR_PUBLICATION_IDEMPOTENCY_CONFLICT/);
     assert.equal(one.state,"REQUESTED");
+    assert.equal(getJob(f.db,job.job_id)?.status,"BLOCKED");
+    assert.throws(()=>reportCheckpoint(f.db,job.job_id,{worker_id:"mac",fencing_token:job.fencing_token},{stage:job.stage,status:"PENDING"},NOW+4),/COORDINATOR_LEASE_LOST/);
+    const publisher=claimPublication(f.db,"publisher-a",NOW+4)!;assert.equal(publisher.publication_id,one.publication_id);assert.equal(claimPublication(f.db,"publisher-b",NOW+4),null);
+    const recovered=claimPublication(f.db,"publisher-b",NOW+120_005)!;assert.equal(recovered.publisher_owner,"publisher-b");assert.throws(()=>finishPublication(f.db,publisher,"publisher-a",{server_generated:true},NOW+120_006),/COORDINATOR_PUBLISHER_OWNERSHIP_LOST/);
+    finishPublication(f.db,recovered,"publisher-b",{server_generated:true},NOW+120_007);assert.equal(getJob(f.db,job.job_id)?.status,"COMPLETED");
   }finally{f.close();}
 });
 
