@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdtempSync, rmSync } from "node:fs";
+import { closeSync, existsSync, ftruncateSync, mkdirSync, mkdtempSync, openSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -13,8 +13,8 @@ const workflow={workflow_id:"bbc-pipeline-test",version:"1.0.0",stages:[
   {id:"NATIVE_VALIDATION",required_capabilities:["elp.native.validate"],completion_receipts:["native_validation"]},
   {id:"FINAL_VERIFICATION",completion_receipts:["final_verification"]},
 ]};
-async function fixture(){
-  const root=mkdtempSync(join(tmpdir(),"coordinator-api-test-")),server=createCoordinatorServer({databasePath:join(root,"db","state.sqlite3"),artifactDirectory:join(root,"artifacts"),adminToken:ADMIN,dashboardToken:DASHBOARD});
+async function fixture(maxArtifactBytes=20*1024*1024,maxArtifactStorageBytes=1024*1024*1024,beforeStart?:(root:string)=>void){
+  const root=mkdtempSync(join(tmpdir(),"coordinator-api-test-"));beforeStart?.(root);const server=createCoordinatorServer({databasePath:join(root,"db","state.sqlite3"),artifactDirectory:join(root,"artifacts"),adminToken:ADMIN,dashboardToken:DASHBOARD,maxArtifactBytes,maxArtifactStorageBytes});
   await new Promise<void>(resolve=>server.listen(0,"127.0.0.1",resolve));const address=server.address();assert.ok(address&&typeof address!=="string");
   const base=`http://127.0.0.1:${address.port}`;
   return {root,server,base,async close(){await new Promise<void>(resolve=>server.close(()=>resolve()));rmSync(root,{recursive:true,force:true});}};
@@ -22,6 +22,59 @@ async function fixture(){
 async function json(base:string,path:string,init:RequestInit={}){const response=await fetch(`${base}${path}`,init);return {response,body:await response.json() as any};}
 const admin=(method:string,body?:unknown)=>({method,headers:{"x-coordinator-admin-token":ADMIN,...(body?{"content-type":"application/json"}:{})},...(body?{body:JSON.stringify(body)}:{})});
 const worker=(token:string,method:string,body?:unknown,headers:Record<string,string>={})=>({method,headers:{authorization:`Bearer ${token}`,...(body?{"content-type":"application/json"}:{}),...headers},...(body?{body:JSON.stringify(body)}:{})});
+
+test("artifact upload is content-addressed under concurrency and enforces an isolated storage quota",async()=>{
+  const f=await fixture(32,32);try{
+    await json(f.base,"/api/v1/admin/workflows",admin("POST",workflow));
+    const identity={worker_id:"worker-storage",device_id:"device-storage",runtime_id:"codepilot",session_id:"session-storage",instance_id:"instance-storage",platform:"darwin",capabilities:["bbc.pipeline"]};
+    const created=await json(f.base,"/api/v1/admin/workers",{...admin("POST",identity),headers:{...admin("POST",identity).headers,"idempotency-key":"provision-storage"}});const token=created.body.token as string;
+    const seeded=await json(f.base,"/api/v1/workflows/bbc-pipeline-test/jobs",{...worker(token,"POST",{jobs:[{job_key:"storage-video-1",title:"Storage test"}]}),headers:{...worker(token,"POST",{}).headers,"idempotency-key":"storage-seed"}});
+    const job=seeded.body.jobs[0];const claim=await json(f.base,"/api/v1/workflows/bbc-pipeline-test/jobs/claim",{...worker(token,"POST",{lease_ms:30_000}),headers:{...worker(token,"POST",{}).headers,"idempotency-key":"storage-claim"}});const lease=claim.body.job;
+    const bytes=Buffer.from("same content upload"),sha=createHash("sha256").update(bytes).digest("hex"),url=`${f.base}/api/v1/jobs/${job.job_id}/artifacts/${sha}/content`;
+    const put=()=>fetch(url,{method:"PUT",headers:{authorization:`Bearer ${token}`,"x-fencing-token":String(lease.fencing_token)},body:bytes});
+    const duplicate=await Promise.all([put(),put()]);assert.deepEqual(duplicate.map(x=>x.status),[201,201]);
+    const different=Buffer.from("different content"),otherSha=createHash("sha256").update(different).digest("hex");
+    const overflow=await fetch(`${f.base}/api/v1/jobs/${job.job_id}/artifacts/${otherSha}/content`,{method:"PUT",headers:{authorization:`Bearer ${token}`,"x-fencing-token":String(lease.fencing_token)},body:different});assert.equal(overflow.status,413);
+    const stats=await json(f.base,"/api/v1/admin/stats",admin("GET"));assert.equal(stats.body.artifact_disk_bytes,bytes.length);
+  }finally{await f.close();}
+});
+
+test("artifact quota admits a write at exactly one GiB and rejects the next byte",async()=>{
+  const quota=1024*1024*1024,uploadBytes=Buffer.from("exactly twenty bytes!!").subarray(0,20);
+  const f=await fixture(32,quota,root=>{const padding=join(root,"artifacts","quota-padding.bin");mkdirSync(join(root,"artifacts"),{recursive:true});const fd=openSync(padding,"wx",0o600);try{ftruncateSync(fd,quota-uploadBytes.length);}finally{closeSync(fd);}});
+  try{
+    await json(f.base,"/api/v1/admin/workflows",admin("POST",workflow));
+    const identity={worker_id:"worker-quota-1g",device_id:"device-quota-1g",runtime_id:"codepilot",session_id:"session-quota-1g",instance_id:"instance-quota-1g",platform:"darwin",capabilities:["bbc.pipeline"]};
+    const created=await json(f.base,"/api/v1/admin/workers",{...admin("POST",identity),headers:{...admin("POST",identity).headers,"idempotency-key":"provision-quota-1g"}});const token=created.body.token as string;
+    const seeded=await json(f.base,"/api/v1/workflows/bbc-pipeline-test/jobs",{...worker(token,"POST",{jobs:[{job_key:"quota-1g-video",title:"Quota boundary"}]}),headers:{...worker(token,"POST",{}).headers,"idempotency-key":"quota-1g-seed"}});const job=seeded.body.jobs[0];
+    const claim=await json(f.base,"/api/v1/workflows/bbc-pipeline-test/jobs/claim",{...worker(token,"POST",{lease_ms:30_000}),headers:{...worker(token,"POST",{}).headers,"idempotency-key":"quota-1g-claim"}});const lease=claim.body.job;
+    const sha=createHash("sha256").update(uploadBytes).digest("hex"),put=await fetch(`${f.base}/api/v1/jobs/${job.job_id}/artifacts/${sha}/content`,{method:"PUT",headers:{authorization:`Bearer ${token}`,"x-fencing-token":String(lease.fencing_token)},body:uploadBytes});assert.equal(put.status,201);
+    const stats=await json(f.base,"/api/v1/admin/stats",admin("GET"));assert.equal(stats.body.artifact_disk_bytes,quota);
+    const next=Buffer.from("x"),nextHash=createHash("sha256").update(next).digest("hex"),overflow=await fetch(`${f.base}/api/v1/jobs/${job.job_id}/artifacts/${nextHash}/content`,{method:"PUT",headers:{authorization:`Bearer ${token}`,"x-fencing-token":String(lease.fencing_token)},body:next});assert.equal(overflow.status,413);
+  }finally{await f.close();}
+});
+
+test("server startup removes only abandoned artifact temporary files older than one hour",async()=>{
+  let tempPath="";const f=await fixture(32,32,root=>{const dir=join(root,"artifacts","aa");mkdirSync(dir,{recursive:true});tempPath=join(dir,`.${"a".repeat(64)}.123e4567-e89b-12d3-a456-426614174000.tmp`);writeFileSync(tempPath,"partial");const old=new Date(Date.now()-2*60*60_000);utimesSync(tempPath,old,old);});
+  try{assert.equal(existsSync(tempPath),false);assert.equal((await fetch(`${f.base}/readyz`)).status,200);}finally{await f.close();}
+});
+
+test("artifact garbage collection deletes only old unregistered blobs and is idempotent",async()=>{
+  const f=await fixture();try{
+    await json(f.base,"/api/v1/admin/workflows",admin("POST",workflow));
+    const identity={worker_id:"worker-gc",device_id:"device-gc",runtime_id:"codepilot",session_id:"session-gc",instance_id:"instance-gc",platform:"darwin",capabilities:["bbc.pipeline"]};
+    const created=await json(f.base,"/api/v1/admin/workers",{...admin("POST",identity),headers:{...admin("POST",identity).headers,"idempotency-key":"provision-gc"}});const token=created.body.token as string;
+    const seeded=await json(f.base,"/api/v1/workflows/bbc-pipeline-test/jobs",{...worker(token,"POST",{jobs:[{job_key:"gc-video-1",title:"GC test"}]}),headers:{...worker(token,"POST",{}).headers,"idempotency-key":"gc-seed"}});const job=seeded.body.jobs[0];
+    const claim=await json(f.base,"/api/v1/workflows/bbc-pipeline-test/jobs/claim",{...worker(token,"POST",{lease_ms:30_000}),headers:{...worker(token,"POST",{}).headers,"idempotency-key":"gc-claim"}});const lease=claim.body.job;
+    const referenced=Buffer.from("referenced artifact"),refHash=createHash("sha256").update(referenced).digest("hex");
+    const put=await fetch(`${f.base}/api/v1/jobs/${job.job_id}/artifacts/${refHash}/content`,{method:"PUT",headers:{authorization:`Bearer ${token}`,"x-fencing-token":String(lease.fencing_token)},body:referenced});assert.equal(put.status,201);
+    assert.equal((await json(f.base,`/api/v1/jobs/${job.job_id}/artifacts`,worker(token,"POST",{fencing_token:lease.fencing_token,sha256:refHash,size_bytes:referenced.length,artifact_type:"test_artifact"}))).response.status,201);
+    const orphan=Buffer.from("orphan blob"),orphanHash=createHash("sha256").update(orphan).digest("hex"),orphanDir=join(f.root,"artifacts",orphanHash.slice(0,2));mkdirSync(orphanDir,{recursive:true});const orphanPath=join(orphanDir,orphanHash);writeFileSync(orphanPath,orphan);const old=new Date(Date.now()-4*24*60*60_000);utimesSync(orphanPath,old,old);
+    const gc=await json(f.base,"/api/v1/admin/artifacts/gc",admin("POST",{older_than_hours:72}));assert.equal(gc.response.status,200);assert.equal(gc.body.removed_count,1);assert.deepEqual(gc.body.artifacts.map((item:any)=>item.sha256),[orphanHash]);
+    const again=await json(f.base,"/api/v1/admin/artifacts/gc",admin("POST",{older_than_hours:72}));assert.equal(again.body.removed_count,0);
+    const downloaded=await fetch(`${f.base}/api/v1/jobs/${job.job_id}/artifacts/${refHash}/content`,{headers:{authorization:`Bearer ${token}`,"x-fencing-token":String(lease.fencing_token)}});assert.equal(downloaded.status,200);
+  }finally{await f.close();}
+});
 
 test("HTTP API provisions identities, enforces lease fencing, hashes artifacts and resumes publication idempotently",async()=>{
   const f=await fixture();try{

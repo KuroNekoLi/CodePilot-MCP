@@ -1,5 +1,5 @@
 import { createHash, createHmac, randomUUID, timingSafeEqual } from "node:crypto";
-import { closeSync, copyFileSync, createReadStream, existsSync, lstatSync, mkdirSync, openSync, readdirSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { closeSync, copyFileSync, createReadStream, existsSync, lstatSync, linkSync, mkdirSync, openSync, readdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { extname, join, resolve } from "node:path";
 import { tmpdir } from "node:os";
@@ -91,6 +91,24 @@ function artifactDiskBytes(root:string):number {
   }
   return bytes;
 }
+function cleanupAbandonedArtifactTemps(root:string,now=Date.now(),maxAgeMs=60*60_000){
+  if(!existsSync(root))return 0;let removed=0;
+  for(const folder of readdirSync(root,{withFileTypes:true})){
+    if(!folder.isDirectory())continue;const dir=join(root,folder.name),dirStat=lstatSync(dir);
+    if(dirStat.isSymbolicLink())throw new Error("COORDINATOR_ARTIFACT_PATH_UNSAFE");
+    for(const file of readdirSync(dir,{withFileTypes:true})){
+      if(!file.isFile()||!/^\.[a-f0-9]{64}\.[0-9a-f-]+\.tmp$/.test(file.name))continue;
+      const path=join(dir,file.name),stat=lstatSync(path);
+      if(stat.isSymbolicLink())throw new Error("COORDINATOR_ARTIFACT_PATH_UNSAFE");
+      if(now-stat.mtimeMs>=maxAgeMs){unlinkSync(path);removed++;}
+    }
+  }
+  return removed;
+}
+async function acquireArtifactUploadLock(sha256:string,locks:Map<string,Promise<void>>){
+  const previous=locks.get(sha256)??Promise.resolve();let release!:()=>void;const held=new Promise<void>(resolve=>{release=resolve;});const tail=previous.then(()=>held);locks.set(sha256,tail);await previous;
+  return ()=>{release();if(locks.get(sha256)===tail)locks.delete(sha256);};
+}
 function previewArtifactGc(db:ReturnType<typeof openCoordinatorDatabase>,root:string,graceMs:number,now:number){
   const referenced=new Set((db.prepare("SELECT sha256 FROM coordinator_artifacts").all() as Array<{sha256:string}>).map(row=>row.sha256)),orphans:Array<{sha256:string;size_bytes:number;age_ms:number}> = [];
   for(const folder of readdirSync(root,{withFileTypes:true})){
@@ -102,6 +120,15 @@ function previewArtifactGc(db:ReturnType<typeof openCoordinatorDatabase>,root:st
     }
   }
   return {mode:"preview_only",eligible_count:orphans.length,eligible_bytes:orphans.reduce((n,item)=>n+item.size_bytes,0),grace_ms:graceMs,artifacts:orphans};
+}
+function collectArtifactOrphans(db:ReturnType<typeof openCoordinatorDatabase>,root:string,graceMs:number,now:number,inFlight:ReadonlySet<string>){
+  const preview=previewArtifactGc(db,root,graceMs,now),removed:Array<{sha256:string;size_bytes:number}>=[];
+  for(const item of preview.artifacts){
+    if(inFlight.has(item.sha256)||db.prepare("SELECT 1 FROM coordinator_artifacts WHERE sha256=?").get(item.sha256))continue;
+    const path=artifactPath(root,item.sha256).path;
+    try{const stat=lstatSync(path);if(!stat.isFile()||stat.isSymbolicLink()||stat.size!==item.size_bytes||now-stat.mtimeMs<graceMs)continue;unlinkSync(path);removed.push({sha256:item.sha256,size_bytes:stat.size});}catch(error){if((error as NodeJS.ErrnoException).code!=="ENOENT")throw error;}
+  }
+  return {mode:"deleted_unreferenced_orphans",removed_count:removed.length,removed_bytes:removed.reduce((n,item)=>n+item.size_bytes,0),grace_ms:graceMs,artifacts:removed};
 }
 async function verifyStoredArtifact(path:string,sha256:string,max:number) {
   const stat=lstatSync(path);if(!stat.isFile()||stat.isSymbolicLink()||stat.size>max)throw new Error("COORDINATOR_ARTIFACT_PATH_UNSAFE");
@@ -115,8 +142,11 @@ async function putArtifact(root:string,sha256:string,bytes:Buffer,max:number) {
   for(const path of [target.base,target.folder]){const stat=lstatSync(path);if(!stat.isDirectory()||stat.isSymbolicLink())throw new Error("COORDINATOR_ARTIFACT_DIRECTORY_UNSAFE");}
   if(existsSync(target.path)){const size=await verifyStoredArtifact(target.path,sha256,max);if(size!==bytes.length)throw new Error("COORDINATOR_ARTIFACT_STORE_CONFLICT");return {storage_key:target.key,size_bytes:size,created:false};}
   const temp=join(target.folder,`.${sha256}.${randomUUID()}.tmp`),fd=openSync(temp,"wx",0o600);
-  try{writeFileSync(fd,bytes);closeSync(fd);renameSync(temp,target.path);}catch(error){try{closeSync(fd);}catch{}try{unlinkSync(temp);}catch{}if((error as NodeJS.ErrnoException).code!=="EEXIST")throw error;}
-  return {storage_key:target.key,size_bytes:bytes.length,created:true};
+  try{
+    writeFileSync(fd,bytes);closeSync(fd);
+    try{linkSync(temp,target.path);unlinkSync(temp);return {storage_key:target.key,size_bytes:bytes.length,created:true};}
+    catch(error){if((error as NodeJS.ErrnoException).code!=="EEXIST")throw error;unlinkSync(temp);const size=await verifyStoredArtifact(target.path,sha256,max);if(size!==bytes.length)throw new Error("COORDINATOR_ARTIFACT_STORE_CONFLICT");return {storage_key:target.key,size_bytes:size,created:false};}
+  }catch(error){try{closeSync(fd);}catch{}try{unlinkSync(temp);}catch{}throw error;}
 }
 export function coordinatorPublicationManifestHash(job:{job_id:string;job_key:string;title:string;checkpoint:Record<string,unknown>},artifacts:Array<Record<string,any>>){
   return hashCanonical({job_id:job.job_id,job_key:job.job_key,title:job.title,category:typeof job.checkpoint.category==="string"?job.checkpoint.category:null,
@@ -171,8 +201,9 @@ export function createCoordinatorServer(options:CoordinatorServerOptions):Server
   if(options.adminToken.length<32)throw new Error("COORDINATOR_ADMIN_TOKEN_TOO_SHORT");
   const db=openCoordinatorDatabase(options.databasePath),artifactRoot=resolve(options.artifactDirectory),maxArtifactBytes=Math.min(options.maxArtifactBytes??20*1024*1024,20*1024*1024),maxArtifactStorageBytes=options.maxArtifactStorageBytes??1024*1024*1024;
   if(!Number.isSafeInteger(maxArtifactStorageBytes)||maxArtifactStorageBytes<maxArtifactBytes)throw new Error("COORDINATOR_ARTIFACT_QUOTA_INVALID");
-  let reservedArtifactBytes=0;
+  let reservedArtifactBytes=0;const inFlightArtifacts=new Map<string,number>(),artifactUploadLocks=new Map<string,Promise<void>>();
   mkdirSync(artifactRoot,{recursive:true,mode:0o700});
+  cleanupAbandonedArtifactTemps(artifactRoot);
   const server=createServer(async(req,res)=>{
     const requestId=randomUUID(),method=req.method??"GET",url=new URL(req.url??"/","http://coordinator.local"),path=url.pathname;
     try{
@@ -191,6 +222,7 @@ export function createCoordinatorServer(options:CoordinatorServerOptions):Server
       const publicationAdmin=path.match(new RegExp(`^${API}/admin/publications/([^/]+)$`));
       if(method==="GET"&&publicationAdmin){const publicationId=decodeURIComponent(publicationAdmin[1]!);const row=db.prepare("SELECT publication_id,job_id,idempotency_key,manifest_hash,state,publication_generation,execution_attempt,last_error_code,receipt_json,created_at_ms,updated_at_ms FROM coordinator_publications WHERE publication_id=?").get(publicationId) as Record<string,unknown>|undefined;return row?send(res,200,{publication:{...row,receipt:row.receipt_json?JSON.parse(String(row.receipt_json)):null,receipt_json:undefined}}):fail(res,404,"COORDINATOR_PUBLICATION_NOT_FOUND",requestId);}
         if(method==="GET"&&path===`${API}/admin/artifacts/gc-preview`){const hours=Number(url.searchParams.get("older_than_hours")??72);if(!Number.isFinite(hours)||hours<1||hours>24*365)throw new Error("COORDINATOR_GC_GRACE_INVALID");return send(res,200,previewArtifactGc(db,artifactRoot,hours*60*60_000,Date.now()));}
+        if(method==="POST"&&path===`${API}/admin/artifacts/gc`){const input=parsed(z.object({older_than_hours:z.number().min(1).max(24*365)}),await jsonBody(req));return send(res,200,collectArtifactOrphans(db,artifactRoot,input.older_than_hours*60*60_000,Date.now(),new Set(inFlightArtifacts.keys())));}
         if(method==="GET"&&path===`${API}/admin/jobs/export.csv`){const workflowId=url.searchParams.get("workflow_id");if(!workflowId)throw new Error("COORDINATOR_WORKFLOW_REQUIRED");const csv=exportProgressCsv(db,workflowId);res.writeHead(200,{"content-type":"text/csv; charset=utf-8","content-disposition":`attachment; filename=${workflowId}-progress.csv`,"cache-control":"no-store"});res.end(csv);return;}
         const events=path.match(new RegExp(`^${API}/admin/jobs/([^/]+)/events$`));
         if(method==="GET"&&events)return send(res,200,{events:listEvents(db,decodeURIComponent(events[1]!),Number(url.searchParams.get("limit")??100))});
@@ -210,7 +242,26 @@ export function createCoordinatorServer(options:CoordinatorServerOptions):Server
       const claim=path.match(new RegExp(`^${API}/workflows/([^/]+)/jobs/claim$`));
       if(method==="POST"&&claim){const workflowId=decodeURIComponent(claim[1]!);const input=parsed(z.object({lease_ms:z.number().int().min(30_000).max(3_600_000).optional(),job_key:idSchema.optional()}),await jsonBody(req));const key=req.headers["idempotency-key"];if(typeof key!=="string")throw new Error("COORDINATOR_IDEMPOTENCY_KEY_REQUIRED");return send(res,200,idempotent(db,`claim-${hashCanonical([worker.worker_id,workflowId]).slice(0,40)}`,key,input,Date.now(),()=>({job:claimNextJob(db,worker.worker_id,workflowId,input.lease_ms,Date.now(),input.job_key)})));}
       const artifactPut=path.match(new RegExp(`^${API}/jobs/([^/]+)/artifacts/([a-f0-9]{64})/content$`));
-      if(method==="PUT"&&artifactPut){const jobId=decodeURIComponent(artifactPut[1]!),fencingToken=Number(req.headers["x-fencing-token"]);if(!Number.isSafeInteger(fencingToken)||fencingToken<1)throw new Error("COORDINATOR_FENCING_TOKEN_REQUIRED");assertWorkerLease(db,jobId,worker.worker_id,fencingToken);const sha=artifactPut[2]!;const bytes=await bodyBytes(req,maxArtifactBytes);const target=artifactPath(artifactRoot,sha);const alreadyStored=existsSync(target.path);const reserve=alreadyStored?0:bytes.length;if(artifactDiskBytes(artifactRoot)+reservedArtifactBytes+reserve>maxArtifactStorageBytes)throw new Error("COORDINATOR_ARTIFACT_QUOTA_EXCEEDED");reservedArtifactBytes+=reserve;try{assertWorkerLease(db,jobId,worker.worker_id,fencingToken);const stored=await putArtifact(artifactRoot,sha,bytes,maxArtifactBytes);return send(res,201,{sha256:sha,...stored});}finally{reservedArtifactBytes-=reserve;}}
+      if(method==="PUT"&&artifactPut){
+        const jobId=decodeURIComponent(artifactPut[1]!),fencingToken=Number(req.headers["x-fencing-token"]);
+        if(!Number.isSafeInteger(fencingToken)||fencingToken<1)throw new Error("COORDINATOR_FENCING_TOKEN_REQUIRED");
+        assertWorkerLease(db,jobId,worker.worker_id,fencingToken);
+        const sha=artifactPut[2]!,bytes=await bodyBytes(req,maxArtifactBytes);
+        inFlightArtifacts.set(sha,(inFlightArtifacts.get(sha)??0)+1);
+        const release=await acquireArtifactUploadLock(sha,artifactUploadLocks);let reserve=0;
+        try{
+          assertWorkerLease(db,jobId,worker.worker_id,fencingToken);
+          const target=artifactPath(artifactRoot,sha),alreadyStored=existsSync(target.path),candidateReserve=alreadyStored?0:bytes.length;
+          if(artifactDiskBytes(artifactRoot)+reservedArtifactBytes+candidateReserve>maxArtifactStorageBytes)throw new Error("COORDINATOR_ARTIFACT_QUOTA_EXCEEDED");
+          reserve=candidateReserve;
+          reservedArtifactBytes+=reserve;
+          const stored=await putArtifact(artifactRoot,sha,bytes,maxArtifactBytes);
+          return send(res,201,{sha256:sha,...stored});
+        }finally{
+          reservedArtifactBytes-=reserve;release();const remaining=(inFlightArtifacts.get(sha)??1)-1;
+          if(remaining===0)inFlightArtifacts.delete(sha);else inFlightArtifacts.set(sha,remaining);
+        }
+      }
       const artifactGet=path.match(new RegExp(`^${API}/jobs/([^/]+)/artifacts/([a-f0-9]{64})/content$`));
       if(method==="GET"&&artifactGet){const jobId=decodeURIComponent(artifactGet[1]!),sha=artifactGet[2]!,fencingToken=Number(req.headers["x-fencing-token"]);if(!Number.isSafeInteger(fencingToken)||fencingToken<1)throw new Error("COORDINATOR_FENCING_TOKEN_REQUIRED");assertWorkerLease(db,jobId,worker.worker_id,fencingToken);if(!db.prepare("SELECT 1 FROM coordinator_artifact_refs WHERE job_id=? AND sha256=? LIMIT 1").get(jobId,sha))return fail(res,404,"COORDINATOR_ARTIFACT_NOT_FOUND",requestId);const target=artifactPath(artifactRoot,sha);if(!existsSync(target.path))return fail(res,404,"COORDINATOR_ARTIFACT_NOT_FOUND",requestId);const size=await verifyStoredArtifact(target.path,sha,maxArtifactBytes);res.writeHead(200,{"content-type":"application/octet-stream","content-length":String(size),"cache-control":"private, no-store","x-content-sha256":sha});await pipeline(createReadStream(target.path),res);return;}
       const jobMatch=path.match(new RegExp(`^${API}/jobs/([^/]+)(?:/(.*))?$`));
