@@ -73,7 +73,9 @@ export async function discoverRemote(config:RemoteConfig,limit:number) {
 }
 
 export async function runRemote(config:RemoteConfig,limit:number,requestedJobKey?:string) {
-  const discovery=await discoverRemote(config,limit);
+  const discovery=requestedJobKey
+    ?{listed:0,created_or_known:0,video_ids:[],source:"targeted existing Coordinator job; discovery skipped",authority:"vps-coordinator"}
+    :await discoverRemote(config,limit);
   let result:{job:Record<string,unknown>|null}={job:null};
   for(const jobKey of requestedJobKey?videoJobKeyCandidates(requestedJobKey):[undefined]){
     result=await coordinatorRequest(config,`/workflows/${WORKFLOW_ID}/jobs/claim`,{
