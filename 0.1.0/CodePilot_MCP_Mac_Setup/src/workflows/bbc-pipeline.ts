@@ -87,7 +87,31 @@ export function claimBbcJob(videoId: string, workerId: string, leaseSeconds = 30
   } finally { db.close(); }
 }
 
-export function checkpointBbcJob(input: { video_id: string; worker_id: string; stage: BbcStage; status: BbcJobStatus; patch?: JobPatch; checkpoint?: Record<string, unknown> }): Job {
+function assertFirebaseReadback(job: Job, raw: unknown): void {
+  const receipt = raw as { video_id?: string; firebase_sync_status?: string; material_id?: string; readback?: Record<string,string> } | undefined;
+  const rb = receipt?.readback;
+  const keys = ["asset_index","material_index","subtitle_en","subtitle_zh","learning_index","materialTitle", ...(job.category ? ["materialFolders","category"] : [])];
+  if (receipt?.video_id !== job.video_id || receipt.firebase_sync_status !== "VERIFIED" || receipt.material_id !== "bbc_" + job.video_id || !rb ||
+      !job.media_hash || !job.subtitle_hash || !job.learning_content_hash ||
+      rb.media !== job.media_hash || rb.subtitle !== job.subtitle_hash || rb.learning_content !== job.learning_content_hash ||
+      keys.some(key => !/^[a-f0-9]{64}$/.test(rb[key] ?? ""))) throw new Error("BBC_FIREBASE_READBACK_REQUIRED");
+}
+
+const verifiedFirebaseTransition = Symbol("verified Firebase readback");
+
+export function releaseBbcLease(videoId: string, workerId: string): Job {
+  const db = dbOpen(), now = new Date().toISOString();
+  try {
+    db.transaction(() => {
+      const changed = db.prepare("UPDATE bbc_pipeline_jobs SET stage_status='RETRYABLE',worker_id=NULL,lease_until=NULL,updated_at=? WHERE video_id=? AND stage_status='RUNNING' AND worker_id=? AND lease_until>?").run(now, videoId, workerId, now).changes;
+      if (changed !== 1) throw new Error("BBC_JOB_LEASE_LOST");
+      db.prepare("INSERT INTO bbc_pipeline_events VALUES(?,?,?,?,?)").run(randomUUID(), videoId, "LEASE_RELEASED", JSON.stringify({ worker_id: workerId }), now);
+    }).immediate();
+    return db.prepare("SELECT * FROM bbc_pipeline_jobs WHERE video_id=?").get(videoId) as Job;
+  } finally { db.close(); }
+}
+
+export function checkpointBbcJob(input: { video_id: string; worker_id: string; stage: BbcStage; status: BbcJobStatus; patch?: JobPatch; checkpoint?: Record<string, unknown> }, proof?: symbol): Job {
   if (!BBC_STAGES.includes(input.stage) || !BBC_JOB_STATUSES.includes(input.status)) throw new Error("BBC_CHECKPOINT_INPUT_INVALID");
   const db = dbOpen(), now = new Date().toISOString();
   try {
@@ -97,11 +121,16 @@ export function checkpointBbcJob(input: { video_id: string; worker_id: string; s
       if (row.worker_id !== input.worker_id || !row.lease_until || row.lease_until <= now) throw new Error("BBC_JOB_LEASE_LOST");
       if (row.current_stage !== input.stage) throw new Error("BBC_STAGE_CHECKPOINT_OUT_OF_ORDER");
       const finalComplete = input.stage === "FINAL_VERIFICATION" && input.status === "COMPLETED";
+      if (proof !== verifiedFirebaseTransition && (input.checkpoint?.firebase_sync_receipt !== undefined || input.checkpoint?.final_verification_receipt !== undefined)) throw new Error("BBC_FIREBASE_RECEIPT_INTERNAL_ONLY");
+      if (input.stage === "FIREBASE_SYNCHRONIZATION" && input.status === "PENDING" && proof !== verifiedFirebaseTransition) throw new Error("BBC_FIREBASE_READBACK_REQUIRED");
       if (input.status === "COMPLETED" && !finalComplete) throw new Error("BBC_ONLY_FINAL_STAGE_CAN_COMPLETE_JOB");
       if (finalComplete && input.patch?.quality_review_status !== "PASSED") throw new Error("BBC_FINAL_GATE_NOT_PASSED");
       if (finalComplete && input.patch?.firebase_sync_status !== "VERIFIED") throw new Error("BBC_FIREBASE_VERIFICATION_REQUIRED");
       if (finalComplete) {
         const artifacts = { ...row, ...input.patch };
+        const stored = JSON.parse(row.checkpoint_json);
+        assertFirebaseReadback(row, stored.firebase_sync_receipt);
+        if (row.firebase_sync_status !== "VERIFIED" || stored.quality_gate?.receipt_sha256 !== createHash("sha256").update(JSON.stringify(stored.firebase_sync_receipt)).digest("hex")) throw new Error("BBC_FIREBASE_RECEIPT_INVALID");
         for (const name of ["media_path", "subtitle_path", "learning_content_path", "media_hash", "subtitle_hash", "learning_content_hash"] as const) {
           if (!artifacts[name]) throw new Error("BBC_FINAL_ARTIFACTS_INCOMPLETE");
         }
@@ -182,24 +211,54 @@ export function recoverExpiredBbcJobs(): number {
   } finally { db.close(); }
 }
 
+export async function recoverBbcFirebaseStage(videoId: string, validate: (input: Parameters<typeof validateBbcArtifacts>[0]) => Promise<Pick<Awaited<ReturnType<typeof validateBbcArtifacts>>, "ok" | "stale" | "hashes">> = validateBbcArtifacts): Promise<Job> {
+  const db = dbOpen();
+  try {
+    const get = () => db.prepare("SELECT * FROM bbc_pipeline_jobs WHERE video_id=?").get(videoId) as Job | undefined;
+    const row = get();
+    if (!row || row.current_stage !== "FINAL_VERIFICATION" || row.completed_at || row.stage_status === "COMPLETED" || row.firebase_sync_status || row.worker_id || row.lease_until) throw new Error("BBC_STAGE_RECOVERY_NOT_ELIGIBLE");
+    const c = JSON.parse(row.checkpoint_json);
+    const gate = c.quality_gate;
+    if (row.quality_review_status !== "PASSED" || c.firebase_sync_receipt || c.final_verification_receipt || !gate || !["media_decoded","subtitle_reviewed","learning_reviewed","content_validation","local_publication"].every(k => gate[k] === true) || gate.firebase_objects_readback || gate.firebase_index_readback) throw new Error("BBC_STAGE_RECOVERY_GATE_REQUIRED");
+    const receiptPath = c.content_validation_receipt;
+    if (typeof receiptPath !== "string" || c.content_validation_receipt_sha256 !== gate.receipt_sha256 || !/^[a-f0-9]{64}$/.test(gate.receipt_sha256)) throw new Error("BBC_STAGE_RECOVERY_RECEIPT_REQUIRED");
+    const bytes = readFileSync(receiptPath);
+    if (createHash("sha256").update(bytes).digest("hex") !== gate.receipt_sha256) throw new Error("BBC_STAGE_RECOVERY_RECEIPT_MISMATCH");
+    const receipt = JSON.parse(bytes.toString("utf8"));
+    const hashes = receipt.hashes ?? {media:receipt.media_sha256,subtitle:receipt.subtitle_sha256,learning_content:receipt.learning_sha256};
+    if (receipt.video_id !== videoId || !row.media_hash || !row.subtitle_hash || !row.learning_content_hash || hashes.media !== row.media_hash || hashes.subtitle !== row.subtitle_hash || hashes.learning_content !== row.learning_content_hash) throw new Error("BBC_STAGE_RECOVERY_HASH_MISMATCH");
+    const checked = await validate({video_id:videoId, media_path:row.media_path, subtitle_path:row.subtitle_path, learning_content_path:row.learning_content_path, media_hash:row.media_hash, subtitle_hash:row.subtitle_hash, learning_content_hash:row.learning_content_hash, non_english_cues:Array.isArray(c.non_english_cue_indexes) ? c.non_english_cue_indexes.filter(Number.isSafeInteger) : []});
+    if (!checked.ok || checked.stale || checked.hashes.media !== row.media_hash || checked.hashes.subtitle !== row.subtitle_hash || checked.hashes.learning_content !== row.learning_content_hash) throw new Error("BBC_STAGE_RECOVERY_ARTIFACTS_STALE");
+    return db.transaction(() => {
+      const now = new Date().toISOString();
+      if (JSON.stringify(get()) !== JSON.stringify(row)) throw new Error("BBC_STAGE_RECOVERY_CONFLICT");
+      const evidence = {from:"FINAL_VERIFICATION",to:"FIREBASE_SYNCHRONIZATION",reason:row.error_details,receipt_sha256:gate.receipt_sha256,at:now};
+      db.prepare("UPDATE bbc_pipeline_jobs SET current_stage='FIREBASE_SYNCHRONIZATION',stage_status='RETRYABLE',error_details=NULL,checkpoint_json=?,updated_at=? WHERE video_id=?").run(JSON.stringify({...c,stage_recovery:evidence}),now,videoId);
+      db.prepare("INSERT INTO bbc_pipeline_events VALUES(?,?,?,?,?)").run(randomUUID(),videoId,"STAGE_RECOVERED",JSON.stringify(evidence),now);
+      return get()!;
+    }).immediate();
+  } finally { db.close(); }
+}
+
 export function listBbcJobs(limit = 100): Job[] {
   if (!Number.isInteger(limit) || limit < 1 || limit > 500) throw new Error("BBC_LIST_LIMIT_INVALID");
   const db = dbOpen(); try { return db.prepare("SELECT * FROM bbc_pipeline_jobs ORDER BY updated_at DESC LIMIT ?").all(limit) as Job[]; } finally { db.close(); }
 }
 
-function recordFirebaseSync(videoId: string, workerId: string, result: Awaited<ReturnType<typeof syncBbcJobToFirebase>>): Job {
+export function recordFirebaseSync(videoId: string, workerId: string, result: Awaited<ReturnType<typeof syncBbcJobToFirebase>>): Job {
   const current = listBbcJobs(500).find(row => row.video_id === videoId);
   if (!current || current.current_stage !== "FIREBASE_SYNCHRONIZATION") throw new Error("BBC_FIREBASE_STAGE_NOT_READY");
   const checkpoint = JSON.parse(current.checkpoint_json) as Record<string, unknown>;
   const priorGate = checkpoint.quality_gate as Record<string, unknown> | undefined;
   if (!priorGate) throw new Error("BBC_FIREBASE_QUALITY_GATE_REQUIRED");
+  assertFirebaseReadback(current, result);
   const receipt = { ...result, verified_at: new Date().toISOString() };
   const receiptSha = createHash("sha256").update(JSON.stringify(receipt)).digest("hex");
   const afterSync = checkpointBbcJob({
     video_id: videoId, worker_id: workerId, stage: "FIREBASE_SYNCHRONIZATION", status: "PENDING",
     patch: { firebase_sync_status: "VERIFIED", media_hash: result.readback.media!, subtitle_hash: result.readback.subtitle!, learning_content_hash: result.readback.learning_content!, error_details: null },
     checkpoint: { firebase_sync_receipt: receipt, quality_gate: { ...priorGate, firebase_objects_readback: true, firebase_index_readback: true, receipt_sha256: receiptSha } },
-  });
+  }, verifiedFirebaseTransition);
   if (afterSync.current_stage !== "FINAL_VERIFICATION") throw new Error("BBC_FIREBASE_FINAL_STAGE_TRANSITION_FAILED");
   const finalWorker = `${workerId}-final`;
   claimBbcJob(videoId, finalWorker);
@@ -207,7 +266,7 @@ function recordFirebaseSync(videoId: string, workerId: string, result: Awaited<R
     video_id: videoId, worker_id: finalWorker, stage: "FINAL_VERIFICATION", status: "COMPLETED",
     patch: { firebase_sync_status: "VERIFIED", quality_review_status: "PASSED" },
     checkpoint: { final_verification_receipt: { firebase_sync_receipt_sha256: receiptSha, remote_readback: true }, quality_gate: JSON.parse(afterSync.checkpoint_json).quality_gate },
-  });
+  }, verifiedFirebaseTransition);
 }
 
 export function discoverBbcChannel(limit = 50): { listed: number; new_video_ids: string[]; history_video_ids: string[]; pending_jobs: Job[]; listing_source: string } {
@@ -311,11 +370,11 @@ function existsNonemptyFile(path: string): boolean {
 export function registerBbcPipeline(server: McpServer) {
   server.registerTool("bbc_news_pipeline", {
     title: "BBC News Pipeline / BBC 流程",
-    description: "Call FIRST for 執行 BBC 流程, 繼續/查看/重試/驗收 BBC 流程, or BBC download/subtitle/learning/Firebase sync requests. Default action performs incremental discovery and returns the full workflow Skill. Use action=advance to complete a non-final stage and move to the next stage without selecting a status; action=checkpoint for other statuses. Only FINAL_VERIFICATION can use COMPLETED. Use action=configure-owner once to persist the single ELP Firebase owner UID; use action=sync to publish a fully reviewed BBC job directly to ELP Firebase through local Google Application Default Credentials, then verify Storage and Firestore readback. Firebase server credentials bypass Security Rules, so the sync implementation constrains writes to this configured owner and validates ELP schemas; it exposes no delete action. The BBC Skill delegates each DOWNLOAD-stage Video ID to youtube_download_workflow without a separate rights URL or parallel BBC ledger. Jobs have durable SQLite checkpoints and recovery.",
+    description: "Call FIRST for 執行 BBC 流程, 繼續/查看/重試/驗收 BBC 流程, or BBC download/subtitle/learning/Firebase sync requests. Default action performs incremental discovery and returns the full workflow Skill. Use action=advance to complete a non-final stage and move to the next stage without selecting a status; action=checkpoint for other statuses. Only FINAL_VERIFICATION can use COMPLETED. Use release to relinquish a live worker lease without advancing; recover-stage restores an eligible unsynced final-stage job after verifying local evidence. Firebase sync claims automatically; never preclaim. Use action=configure-owner once to persist the single ELP Firebase owner UID; use action=sync to publish a fully reviewed BBC job directly to ELP Firebase through local Google Application Default Credentials, then verify Storage and Firestore readback. Firebase server credentials bypass Security Rules, so the sync implementation constrains writes to this configured owner and validates ELP schemas; it exposes no delete action. The BBC Skill delegates each DOWNLOAD-stage Video ID to youtube_download_workflow without a separate rights URL or parallel BBC ledger. Jobs have durable SQLite checkpoints and recovery.",
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
     inputSchema: z.object({
       project_id: z.string().min(1).max(100),
-      action: z.enum(["run", "skill", "status", "discover", "validate", "configure-owner", "sync", "claim", "heartbeat", "recover", "checkpoint", "advance"]).default("run"),
+      action: z.enum(["run", "skill", "status", "discover", "validate", "configure-owner", "sync", "claim", "heartbeat", "recover", "recover-stage", "release", "checkpoint", "advance"]).default("run"),
       video_id: z.string().optional(), worker_id: z.string().optional(), stage: z.enum(BBC_STAGES).optional(),
       stage_status: z.enum(BBC_JOB_STATUSES).optional(), patch: z.record(z.string(), z.unknown()).optional(),
       checkpoint: z.record(z.string(), z.unknown()).optional(), limit: z.number().int().min(1).max(500).default(50),
@@ -370,6 +429,16 @@ export function registerBbcPipeline(server: McpServer) {
       return { content: [{ type: "text" as const, text: `${JSON.stringify(result)}\n\n${skill}` }], structuredContent: { ...result, skill } };
     }
     if (input.action === "recover") { const result = { recovered_jobs: recoverExpiredBbcJobs() }; return { content: [{ type: "text" as const, text: JSON.stringify(result) }], structuredContent: result }; }
+    if (input.action === "release") {
+      if (!input.video_id || !input.worker_id) throw new Error("BBC_RELEASE_FIELDS_REQUIRED");
+      const result = releaseBbcLease(input.video_id,input.worker_id);
+      return { content: [{ type: "text" as const, text: JSON.stringify(result) }], structuredContent: result };
+    }
+    if (input.action === "recover-stage") {
+      if (!input.video_id) throw new Error("BBC_RECOVERY_VIDEO_ID_REQUIRED");
+      const result = await recoverBbcFirebaseStage(input.video_id);
+      return { content: [{ type: "text" as const, text: JSON.stringify(result) }], structuredContent: result };
+    }
     if (input.action === "claim") {
       if (!input.video_id || !input.worker_id) throw new Error("BBC_CLAIM_FIELDS_REQUIRED");
       const result = claimBbcJob(input.video_id, input.worker_id); return { content: [{ type: "text" as const, text: JSON.stringify(result) }], structuredContent: result };

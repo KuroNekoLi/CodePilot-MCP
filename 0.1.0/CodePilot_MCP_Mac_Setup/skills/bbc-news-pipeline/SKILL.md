@@ -65,6 +65,10 @@ The canonical ELP artifact is adjacent same-stem `<audio-or-srt-base>.learning.j
 
 ## Recovery and reporting
 
+- Call `action=release` with the current worker and Video ID to relinquish a live lease without advancing. Never use `checkpoint(PENDING)` as a release operation: it advances a completed stage.
+- Call `action=sync` directly at FIREBASE_SYNCHRONIZATION. It automatically claims the lease; do not preclaim. Only its verified remote readback can advance to FINAL_VERIFICATION.
+- For an unleased, unfinished FINAL_VERIFICATION job lacking Firebase receipts, use `action=recover-stage` with its Video ID. Recovery requires existing passed local quality gates, a matching on-disk validation receipt and exact current artifact hashes; it records STAGE_RECOVERED and returns the job to FIREBASE_SYNCHRONIZATION. It never changes material bytes or declares completion. Then call sync directly.
+
 Persist worker, lease expiry, stage, attempt, source/model versions, SHA-256 values and redacted error class. After MCP restart, read the SQLite jobs and resume from the last verified checkpoint. If an input hash has changed, mark downstream outputs `STALE`. Do not re-run passed expensive stages unless invalidated. Report discovered/new/incomplete/skipped/failed counts, each blocker, local publication, remote upload/readback and exact evidence. Never label an unrun or mocked check as passed.
 
 ## Current implementation boundary
