@@ -101,4 +101,4 @@ Rollback 操作本身未執行，避免中止仍在提供驗收的 staging 服�
 - 尚未建立/演練服務端 fenced Firebase Publisher；Coordinator central mode 的正式 sync 保持 fail closed。
 - 未做 1 GiB quota 壓力測試、volume 備份還原演練與 rollback 實際切換。
 - HTTPS 由 SSH tunnel 加密承載；未設定公開 HTTPS/Caddy route，Coordinator 沒有 public API exposure。
-- 隔離專案 Memory Gateway ID 為 `p_463df620043043c6966d3107950e9c0d`。Phase 1 候選 `m_e0636c933a844e4bb077d6b10cbe86ba` 的 review 呼叫回覆 `MEMORY_EVIDENCE_REVIEW_REQUIRED`，因此不能視為核准；本階段結論需另走正常 proposal/review/readback，proposal 不等於 approved knowledge。
+- 隔離專案 Memory Gateway ID 為 `p_463df620043043c6966d3107950e9c0d`。查詢未找到已核准的相關知識。Phase 1 候選 `m_e0636c933a844e4bb077d6b10cbe86ba` 的 review 呼叫回覆 `MEMORY_EVIDENCE_REVIEW_REQUIRED`；本階段新增候選的正常 proposal 呼叫回覆 `MEMORY_EVIDENCE_PATH_DENIED`。因此目前沒有本階段候選可列為已提交或已核准，也沒有讀回驗證；需要 Memory Gateway 管理者修正此專案的證據路徑授權後，再提交 claim-sized proposals 並走 review/readback。未以其他方式寫入或繞過 Gateway。
