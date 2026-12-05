@@ -1,5 +1,6 @@
 import { resolve } from "node:path";
 import { createCoordinatorServer } from "./server.js";
+import { createFirebaseServiceAccountTokenProvider } from "./firebase-service-account.js";
 import type { BbcFirebaseTarget } from "../workflows/bbc-firebase-sync.js";
 
 const dataDirectory=resolve(process.env.WORKFLOW_COORDINATOR_DATA_DIR??".workflow-coordinator-data");
@@ -9,6 +10,8 @@ const port=Number(process.env.WORKFLOW_COORDINATOR_PORT??8080);
 if(!Number.isInteger(port)||port<1024||port>65535)throw new Error("WORKFLOW_COORDINATOR_PORT_INVALID");
 const targetVars=[process.env.COORDINATOR_FIREBASE_PROJECT,process.env.COORDINATOR_FIREBASE_BUCKET,process.env.COORDINATOR_FIREBASE_OWNER_UID];
 const publisherConfigured=targetVars.every(value=>typeof value==="string"&&value.length>0);
+const serviceAccountFile=process.env.COORDINATOR_FIREBASE_SERVICE_ACCOUNT_FILE;
+const serviceAccountToken=publisherConfigured&&serviceAccountFile?createFirebaseServiceAccountTokenProvider({credentialFile:resolve(serviceAccountFile),expectedProject:targetVars[0]!}):undefined;
 const firebaseTarget:BbcFirebaseTarget|undefined=publisherConfigured?{project:targetVars[0]!,bucket:targetVars[1]!,uid:targetVars[2]!,
   ...(process.env.COORDINATOR_FIREBASE_FIRESTORE_BASE?{firestoreBase:process.env.COORDINATOR_FIREBASE_FIRESTORE_BASE}:{}),
   ...(process.env.COORDINATOR_FIREBASE_STORAGE_BASE?{storageBase:process.env.COORDINATOR_FIREBASE_STORAGE_BASE}:{}),
@@ -19,6 +22,7 @@ const server=createCoordinatorServer({databasePath:resolve(dataDirectory,"coordi
   maxArtifactBytes:Number(process.env.WORKFLOW_COORDINATOR_MAX_ARTIFACT_BYTES??256*1024*1024),
   maxArtifactStorageBytes:Number(process.env.WORKFLOW_COORDINATOR_MAX_ARTIFACT_STORAGE_BYTES??1024*1024*1024),
   ...(firebaseTarget?{firebasePublisher:{target:firebaseTarget,publisherId:process.env.COORDINATOR_FIREBASE_PUBLISHER_ID??"coordinator-server",credentialProvider:()=>{
+    if(serviceAccountToken)return serviceAccountToken();
     const token=process.env.COORDINATOR_FIREBASE_ACCESS_TOKEN;if(!token||/\s/.test(token))throw new Error("COORDINATOR_SERVER_PUBLISHER_CREDENTIAL_UNAVAILABLE");return token;
   }}}:{})});
 server.listen(port,"0.0.0.0",()=>console.log(JSON.stringify({event:"coordinator_started",port,schema_version:2})));
