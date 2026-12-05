@@ -9,7 +9,7 @@ import {
   idempotent, issueWorker, listEvents, listJobs, openCoordinatorDatabase,
   registerArtifact, registerWorkflow, releaseLease, renewLease, reportCheckpoint,
   listJobArtifacts, listJobQualityReceipts, revokeWorker, stats, submitQualityReceipt, updateWorkerCapabilities,
-  type CoordinatorStatus, type StageDefinition, recoverBbcCoordinatorStage, beginBbcPublication, resumeBbcPublication, assertBbcPublisherOwnership, completeBbcPublication, markBbcPublicationAmbiguous, type BbcPublicationIntent, type BbcPublisherTarget,
+  type CoordinatorStatus, type StageDefinition, recoverBbcCoordinatorStage, requestBbcRevision, completedBbcReplay, beginBbcPublication, resumeBbcPublication, assertBbcPublisherOwnership, completeBbcPublication, markBbcPublicationAmbiguous, type BbcPublicationIntent, type BbcPublisherTarget,
 } from "./store.js";
 
 export type CoordinatorServerOptions = { databasePath: string; artifactDirectory: string; adminToken: string; dashboardToken?: string; maxArtifactBytes?: number; maxArtifactStorageBytes?: number; bbcPublisher?: {target:BbcPublisherTarget; publish:(intent:BbcPublicationIntent, artifacts:ReadonlyMap<string,string>, assertOwned:()=>void)=>Promise<Record<string,unknown>>} };
@@ -153,6 +153,14 @@ export function createCoordinatorServer(options:CoordinatorServerOptions):Server
         if(method==="GET"&&path===`${API}/admin/stats`)return send(res,200,{...stats(db),artifact_disk_bytes:artifactDiskBytes(artifactRoot),artifact_quota_bytes:maxArtifactStorageBytes});
         if(method==="GET"&&path===`${API}/admin/artifacts/gc-preview`){const hours=Number(url.searchParams.get("older_than_hours")??72);if(!Number.isFinite(hours)||hours<1||hours>24*365)throw new Error("COORDINATOR_GC_GRACE_INVALID");return send(res,200,previewArtifactGc(db,artifactRoot,hours*60*60_000,Date.now()));}
         if(method==="GET"&&path===`${API}/admin/jobs/export.csv`){const workflowId=url.searchParams.get("workflow_id");if(!workflowId)throw new Error("COORDINATOR_WORKFLOW_REQUIRED");const csv=exportProgressCsv(db,workflowId);res.writeHead(200,{"content-type":"text/csv; charset=utf-8","content-disposition":`attachment; filename=${workflowId}-progress.csv`,"cache-control":"no-store"});res.end(csv);return;}
+        const revision=path.match(new RegExp("^"+API+"/admin/jobs/([^/]+)/request-revision$"));
+        if(method==="POST"&&revision){
+          const jobId=decodeURIComponent(revision[1]!);
+          const input=parsed(z.object({expected_generation:z.number().int().positive(),hashes:z.object({media:z.string().regex(HASH),subtitle:z.string().regex(HASH),learning_content:z.string().regex(HASH)}).strict()}).strict(),await jsonBody(req));
+          const key=req.headers["idempotency-key"];
+          if(typeof key!=="string")throw new Error("COORDINATOR_IDEMPOTENCY_KEY_REQUIRED");
+          return send(res,200,idempotent(db,"bbc-revision:"+jobId,key,input,Date.now(),()=>({job:requestBbcRevision(db,jobId,input)})));
+        }
         const publicationRecovery=path.match(new RegExp("^"+API+"/admin/jobs/([^/]+)/recover-publication$"));
         if(method==="POST"&&publicationRecovery){
           if(!options.bbcPublisher)return fail(res,503,"COORDINATOR_SERVER_PUBLISHER_UNAVAILABLE",requestId,true);
@@ -196,7 +204,10 @@ export function createCoordinatorServer(options:CoordinatorServerOptions):Server
           if(!publisher)return fail(res,503,"COORDINATOR_SERVER_PUBLISHER_UNAVAILABLE",requestId,true);
           const input=parsed(leaseSchema.extend({idempotency_key:idSchema,manifest_hash:z.string().regex(HASH)}),await jsonBody(req));
           if(req.headers["idempotency-key"]!==input.idempotency_key)throw new Error("COORDINATOR_IDEMPOTENCY_KEY_REQUIRED");
-          const intent=beginBbcPublication(db,jobId,{worker_id:worker.worker_id,fencing_token:input.fencing_token},input,publisher.target);
+          const lease={worker_id:worker.worker_id,fencing_token:input.fencing_token};
+          const replay=completedBbcReplay(db,jobId,lease,input);
+          if(replay)return send(res,200,replay);
+          const intent=beginBbcPublication(db,jobId,lease,input,publisher.target);
           return send(res,200,await executeBbcPublication(intent));
         }
       }

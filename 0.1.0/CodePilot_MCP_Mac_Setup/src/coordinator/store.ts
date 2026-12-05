@@ -325,7 +325,7 @@ export function claimNextJob(db: Database.Database, workerId: string, workflowId
       : db.prepare(`SELECT * FROM coordinator_jobs WHERE workflow_id=? AND status IN ('PENDING','RETRYABLE') AND available_at_ms<=?
         ORDER BY priority DESC,created_at_ms ASC LIMIT 100`).all(workflowId,now) as Array<Record<string,unknown>>;
     const job = candidates.find(row => (definition.stages.find(stage=>stage.id===row.stage)?.required_capabilities??[]).every(capability=>capabilities.has(capability)) &&
-      (row.workflow_id!=="bbc-pipeline-v1" || !db.prepare("SELECT 1 FROM coordinator_publications WHERE job_id=? AND state IN ('PUBLISHING','VERIFYING','RECONCILE_REQUIRED','COMPLETED') LIMIT 1").get(row.job_id)));
+      (row.workflow_id!=="bbc-pipeline-v1" || !db.prepare("SELECT 1 FROM coordinator_publications WHERE job_id=? AND state IN ('PUBLISHING','VERIFYING','RECONCILE_REQUIRED','RETRYABLE_FAILURE') LIMIT 1").get(row.job_id)));
     if (!job) return null;
     const stageDefinition = definition.stages.find(stage=>stage.id===job.stage);
     if (!stageDefinition) throw new Error("COORDINATOR_JOB_STAGE_INVALID");
@@ -368,17 +368,19 @@ export function reportCheckpoint(db: Database.Database, jobId: string, lease: Le
   // Central publication and completion belong exclusively to the server.
   // Keep the wire API compatible with legacy workers but fail closed on bypasses.
   if (row.workflow_id === "bbc-pipeline-v1") {
-    if(db.prepare("SELECT 1 FROM coordinator_publications WHERE job_id=? AND state IN ('PUBLISHING','VERIFYING','RECONCILE_REQUIRED','COMPLETED') LIMIT 1").get(jobId))
+    if(db.prepare("SELECT 1 FROM coordinator_publications WHERE job_id=? AND state IN ('PUBLISHING','VERIFYING','RECONCILE_REQUIRED','RETRYABLE_FAILURE') LIMIT 1").get(jobId))
       throw new Error("COORDINATOR_BBC_PUBLICATION_CONFLICT");
 
     if ((row.stage === "FIREBASE_SYNCHRONIZATION" && input.status === "PENDING") ||
         (row.stage === "FINAL_VERIFICATION" && input.status === "COMPLETED"))
       throw new Error("COORDINATOR_SERVER_PUBLICATION_REQUIRED");
-    for (const value of [input.patch,input.checkpoint]) if (value && ["firebase_sync_receipt","final_verification_receipt","csv_verification_receipt","server_publication"].some(k=>k in value))
+    for (const value of [input.patch,input.checkpoint]) if (value && ["firebase_sync_receipt","final_verification_receipt","csv_verification_receipt","server_publication","revision_request"].some(k=>k in value))
       throw new Error("COORDINATOR_SERVER_RECEIPT_FORBIDDEN");
   }
 
   const checkpoint = { ...(JSON.parse(String((db.prepare("SELECT checkpoint_json FROM coordinator_jobs WHERE job_id=?").get(jobId) as {checkpoint_json:string}).checkpoint_json)) as Record<string,unknown>), ...(input.patch??{}), ...(input.checkpoint??{}) };
+  const revision=checkpoint.revision_request as {manifest_hash?:string}|undefined;
+  if(revision&&hashCanonical(checkpoint.hashes)!==revision.manifest_hash)throw new Error("COORDINATOR_BBC_REVISION_MANIFEST_CONFLICT");
   const hashes=checkpoint.hashes&&typeof checkpoint.hashes==="object"&&!Array.isArray(checkpoint.hashes)?checkpoint.hashes as Record<string,unknown>:{};
   const values=[hashes.media,hashes.subtitle,hashes.learning_content];
   const combined=values.every(value=>typeof value==="string"&&HASH.test(value))?hashCanonical({media:hashes.media,subtitle:hashes.subtitle,learning_content:hashes.learning_content}):null;
@@ -451,7 +453,7 @@ export function preparePublication(db: Database.Database, jobId: string, lease: 
   return {publication_id:saved.publication_id,idempotency_key:input.idempotency_key,manifest_hash:input.manifest_hash,state:saved.state,prior_receipt:saved.receipt_json?JSON.parse(saved.receipt_json):null};
 }
 
-type BbcHashes = {media:string;subtitle:string;learning_content:string};
+export type BbcHashes = {media:string;subtitle:string;learning_content:string};
 function bbcHashes(job:CoordinatorJob):BbcHashes {
   const h=job.checkpoint.hashes as Partial<BbcHashes>|undefined;
   if(!h||![h.media,h.subtitle,h.learning_content].every(v=>typeof v==="string"&&HASH.test(v)))throw new Error("COORDINATOR_BBC_HASHES_REQUIRED");
@@ -492,9 +494,47 @@ export function recoverBbcCoordinatorStage(db:Database.Database,jobId:string,now
 }
 
 export type BbcPublisherTarget = {project:string;bucket:string;uid:string};
+export type BbcPublicationPredecessor = {generation:number;manifest_hash:string;publication_id:string;readback:Record<string,string>;learning_storage_path:string;remote_fence_sha256?:string};
+type PublicationRow = {publication_id:string;job_id:string;idempotency_key:string;state:string;target_json:string|null;target_key:string|null;publication_generation:number|null;manifest_hash:string;publisher_lease_until_ms:number|null;publisher_owner:string|null;receipt_json:string|null;request_worker_id:string|null;authorized_fencing_token:number|null};
+function latestCompleted(db:Database.Database,jobId:string):PublicationRow|undefined {
+  return db.prepare("SELECT * FROM coordinator_publications WHERE job_id=? AND state='COMPLETED' ORDER BY publication_generation DESC LIMIT 1").get(jobId) as PublicationRow|undefined;
+}
+function predecessor(row:PublicationRow):BbcPublicationPredecessor {
+  if(!row.publication_generation||!row.receipt_json||!row.target_json)throw new Error("COORDINATOR_BBC_PREDECESSOR_INVALID");
+  const {receipt_sha256,...receipt}=JSON.parse(row.receipt_json);
+  if(receipt_sha256!==hashCanonical(receipt)||receipt.manifest_hash!==row.manifest_hash||receipt.publication_generation!==row.publication_generation||!receipt.readback||typeof receipt.learning_storage_path!=="string")throw new Error("COORDINATOR_BBC_PREDECESSOR_INVALID");
+  return {generation:row.publication_generation,manifest_hash:row.manifest_hash,publication_id:row.publication_id,readback:receipt.readback,learning_storage_path:receipt.learning_storage_path,...(typeof receipt.remote_fence_sha256==="string"?{remote_fence_sha256:receipt.remote_fence_sha256}:{})};
+}
+/** Admin CAS, retains historical receipts/artifacts and resets affected gates. */
+export function requestBbcRevision(db:Database.Database,jobId:string,input:{expected_generation:number;hashes:BbcHashes},now=Date.now()){
+  return db.transaction(()=>{
+    const job=getJob(db,jobId),last=latestCompleted(db,jobId);
+    if(!job||job.workflow_id!=="bbc-pipeline-v1"||job.stage!=="FINAL_VERIFICATION"||job.status!=="COMPLETED"||job.lease_owner||job.lease_until_ms||!last||last.publication_generation!==input.expected_generation)
+      throw new Error("COORDINATOR_BBC_REVISION_CONFLICT");
+    if(db.prepare("SELECT 1 FROM coordinator_publications WHERE job_id=? AND state<>'COMPLETED' LIMIT 1").get(jobId))throw new Error("COORDINATOR_BBC_REVISION_CONFLICT");
+    const prior=predecessor(last),old=bbcHashes(job);
+    if(hashCanonical(old)!==prior.manifest_hash||![input.hashes.media,input.hashes.subtitle,input.hashes.learning_content].every(x=>typeof x==="string"&&HASH.test(x)))throw new Error("COORDINATOR_BBC_REVISION_INVALID");
+    const manifest=hashCanonical(input.hashes);
+    if(db.prepare("SELECT 1 FROM coordinator_publications WHERE job_id=? AND manifest_hash=? LIMIT 1").get(jobId,manifest))throw new Error("COORDINATOR_BBC_REVISION_ALREADY_PUBLISHED");
+    const stage=old.media!==input.hashes.media?"DOWNLOAD":old.subtitle!==input.hashes.subtitle?"SUBTITLE_REVIEW":"LEARNING_CONTENT_GENERATION";
+    const def=workflow(db,job.workflow_id).stages.find(s=>s.id===stage)!;
+    const checkpoint={hashes:input.hashes,category:job.checkpoint.category??null,non_english_cue_indexes:job.checkpoint.non_english_cue_indexes??[],revision_request:{expected_generation:input.expected_generation,manifest_hash:manifest,hashes:input.hashes,predecessor_publication_id:last.publication_id}};
+    db.prepare("UPDATE coordinator_jobs SET stage=?,status='PENDING',attempt=0,required_capabilities_json=?,checkpoint_json=?,available_at_ms=?,updated_at_ms=? WHERE job_id=?").run(stage,JSON.stringify(def.required_capabilities??[]),JSON.stringify(checkpoint),now,now,jobId);
+    event(db,{workflow_id:job.workflow_id,job_id:jobId,event_type:"BBC_REVISION_REQUESTED",payload:{previous_generation:input.expected_generation,manifest_hash:manifest,stage},now});
+    return getJob(db,jobId)!;
+  }).immediate();
+}
+export function completedBbcReplay(db:Database.Database,jobId:string,lease:Lease,input:{idempotency_key:string;manifest_hash:string}){
+  const row=db.prepare("SELECT * FROM coordinator_publications WHERE job_id=? AND idempotency_key=? AND state='COMPLETED'").get(jobId,input.idempotency_key) as PublicationRow|undefined;
+  if(!row)return null;
+  if(row.request_worker_id!==lease.worker_id||row.authorized_fencing_token!==lease.fencing_token||row.manifest_hash!==input.manifest_hash)throw new Error("COORDINATOR_BBC_PUBLICATION_CONFLICT");
+  const job=getJob(db,jobId)!;
+  const current=job.status==="COMPLETED"&&(job.checkpoint.server_publication as {publication_id?:string}|undefined)?.publication_id===row.publication_id;
+  return {publication_id:row.publication_id,state:"COMPLETED",generation:row.publication_generation,historical:!current,receipt:JSON.parse(row.receipt_json!),...(current?{job}:{})};
+}
 export type BbcPublicationIntent = {
   publication_id:string;publisher_owner:string;generation:number;job_id:string;video_id:string;title:string;category:string|null;
-  hashes:BbcHashes;manifest_hash:string;target:PublicationTarget;non_english_cues:number[];artifact_refs:Array<{sha256:string;size_bytes:number;storage_key:string;artifact_type:string}>;
+  hashes:BbcHashes;manifest_hash:string;target:PublicationTarget;predecessor?:BbcPublicationPredecessor;non_english_cues:number[];artifact_refs:Array<{sha256:string;size_bytes:number;storage_key:string;artifact_type:string}>;
 };
 function bbcPublicationProjection(job:CoordinatorJob,receiptSha:string) {
   return {video_id:job.job_key,stage:"FINAL_VERIFICATION",status:"COMPLETED",firebase_sync_receipt_sha256:receiptSha};
@@ -513,19 +553,25 @@ export function beginBbcPublication(db:Database.Database,jobId:string,lease:Leas
     const category=typeof job.checkpoint.category==="string"?job.checkpoint.category.trim()||null:null;
     if(category && (category.length>80||/[\u0000-\u001f]/u.test(category)))throw new Error("COORDINATOR_BBC_CATEGORY_INVALID");
     const snapshot={target,title:job.title,category};
-    const prior=db.prepare("SELECT publication_id,idempotency_key,state,target_json FROM coordinator_publications WHERE job_id=? OR target_key=?").all(jobId,targetKey) as Array<{publication_id:string;idempotency_key:string;state:string;target_json:string|null}>;
-    if(prior.some(r=>r.idempotency_key!==input.idempotency_key||r.target_json&&hashCanonical(JSON.parse(r.target_json))!==hashCanonical(snapshot)))
-      throw new Error("COORDINATOR_BBC_PUBLICATION_CONFLICT");
-    if(prior.some(r=>r.state!=="REQUESTED"))throw new Error("COORDINATOR_BBC_PUBLICATION_STATE_INVALID");
+    const rows=db.prepare("SELECT * FROM coordinator_publications WHERE job_id=? OR target_key=?").all(jobId,targetKey) as PublicationRow[];
+    if(rows.some(r=>r.job_id!==jobId||r.target_key&&r.target_key!==targetKey))throw new Error("COORDINATOR_BBC_PUBLICATION_CONFLICT");
+    const pending=rows.filter(r=>r.state!=="COMPLETED");
+    if(pending.some(r=>r.idempotency_key!==input.idempotency_key||r.target_json&&hashCanonical(JSON.parse(r.target_json))!==hashCanonical(snapshot)))throw new Error("COORDINATOR_BBC_PUBLICATION_CONFLICT");
+    if(pending.some(r=>r.state!=="REQUESTED"))throw new Error("COORDINATOR_BBC_PUBLICATION_STATE_INVALID");
+    if(rows.some(r=>r.state==="COMPLETED"&&(r.idempotency_key===input.idempotency_key||r.manifest_hash===dependency)))throw new Error("COORDINATOR_BBC_PUBLICATION_ALREADY_COMPLETED");
+    const last=latestCompleted(db,jobId),previous=last?predecessor(last):undefined;
+    const revision=job.checkpoint.revision_request as {expected_generation?:number;manifest_hash?:string;predecessor_publication_id?:string}|undefined;
+    if(previous&&(!revision||revision.expected_generation!==previous.generation||revision.manifest_hash!==dependency||revision.predecessor_publication_id!==previous.publication_id||hashCanonical(JSON.parse(last!.target_json!))!==hashCanonical(snapshot)))throw new Error("COORDINATOR_BBC_REVISION_CONFLICT");
+    if(!previous&&revision)throw new Error("COORDINATOR_BBC_REVISION_CONFLICT");
     const prepared=preparePublication(db,jobId,lease,input,now);
-    const owner=randomUUID(),generation=1;
+    const owner=randomUUID(),generation=(previous?.generation??0)+1;
     const quality=db.prepare("SELECT receipt_id FROM coordinator_quality_receipts WHERE job_id=? AND stage='NATIVE_VALIDATION' AND receipt_type='native_validation' AND dependency_hash=? ORDER BY created_at_ms DESC LIMIT 1").get(jobId,dependency) as {receipt_id:string};
     const changed=db.prepare("UPDATE coordinator_publications SET state='PUBLISHING',target_key=?,target_json=?,publication_generation=?,authorized_fencing_token=?,quality_receipt_id=?,publisher_owner=?,publisher_lease_until_ms=?,execution_attempt=execution_attempt+1,updated_at_ms=? WHERE publication_id=? AND state='REQUESTED'").run(targetKey,JSON.stringify(snapshot),generation,lease.fencing_token,quality.receipt_id,owner,now+900_000,now,prepared.publication_id).changes;
     if(changed!==1)throw new Error("COORDINATOR_BBC_PUBLICATION_CONFLICT");
     const refs=listJobArtifacts(db,jobId) as BbcPublicationIntent["artifact_refs"];
     const artifact_refs=Object.values(hashes).map(sha=>refs.find(r=>r.sha256===sha)!);
     event(db,{workflow_id:job.workflow_id,job_id:jobId,event_type:"SERVER_PUBLICATION_STARTED",payload:{publication_id:prepared.publication_id,generation,manifest_hash:dependency},now});
-    return {publication_id:prepared.publication_id,publisher_owner:owner,generation,job_id:jobId,video_id:job.job_key,title:job.title,category,hashes,manifest_hash:dependency,target,artifact_refs,non_english_cues:Array.isArray(job.checkpoint.non_english_cue_indexes)?job.checkpoint.non_english_cue_indexes.filter((v):v is number=>Number.isSafeInteger(v)):[]};
+    return {publication_id:prepared.publication_id,publisher_owner:owner,generation,job_id:jobId,video_id:job.job_key,title:job.title,category,hashes,manifest_hash:dependency,target,...(previous?{predecessor:previous}:{}),artifact_refs,non_english_cues:Array.isArray(job.checkpoint.non_english_cue_indexes)?job.checkpoint.non_english_cue_indexes.filter((v):v is number=>Number.isSafeInteger(v)):[]};
   }).immediate();
 }
 /** Resume the same immutable create-only intent after an ambiguous outcome.
@@ -536,10 +582,10 @@ export function resumeBbcPublication(db:Database.Database,jobId:string,cfg:BbcPu
     if(!job||job.workflow_id!=="bbc-pipeline-v1"||job.stage!=="FIREBASE_SYNCHRONIZATION"||
       !["PENDING","RETRYABLE","REVIEW_REQUIRED","FAILED","RUNNING"].includes(job.status)||
       (job.lease_owner&&(!job.lease_until_ms||job.lease_until_ms>now)))throw new Error("COORDINATOR_BBC_RECOVERY_NOT_ELIGIBLE");
-    const rows=db.prepare("SELECT * FROM coordinator_publications WHERE job_id=?").all(jobId) as Array<{publication_id:string;state:string;target_json:string|null;target_key:string|null;publication_generation:number;manifest_hash:string;publisher_lease_until_ms:number|null;publisher_owner:string|null;receipt_json:string|null}>;
+    const rows=db.prepare("SELECT * FROM coordinator_publications WHERE job_id=? AND state<>'COMPLETED'").all(jobId) as PublicationRow[];
     if(rows.length!==1)throw new Error("COORDINATOR_BBC_RECOVERY_NOT_ELIGIBLE");
     const row=rows[0]!;
-    if(row.receipt_json||row.publication_generation!==1||
+    if(row.receipt_json||!row.publication_generation||
       !(row.state==="RECONCILE_REQUIRED"&&!row.publisher_owner&&!row.publisher_lease_until_ms||
         row.state==="PUBLISHING"&&row.publisher_lease_until_ms!==null&&row.publisher_lease_until_ms<=now))
       throw new Error("COORDINATOR_BBC_RECOVERY_NOT_ELIGIBLE");
@@ -548,13 +594,17 @@ export function resumeBbcPublication(db:Database.Database,jobId:string,cfg:BbcPu
     const category=typeof job.checkpoint.category==="string"?job.checkpoint.category.trim()||null:null;
     if(!row.target_json||row.target_key!==hashCanonical(target)||hashCanonical(JSON.parse(row.target_json))!==hashCanonical({target,title:job.title,category})||row.manifest_hash!==dependency)
       throw new Error("COORDINATOR_BBC_PUBLICATION_CONFLICT");
+    const last=latestCompleted(db,jobId),previous=last?predecessor(last):undefined;
+    if(row.publication_generation!==(previous?.generation??0)+1)throw new Error("COORDINATOR_BBC_REVISION_CONFLICT");
+    const revision=job.checkpoint.revision_request as {expected_generation?:number;manifest_hash?:string;predecessor_publication_id?:string}|undefined;
+    if(previous&&(!revision||revision.expected_generation!==previous.generation||revision.manifest_hash!==dependency||revision.predecessor_publication_id!==previous.publication_id))throw new Error("COORDINATOR_BBC_REVISION_CONFLICT");
     const owner=randomUUID();
     const changed=db.prepare("UPDATE coordinator_publications SET state='PUBLISHING',publisher_owner=?,publisher_lease_until_ms=?,execution_attempt=execution_attempt+1,last_error_code=NULL,updated_at_ms=? WHERE publication_id=? AND (state='RECONCILE_REQUIRED' OR (state='PUBLISHING' AND publisher_lease_until_ms<=?))").run(owner,now+900_000,now,row.publication_id,now).changes;
     if(changed!==1)throw new Error("COORDINATOR_BBC_PUBLICATION_CONFLICT");
     db.prepare("UPDATE coordinator_jobs SET status='RETRYABLE',lease_owner=NULL,lease_until_ms=NULL,updated_at_ms=? WHERE job_id=?").run(now,jobId);
     const refs=listJobArtifacts(db,jobId) as BbcPublicationIntent["artifact_refs"];
     event(db,{workflow_id:job.workflow_id,job_id:jobId,event_type:"SERVER_PUBLICATION_RESUMED",payload:{publication_id:row.publication_id,generation:row.publication_generation},now});
-    return {publication_id:row.publication_id,publisher_owner:owner,generation:row.publication_generation,job_id:jobId,video_id:job.job_key,title:job.title,category,hashes,manifest_hash:dependency,target,artifact_refs:Object.values(hashes).map(sha=>refs.find(r=>r.sha256===sha)!),non_english_cues:Array.isArray(job.checkpoint.non_english_cue_indexes)?job.checkpoint.non_english_cue_indexes.filter((v):v is number=>Number.isSafeInteger(v)):[]};
+    return {publication_id:row.publication_id,publisher_owner:owner,generation:row.publication_generation,job_id:jobId,video_id:job.job_key,title:job.title,category,hashes,manifest_hash:dependency,target,...(previous?{predecessor:previous}:{}),artifact_refs:Object.values(hashes).map(sha=>refs.find(r=>r.sha256===sha)!),non_english_cues:Array.isArray(job.checkpoint.non_english_cue_indexes)?job.checkpoint.non_english_cue_indexes.filter((v):v is number=>Number.isSafeInteger(v)):[]};
   }).immediate();
 }
 export function assertBbcPublisherOwnership(db:Database.Database,intent:BbcPublicationIntent,now=Date.now()) {
@@ -582,6 +632,7 @@ export function completeBbcPublication(db:Database.Database,intent:BbcPublicatio
       throw new Error("COORDINATOR_BBC_READBACK_MISMATCH");
     assertFirebaseReadback({video_id:job.job_key,category:intent.category,media_hash:hashes.media,subtitle_hash:hashes.subtitle,learning_content_hash:hashes.learning_content},receipt);
     if(receipt.learning_storage_path!==["users",intent.target.uid,"learning",intent.target.material_id,hashes.learning_content].join("/"))throw new Error("COORDINATOR_BBC_IMMUTABLE_LEARNING_PATH_REQUIRED");
+    if(receipt.remote_fence_sha256!==hashCanonical({generation:intent.generation,manifestHash:intent.manifest_hash,ownerId:intent.target.uid,materialId:intent.target.material_id,publicationId:intent.publication_id}))throw new Error("COORDINATOR_BBC_REMOTE_FENCE_MISMATCH");
     const digest=hashCanonical(receipt),projection=bbcPublicationProjection(job,digest),rowSha=hashCanonical(projection);
     const saved={...receipt,receipt_sha256:digest};
     const changed=db.prepare("UPDATE coordinator_publications SET state='COMPLETED',receipt_json=?,publisher_owner=NULL,publisher_lease_until_ms=NULL,last_error_code=NULL,updated_at_ms=? WHERE publication_id=? AND state='PUBLISHING' AND publisher_owner=?").run(JSON.stringify(saved),now,intent.publication_id,intent.publisher_owner).changes;
@@ -648,10 +699,10 @@ export function exportProgressCsv(db: Database.Database, workflowId: string) {
   const field=(value:unknown)=>`"${String(value??"").replace(/"/g,'""')}"`;
   const header=["job_id","job_key","title","stage","status","attempt","worker_id","lease_until_ms","updated_at_ms"];
   if(workflowId==="bbc-pipeline-v1"){
-    header.push("firebase_sync_receipt_sha256","csv_row_sha256");
+    header.push("firebase_sync_receipt_sha256","csv_row_sha256","last_published_generation","last_published_manifest_hash");
     const values=jobs.map(job=>{
-      const row=db.prepare("SELECT receipt_json FROM coordinator_publications WHERE job_id=? AND state='COMPLETED'").get(job.job_id) as {receipt_json:string}|undefined;
-      const saved=row?JSON.parse(row.receipt_json):null;
+      const row=latestCompleted(db,job.job_id);
+      const saved=row?.receipt_json?JSON.parse(row.receipt_json):null;
       const receipt=job.checkpoint.final_verification_receipt as Record<string,unknown>|undefined;
       let digest="",rowSha="";
       if(saved&&receipt&&job.stage==="FINAL_VERIFICATION"&&job.status==="COMPLETED"){
@@ -659,7 +710,7 @@ export function exportProgressCsv(db: Database.Database, workflowId: string) {
         if(typeof receipt_sha256!=="string"||hashCanonical(body)!==receipt_sha256||receipt.firebase_sync_receipt_sha256!==receipt_sha256||receipt.csv_row_sha256!==hashCanonical(bbcPublicationProjection(job,receipt_sha256)))throw new Error("COORDINATOR_BBC_CSV_RECEIPT_MISMATCH");
         digest=receipt_sha256;rowSha=String(receipt.csv_row_sha256);
       }
-      return [job.job_id,job.job_key,job.title,job.stage,job.status,job.attempt,job.lease_owner,job.lease_until_ms,job.updated_at_ms,digest,rowSha].map(field).join(",");
+      return [job.job_id,job.job_key,job.title,job.stage,job.status,job.attempt,job.lease_owner,job.lease_until_ms,job.updated_at_ms,digest,rowSha,row?.publication_generation,row?.manifest_hash].map(field).join(",");
     });
     return [header.map(field).join(","),...values].join("\r\n")+"\r\n";
   }

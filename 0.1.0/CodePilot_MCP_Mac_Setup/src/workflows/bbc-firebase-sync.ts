@@ -202,7 +202,7 @@ export type BbcFirebaseSyncResult = { video_id: string; owner_uid: string; mater
 export async function syncBbcJobToFirebase(job: {
   video_id: string; title: string; category: string | null; media_path: string | null; subtitle_path: string | null; learning_content_path: string | null;
   media_hash: string | null; subtitle_hash: string | null; learning_content_hash: string | null; quality_review_status: string | null; checkpoint_json: string;
-}, internal?:{cfg:BbcFirebaseConfig;client:BbcFirebaseClient;libraryRoot:string;immutableLearning?:boolean}): Promise<BbcFirebaseSyncResult> {
+}, internal?:{cfg:BbcFirebaseConfig;client:BbcFirebaseClient;libraryRoot:string;immutableLearning?:boolean;versionedPublication?:boolean}): Promise<BbcFirebaseSyncResult> {
   if (job.quality_review_status !== "PASSED") throw new Error("BBC_FIREBASE_QUALITY_REVIEW_REQUIRED");
   const checkpoint = JSON.parse(job.checkpoint_json) as Record<string, unknown>;
   const gate = checkpoint.quality_gate as Record<string, unknown> | undefined;
@@ -244,19 +244,24 @@ export async function syncBbcJobToFirebase(job: {
   const materialRef = ["users", uid, "materials", materialId];
   const priorMaterial = await client.readDoc(materialRef);
   if (!priorMaterial) await client.writeDoc(materialRef, materialDocument, null);
-  else if (Object.entries(materialDocument).some(([key, value]) => !["opId", "payloadHash"].includes(key) && priorMaterial.fields[key] !== value)) throw new Error("BBC_FIREBASE_MATERIAL_INDEX_CONFLICT");
+  else if (Object.entries(materialDocument).some(([key, value]) => !["opId", "payloadHash"].includes(key) && priorMaterial.fields[key] !== value)) {
+    if (!internal?.versionedPublication) throw new Error("BBC_FIREBASE_MATERIAL_INDEX_CONFLICT");
+    await client.writeDoc(materialRef, materialDocument, priorMaterial);
+  }
 
   const libraryChanges = ["users", uid, "libraryChanges"];
   const folderId = await publishCategory(client, libraryChanges, uid, job.category);
   await publishLibraryChange(client, libraryChanges, uid, "materialTitle", materialId, job.title);
   if (folderId) await publishLibraryChange(client, libraryChanges, uid, "materialFolders", materialId, JSON.stringify([folderId]));
 
+  const subtitleManifests:Record<string,Record<string,unknown>>={};
   for (const languageTag of ["en", "zh-TW"]) {
     const language = languageTag.split("-")[0]!;
     const subtitleRef = [...materialRef, "subtitleTracks", language];
     const current = await client.readDoc(subtitleRef);
     const revision = typeof current?.fields.revision === "number" ? (current.fields.sha256 === subtitleHash ? current.fields.revision : current.fields.revision + 1) : 1;
     const manifest = { schemaVersion: 1, ownerId: uid, materialId, languageTag, sha256: subtitleHash, byteLength: subtitleBytes, revision, offsetMs: 0, storagePath: subtitlePath, cueProjection: "bilingual" };
+    subtitleManifests[language]=manifest;
     if (!current || Object.entries(manifest).some(([k, v]) => current.fields[k] !== v)) await client.writeDoc(subtitleRef, manifest, current);
   }
 
@@ -268,24 +273,25 @@ export async function syncBbcJobToFirebase(job: {
 
   if(client.commit)await client.commit();
   const checks: Record<string, string> = {};
+  const indexDigest=(value:Record<string,unknown>)=>hash(Buffer.from(JSON.stringify(internal?.versionedPublication?canonical(value):value)));
   for (const [label, path, digest, size, metadata] of [["media", mediaPath, mediaHash, mediaBytes, mediaMeta], ["subtitle", subtitlePath, subtitleHash, subtitleBytes, subtitleMeta], ["learning_content", learningPath, learningHash, learningBytes, learningMeta]] as const) {
     await client.verifyObject(path, digest, size, Object.fromEntries(Object.entries(metadata).filter(([key]) => !["opId", "payloadHash"].includes(key))));
     checks[label] = digest;
   }
-  for (const [label, path, fields] of [["asset_index", assetRef, assetDocument], ["material_index", materialRef, materialDocument], ["subtitle_en", [...materialRef, "subtitleTracks", "en"], { sha256: subtitleHash }], ["subtitle_zh", [...materialRef, "subtitleTracks", "zh"], { sha256: subtitleHash }], ["learning_index", learningRef, learningManifest]] as const) {
+  for (const [label, path, fields] of [["asset_index", assetRef, assetDocument], ["material_index", materialRef, materialDocument], ["subtitle_en", [...materialRef, "subtitleTracks", "en"], subtitleManifests.en!], ["subtitle_zh", [...materialRef, "subtitleTracks", "zh"], subtitleManifests.zh!], ["learning_index", learningRef, learningManifest]] as const) {
     const current = await client.readDoc(path);
     if (!current || Object.entries(fields).some(([key, value]) => ["opId", "payloadHash"].includes(key) ? false : current.fields[key] !== value)) throw new Error(`BBC_FIREBASE_INDEX_READBACK_MISMATCH_${label}`);
-    checks[label] = hash(Buffer.from(JSON.stringify(current.fields)));
+    checks[label] = indexDigest(current.fields);
   }
   for (const [field, id, expected] of [["materialTitle", materialId, job.title], ...(folderId ? [["materialFolders", materialId, JSON.stringify([folderId])] as [string, string, string]] : [])] as Array<[string, string, string]>) {
     const current = await client.readDoc([...libraryChanges, `${field}_${id}`]);
     if (!current || current.fields.ownerId !== uid || current.fields.field !== field || current.fields.entityId !== id || current.fields.value !== expected) throw new Error(`BBC_FIREBASE_INDEX_READBACK_MISMATCH_${field}`);
-    checks[field] = hash(Buffer.from(JSON.stringify(current.fields)));
+    checks[field] = indexDigest(current.fields);
   }
   if (folderId) {
     const current = await client.readDoc([...libraryChanges, `folderName_${folderId}`]);
     if (!current || current.fields.value !== job.category) throw new Error("BBC_FIREBASE_CATEGORY_READBACK_MISMATCH");
-    checks.category = hash(Buffer.from(JSON.stringify(current.fields)));
+    checks.category = indexDigest(current.fields);
   }
   const finalHashes = { media: await hashFile(media.path), subtitle: await hashFile(srt.path), learning_content: await hashFile(learning.path) };
   if (finalHashes.media !== mediaHash || finalHashes.subtitle !== subtitleHash || finalHashes.learning_content !== learningHash) throw new Error("BBC_FIREBASE_LOCAL_ARTIFACT_CHANGED_AFTER_SYNC");
