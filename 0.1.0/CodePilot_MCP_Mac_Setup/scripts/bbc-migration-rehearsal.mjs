@@ -6,6 +6,8 @@ import { homedir, tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
 
 const apply = process.argv.includes("--apply");
+const startedAt = Date.now();
+const inputIsVerifiedSnapshot = process.env.BBC_LEGACY_DB_IS_VERIFIED_SNAPSHOT === "true";
 const sourceDb = resolve(process.env.BBC_LEGACY_DB ?? join(homedir(), ".codepilot-mcp/bbc-pipeline.sqlite3"));
 const sourceCsv = resolve(process.env.BBC_PROGRESS_CSV ?? join(homedir(), "Desktop/BBCNews_progress.csv"));
 const sourceLinks = resolve(process.env.BBC_LINKS_FILE ?? join(homedir(), "Desktop/BBCNews_links.txt"));
@@ -56,22 +58,37 @@ function sanitizeHistorical(value, key = "", pathRefs = new Map()) {
 let db;
 try {
   db = new Database(sourceDb, { readonly: true, fileMustExist: true });
-  await db.backup(snapshotDb);
+  console.error("BBC_MIGRATION_PROGRESS " + JSON.stringify({ stage: "source_opened", elapsed_ms: Date.now() - startedAt }));
+  if (inputIsVerifiedSnapshot) {
+    const sourceIntegrity = db.pragma("integrity_check");
+    if (sourceIntegrity.length !== 1 || sourceIntegrity[0].integrity_check !== "ok") throw new Error("BBC_MIGRATION_SQLITE_INPUT_INTEGRITY_FAILED");
+    copyStable(sourceDb, snapshotDb);
+  } else await db.backup(snapshotDb);
+  console.error("BBC_MIGRATION_PROGRESS " + JSON.stringify({ stage: "sqlite_snapshot_complete", elapsed_ms: Date.now() - startedAt }));
   chmodSync(snapshotDb, 0o600);
   db.close(); db = null;
   const csv = copyStable(sourceCsv, snapshotCsv), linksMeta = copyStable(sourceLinks, snapshotLinks);
-  const manifest = { snapshot_id: randomUUID(), captured_at: new Date().toISOString(), sqlite: { source: "bbc-pipeline.sqlite3", consistent_online_backup: true, integrity_check: "pending" }, csv, links: linksMeta, global_atomicity: "SQLite is an online consistent backup; CSV and links are each copied only after a stable-file check, not an atomic cross-file snapshot." };
+  console.error("BBC_MIGRATION_PROGRESS " + JSON.stringify({ stage: "text_sources_copied", elapsed_ms: Date.now() - startedAt }));
+  const manifest = { snapshot_id: randomUUID(), captured_at: new Date().toISOString(), sqlite: { source: "bbc-pipeline.sqlite3", consistent_online_backup: true, snapshot_method: inputIsVerifiedSnapshot ? "stable-copy-of-verified-online-backup" : "sqlite-online-backup", integrity_check: "pending" }, csv, links: linksMeta, global_atomicity: "SQLite is an online consistent backup; CSV and links are each copied only after a stable-file check, not an atomic cross-file snapshot." };
   db = new Database(snapshotDb, { readonly: true, fileMustExist: true });
   const integrity = db.pragma("integrity_check");
   if (integrity.length !== 1 || integrity[0].integrity_check !== "ok") throw new Error("BBC_MIGRATION_SQLITE_INTEGRITY_FAILED");
   manifest.sqlite.integrity_check = "ok";
   const records = db.prepare("SELECT * FROM bbc_pipeline_jobs ORDER BY video_id").all();
   const eventCounts = new Map(db.prepare("SELECT video_id,event_type,COUNT(*) AS count FROM bbc_pipeline_events GROUP BY video_id,event_type").all().map(row => [`${row.video_id}\0${row.event_type}`, row.count]));
+  const eventCountsByVideo = new Map();
+  for (const [key, count] of eventCounts) {
+    const separator = key.indexOf("\0"), videoId = key.slice(0, separator), eventType = key.slice(separator + 1);
+    let counts = eventCountsByVideo.get(videoId);
+    if (!counts) eventCountsByVideo.set(videoId, counts = new Map());
+    counts.set(eventType, count);
+  }
   const eventsByVideo = new Map();
   for (const event of db.prepare("SELECT event_id,video_id,event_type,payload_json,occurred_at FROM bbc_pipeline_events ORDER BY occurred_at,event_id").all()) {
     let events = eventsByVideo.get(String(event.video_id)); if (!events) eventsByVideo.set(String(event.video_id), events = []);
     events.push({ event_id: event.event_id, type: event.event_type, occurred_at: event.occurred_at, payload: sanitizeHistorical(JSON.parse(event.payload_json)) });
   }
+  console.error("BBC_MIGRATION_PROGRESS " + JSON.stringify({ stage: "source_loaded", elapsed_ms: Date.now() - startedAt, jobs: records.length, events: eventsByVideo.size }));
   const byId = new Map(records.map(row => [String(row.video_id), row]));
   const csvRows = parseCsv(readFileSync(snapshotCsv, "utf8"));
   const csvById = new Map(csvRows.map(row => [String(row.video_id), row]));
@@ -110,7 +127,7 @@ try {
       legacy_quality_review_status: old?.quality_review_status ?? null,
       legacy_updated_at: old?.updated_at ?? null,
       csv_status: csvRow?.status ?? null,
-      historical_event_counts: Object.fromEntries([...eventCounts].filter(([key]) => key.startsWith(`${videoId}\0`)).map(([key, count]) => [key.split("\0")[1], count])),
+      historical_event_counts: Object.fromEntries(eventCountsByVideo.get(videoId) ?? []),
       checkpoint_field_names: Object.keys(checkpointJson).sort(),
       historical_artifact_metadata: artifactMeta,
       legacy_csv_row: historicalCsv,
@@ -137,6 +154,7 @@ try {
     consistency: manifest.global_atomicity,
     snapshot_manifest: manifest,
   };
+  console.error("BBC_MIGRATION_PROGRESS " + JSON.stringify({ stage: "jobs_prepared", elapsed_ms: Date.now() - startedAt, planned_jobs: jobs.length }));
   const base = (process.env.COORDINATOR_URL ?? "").replace(/\/$/, ""), adminToken = process.env.COORDINATOR_ADMIN_TOKEN ?? "", workerToken = process.env.COORDINATOR_WORKER_TOKEN ?? "";
   if (apply) {
     if (!base || adminToken.length < 32 || workerToken.length < 32) throw new Error("BBC_MIGRATION_APPLY_REQUIRES_COORDINATOR_URL_AND_SCOPED_CREDENTIALS");
@@ -148,6 +166,7 @@ try {
     };
     const existing = new Map();
     for (let offset = 0;; offset += 500) { const batch = await get(offset); for (const job of batch) existing.set(job.job_key, job); if (batch.length < 500) break; }
+    console.error("BBC_MIGRATION_PROGRESS " + JSON.stringify({ stage: "target_read", elapsed_ms: Date.now() - startedAt, existing_jobs: existing.size }));
     const conflicts = jobs.filter(job => existing.has(job.job_key) && existing.get(job.job_key).checkpoint?.migration_provenance?.source_record_sha256 !== job.checkpoint.migration_provenance.source_record_sha256);
     const conflictsSet = new Set(conflicts.map(job => job.job_key));
     const missing = jobs.filter(job => !existing.has(job.job_key) && !conflictsSet.has(job.job_key));
@@ -160,6 +179,7 @@ try {
       const res = await fetch(`${base}/api/v1/workflows/bbc-pipeline-v1/jobs`, { method: "POST", headers: { authorization: `Bearer ${workerToken}`, "content-type": "application/json", "idempotency-key": key }, body: JSON.stringify(body) });
       if (!res.ok) throw new Error(`BBC_MIGRATION_BATCH_FAILED_${imported}_${res.status}`);
       imported += items.length;
+      if (imported % 250 < items.length || imported === missing.length) console.error("BBC_MIGRATION_PROGRESS " + JSON.stringify({ stage: "import_batches", elapsed_ms: Date.now() - startedAt, imported, total: missing.length }));
     };
     for (const job of missing) {
       const size = Buffer.byteLength(JSON.stringify(job));
