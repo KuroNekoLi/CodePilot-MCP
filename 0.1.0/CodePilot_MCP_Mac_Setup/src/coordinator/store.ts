@@ -1,3 +1,4 @@
+import { HARD_ARTIFACT_BYTES } from "./artifact-stream.js";
 import Database from "better-sqlite3";
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { chmodSync, closeSync, lstatSync, mkdirSync, openSync } from "node:fs";
@@ -410,7 +411,7 @@ export function reportCheckpoint(db: Database.Database, jobId: string, lease: Le
 
 export function registerArtifact(db: Database.Database, jobId: string, lease: Lease, input: {sha256:string;size_bytes:number;artifact_type:string;schema_version?:string;validator_version?:string;dependency_hash?:string;storage_key:string}, now = Date.now()) {
   if (!HASH.test(input.sha256) || (input.dependency_hash && !HASH.test(input.dependency_hash)) ||
-      !Number.isSafeInteger(input.size_bytes) || input.size_bytes < 0 || input.size_bytes > 20*1024*1024 || !capabilityPattern.test(input.artifact_type) ||
+      !Number.isSafeInteger(input.size_bytes) || input.size_bytes < 0 || input.size_bytes > HARD_ARTIFACT_BYTES || !capabilityPattern.test(input.artifact_type) ||
       !input.storage_key.startsWith(`${input.sha256.slice(0,2)}/${input.sha256}`)) throw new Error("COORDINATOR_ARTIFACT_INVALID");
   const row = assertLease(db,jobId,lease,now);
   db.prepare("INSERT INTO coordinator_artifacts VALUES(?,?,?,?) ON CONFLICT(sha256) DO NOTHING").run(input.sha256,input.size_bytes,input.storage_key,now);

@@ -1,8 +1,9 @@
 import { createHash, createHmac, randomUUID, timingSafeEqual } from "node:crypto";
-import { closeSync, createReadStream, existsSync, lstatSync, mkdirSync, openSync, readdirSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { createReadStream, existsSync, linkSync, lstatSync, mkdirSync, readdirSync, unlinkSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { join, resolve } from "node:path";
 import { pipeline } from "node:stream/promises";
+import { checkedArtifactLimit, DEFAULT_ARTIFACT_BYTES, HARD_ARTIFACT_BYTES, digestChunks, digestFile } from "./artifact-stream.js";
 import { z } from "zod";
 import {
   assertWorkerLease, authenticateWorker, claimNextJob, createJobs, exportProgressCsv, getJob, hashCanonical,
@@ -12,7 +13,7 @@ import {
   type CoordinatorStatus, type StageDefinition, recoverBbcCoordinatorStage, requestBbcRevision, completedBbcReplay, beginBbcPublication, resumeBbcPublication, assertBbcPublisherOwnership, completeBbcPublication, markBbcPublicationAmbiguous, type BbcPublicationIntent, type BbcPublisherTarget,
 } from "./store.js";
 
-export type CoordinatorServerOptions = { databasePath: string; artifactDirectory: string; adminToken: string; dashboardToken?: string; maxArtifactBytes?: number; maxArtifactStorageBytes?: number; bbcPublisher?: {target:BbcPublisherTarget; publish:(intent:BbcPublicationIntent, artifacts:ReadonlyMap<string,string>, assertOwned:()=>void)=>Promise<Record<string,unknown>>} };
+export type CoordinatorServerOptions = { databasePath: string; artifactDirectory: string; adminToken: string; dashboardToken?: string; maxArtifactBytes?: number; maxArtifactStorageBytes?: number; maxConcurrentUploads?: number; bbcPublisher?: {target:BbcPublisherTarget; publish:(intent:BbcPublicationIntent, artifacts:ReadonlyMap<string,string>, assertOwned:()=>void)=>Promise<Record<string,unknown>>} };
 const API = "/api/v1";
 const JSON_LIMIT = 256 * 1024;
 const HASH = /^[a-f0-9]{64}$/;
@@ -28,7 +29,7 @@ const workerSchema = z.object({worker_id:idSchema,device_id:idSchema,runtime_id:
 const jobSchema = z.object({job_key:idSchema,title:z.string().trim().min(1).max(500),stage:idSchema.optional(),priority:z.number().int().min(-1000).max(1000).optional(),max_attempts:z.number().int().min(1).max(20).optional(),checkpoint:z.record(z.string(),z.unknown()).optional()});
 const jobsSchema = z.object({jobs:z.array(jobSchema).min(1).max(500)});
 const checkpointSchema = z.object({fencing_token:z.number().int().positive(),stage:idSchema,status:statusSchema,patch:z.record(z.string(),z.unknown()).optional(),checkpoint:z.record(z.string(),z.unknown()).optional()});
-const artifactSchema = z.object({fencing_token:z.number().int().positive(),sha256:z.string().regex(HASH),size_bytes:z.number().int().min(0).max(20*1024*1024),artifact_type:z.string().regex(/^[a-z][a-z0-9._-]{0,79}$/),schema_version:z.string().max(100).optional(),validator_version:z.string().max(100).optional(),dependency_hash:z.string().regex(HASH).optional()});
+const artifactSchema = z.object({fencing_token:z.number().int().positive(),sha256:z.string().regex(HASH),size_bytes:z.number().int().min(0).max(HARD_ARTIFACT_BYTES),artifact_type:z.string().regex(/^[a-z][a-z0-9._-]{0,79}$/),schema_version:z.string().max(100).optional(),validator_version:z.string().max(100).optional(),dependency_hash:z.string().regex(HASH).optional()});
 const receiptSchema = z.object({fencing_token:z.number().int().positive(),receipt_type:z.string().regex(/^[a-z][a-z0-9._-]{0,79}$/),receipt_sha256:z.string().regex(HASH),dependency_hash:z.string().regex(HASH),validator_version:z.string().min(1).max(100),payload:z.record(z.string(),z.unknown())});
 
 function send(res: ServerResponse, status: number, body: unknown, headers: Record<string,string> = {}) {
@@ -77,12 +78,12 @@ function artifactPath(root:string,sha256:string) {
   if(!path.startsWith(base+"/"))throw new Error("COORDINATOR_ARTIFACT_PATH_UNSAFE");
   return {base,folder,path,key:`${sha256.slice(0,2)}/${sha256}`};
 }
-function artifactDiskBytes(root:string):number {
+function artifactDiskBytes(root:string,exclude:ReadonlySet<string>=new Set()):number {
   let bytes=0;
   for(const entry of readdirSync(root,{withFileTypes:true})){
-    const path=join(root,entry.name),stat=lstatSync(path);
+    const path=join(root,entry.name);if(exclude.has(path))continue;const stat=lstatSync(path);
     if(stat.isSymbolicLink())throw new Error("COORDINATOR_ARTIFACT_PATH_UNSAFE");
-    if(stat.isDirectory())bytes+=artifactDiskBytes(path);else if(stat.isFile())bytes+=stat.size;else throw new Error("COORDINATOR_ARTIFACT_PATH_UNSAFE");
+    if(stat.isDirectory())bytes+=artifactDiskBytes(path,exclude);else if(stat.isFile())bytes+=stat.size;else throw new Error("COORDINATOR_ARTIFACT_PATH_UNSAFE");
   }
   return bytes;
 }
@@ -99,25 +100,18 @@ function previewArtifactGc(db:ReturnType<typeof openCoordinatorDatabase>,root:st
   return {mode:"preview_only",eligible_count:orphans.length,eligible_bytes:orphans.reduce((n,item)=>n+item.size_bytes,0),grace_ms:graceMs,artifacts:orphans};
 }
 async function verifyStoredArtifact(path:string,sha256:string,max:number) {
-  const stat=lstatSync(path);if(!stat.isFile()||stat.isSymbolicLink()||stat.size>max)throw new Error("COORDINATOR_ARTIFACT_PATH_UNSAFE");
-  const digest=createHash("sha256");for await(const chunk of createReadStream(path))digest.update(chunk as Buffer);
-  if(digest.digest("hex")!==sha256)throw new Error("COORDINATOR_ARTIFACT_STORE_HASH_MISMATCH");
-  return stat.size;
-}
-async function putArtifact(root:string,sha256:string,bytes:Buffer,max:number) {
-  if(bytes.length>max||createHash("sha256").update(bytes).digest("hex")!==sha256)throw new Error(bytes.length>max?"COORDINATOR_ARTIFACT_TOO_LARGE":"COORDINATOR_ARTIFACT_HASH_MISMATCH");
-  const target=artifactPath(root,sha256);mkdirSync(target.base,{recursive:true,mode:0o700});mkdirSync(target.folder,{recursive:true,mode:0o700});
-  for(const path of [target.base,target.folder]){const stat=lstatSync(path);if(!stat.isDirectory()||stat.isSymbolicLink())throw new Error("COORDINATOR_ARTIFACT_DIRECTORY_UNSAFE");}
-  if(existsSync(target.path)){const size=await verifyStoredArtifact(target.path,sha256,max);if(size!==bytes.length)throw new Error("COORDINATOR_ARTIFACT_STORE_CONFLICT");return {storage_key:target.key,size_bytes:size,created:false};}
-  const temp=join(target.folder,`.${sha256}.${randomUUID()}.tmp`),fd=openSync(temp,"wx",0o600);
-  try{writeFileSync(fd,bytes);closeSync(fd);renameSync(temp,target.path);}catch(error){try{closeSync(fd);}catch{}try{unlinkSync(temp);}catch{}if((error as NodeJS.ErrnoException).code!=="EEXIST")throw error;}
-  return {storage_key:target.key,size_bytes:bytes.length,created:true};
+  const result=await digestFile(path,max);
+  if(result.sha256!==sha256)throw new Error("COORDINATOR_ARTIFACT_STORE_HASH_MISMATCH");
+  return result.size_bytes;
 }
 export function createCoordinatorServer(options:CoordinatorServerOptions):Server {
   if(options.adminToken.length<32)throw new Error("COORDINATOR_ADMIN_TOKEN_TOO_SHORT");
-  const db=openCoordinatorDatabase(options.databasePath),artifactRoot=resolve(options.artifactDirectory),maxArtifactBytes=Math.min(options.maxArtifactBytes??20*1024*1024,20*1024*1024),maxArtifactStorageBytes=options.maxArtifactStorageBytes??1024*1024*1024;
+  const db=openCoordinatorDatabase(options.databasePath),artifactRoot=resolve(options.artifactDirectory),maxArtifactBytes=checkedArtifactLimit(options.maxArtifactBytes??DEFAULT_ARTIFACT_BYTES),maxArtifactStorageBytes=options.maxArtifactStorageBytes??1024*1024*1024;
   if(!Number.isSafeInteger(maxArtifactStorageBytes)||maxArtifactStorageBytes<maxArtifactBytes)throw new Error("COORDINATOR_ARTIFACT_QUOTA_INVALID");
-  let reservedArtifactBytes=0;
+  const maxConcurrentUploads=options.maxConcurrentUploads??4;
+  if(!Number.isSafeInteger(maxConcurrentUploads)||maxConcurrentUploads<1||maxConcurrentUploads>16)throw new Error("COORDINATOR_UPLOAD_CONCURRENCY_INVALID");
+  let reservedArtifactBytes=0,activeUploads=0;
+  const activeTemps=new Set<string>();
   mkdirSync(artifactRoot,{recursive:true,mode:0o700});
   async function executeBbcPublication(intent:BbcPublicationIntent){
     const publisher=options.bbcPublisher!;
@@ -187,7 +181,37 @@ export function createCoordinatorServer(options:CoordinatorServerOptions):Server
       const claim=path.match(new RegExp(`^${API}/workflows/([^/]+)/jobs/claim$`));
       if(method==="POST"&&claim){const workflowId=decodeURIComponent(claim[1]!);const input=parsed(z.object({lease_ms:z.number().int().min(30_000).max(3_600_000).optional(),job_key:idSchema.optional()}),await jsonBody(req));const key=req.headers["idempotency-key"];if(typeof key!=="string")throw new Error("COORDINATOR_IDEMPOTENCY_KEY_REQUIRED");return send(res,200,idempotent(db,`claim-${hashCanonical([worker.worker_id,workflowId]).slice(0,40)}`,key,input,Date.now(),()=>({job:claimNextJob(db,worker.worker_id,workflowId,input.lease_ms,Date.now(),input.job_key)})));}
       const artifactPut=path.match(new RegExp(`^${API}/jobs/([^/]+)/artifacts/([a-f0-9]{64})/content$`));
-      if(method==="PUT"&&artifactPut){const jobId=decodeURIComponent(artifactPut[1]!),fencingToken=Number(req.headers["x-fencing-token"]);if(!Number.isSafeInteger(fencingToken)||fencingToken<1)throw new Error("COORDINATOR_FENCING_TOKEN_REQUIRED");assertWorkerLease(db,jobId,worker.worker_id,fencingToken);const sha=artifactPut[2]!;const bytes=await bodyBytes(req,maxArtifactBytes);const target=artifactPath(artifactRoot,sha);const alreadyStored=existsSync(target.path);const reserve=alreadyStored?0:bytes.length;if(artifactDiskBytes(artifactRoot)+reservedArtifactBytes+reserve>maxArtifactStorageBytes)throw new Error("COORDINATOR_ARTIFACT_QUOTA_EXCEEDED");reservedArtifactBytes+=reserve;try{assertWorkerLease(db,jobId,worker.worker_id,fencingToken);const stored=await putArtifact(artifactRoot,sha,bytes,maxArtifactBytes);return send(res,201,{sha256:sha,...stored});}finally{reservedArtifactBytes-=reserve;}}
+      if(method==="PUT"&&artifactPut){const jobId=decodeURIComponent(artifactPut[1]!),fencingToken=Number(req.headers["x-fencing-token"]);if(!Number.isSafeInteger(fencingToken)||fencingToken<1)throw new Error("COORDINATOR_FENCING_TOKEN_REQUIRED");assertWorkerLease(db,jobId,worker.worker_id,fencingToken);const sha=artifactPut[2]!,target=artifactPath(artifactRoot,sha);
+        const declared=req.headers["content-length"];
+        if(typeof declared!=="string"||!/^\d+$/.test(declared))throw new Error("COORDINATOR_ARTIFACT_LENGTH_REQUIRED");
+        const size=Number(declared);
+        if(!Number.isSafeInteger(size)||size>maxArtifactBytes)throw new Error("COORDINATOR_ARTIFACT_TOO_LARGE");
+        if(activeUploads>=maxConcurrentUploads)return fail(res,503,"COORDINATOR_UPLOAD_BUSY",requestId,true);
+        mkdirSync(target.folder,{recursive:true,mode:0o700});
+        for(const path of [target.base,target.folder]){const stat=lstatSync(path);if(!stat.isDirectory()||stat.isSymbolicLink())throw new Error("COORDINATOR_ARTIFACT_DIRECTORY_UNSAFE");}
+        const alreadyStored=existsSync(target.path),reserve=alreadyStored?0:size;
+        if(artifactDiskBytes(artifactRoot,activeTemps)+reservedArtifactBytes+reserve>maxArtifactStorageBytes)throw new Error("COORDINATOR_ARTIFACT_QUOTA_EXCEEDED");
+        const temp=join(target.folder,"."+sha+"."+randomUUID()+".tmp");
+        reservedArtifactBytes+=reserve;activeUploads++;
+        if(!alreadyStored)activeTemps.add(temp);
+        try{
+          const digest=await digestChunks(req,size,alreadyStored?undefined:temp);
+          if(!req.complete||digest.size_bytes!==size)throw new Error("COORDINATOR_ARTIFACT_SIZE_MISMATCH");
+          if(digest.sha256!==sha)throw new Error("COORDINATOR_ARTIFACT_HASH_MISMATCH");
+          assertWorkerLease(db,jobId,worker.worker_id,fencingToken);
+          let created=false;
+          if(!alreadyStored){
+            try{linkSync(temp,target.path);created=true;}catch(error){if((error as NodeJS.ErrnoException).code!=="EEXIST")throw error;}
+          }
+          if(!created){
+            if(await verifyStoredArtifact(target.path,sha,maxArtifactBytes)!==size)throw new Error("COORDINATOR_ARTIFACT_STORE_CONFLICT");
+            assertWorkerLease(db,jobId,worker.worker_id,fencingToken);
+          }
+          return send(res,201,{sha256:sha,storage_key:target.key,size_bytes:size,created});
+        }finally{
+          try{if(!alreadyStored&&existsSync(temp))unlinkSync(temp);}finally{activeTemps.delete(temp);reservedArtifactBytes-=reserve;activeUploads--;}
+        }
+      }
       const artifactGet=path.match(new RegExp(`^${API}/jobs/([^/]+)/artifacts/([a-f0-9]{64})/content$`));
       if(method==="GET"&&artifactGet){const jobId=decodeURIComponent(artifactGet[1]!),sha=artifactGet[2]!,fencingToken=Number(req.headers["x-fencing-token"]);if(!Number.isSafeInteger(fencingToken)||fencingToken<1)throw new Error("COORDINATOR_FENCING_TOKEN_REQUIRED");assertWorkerLease(db,jobId,worker.worker_id,fencingToken);if(!db.prepare("SELECT 1 FROM coordinator_artifact_refs WHERE job_id=? AND sha256=? LIMIT 1").get(jobId,sha))return fail(res,404,"COORDINATOR_ARTIFACT_NOT_FOUND",requestId);const target=artifactPath(artifactRoot,sha);if(!existsSync(target.path))return fail(res,404,"COORDINATOR_ARTIFACT_NOT_FOUND",requestId);const size=await verifyStoredArtifact(target.path,sha,maxArtifactBytes);res.writeHead(200,{"content-type":"application/octet-stream","content-length":String(size),"cache-control":"private, no-store","x-content-sha256":sha});await pipeline(createReadStream(target.path),res);return;}
       const jobMatch=path.match(new RegExp(`^${API}/jobs/([^/]+)(?:/(.*))?$`));

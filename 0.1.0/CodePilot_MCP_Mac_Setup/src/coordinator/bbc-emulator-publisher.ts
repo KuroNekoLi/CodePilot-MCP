@@ -1,6 +1,8 @@
 import {createHash,randomUUID} from "node:crypto";
-import {copyFileSync,mkdtempSync,readFileSync,rmSync} from "node:fs";
+import {copyFileSync,mkdtempSync,createReadStream,rmSync} from "node:fs";
 import {tmpdir} from "node:os";
+import {Readable} from "node:stream";
+import {digestFile,digestChunks,responseChunks,HARD_ARTIFACT_BYTES} from "./artifact-stream.js";
 import {join} from "node:path";
 import {execFileSync} from "node:child_process";
 import {encodeValue,decodeFields,syncBbcJobToFirebase,type BbcFirebaseClient,type FirestoreDoc} from "../workflows/bbc-firebase-sync.js";
@@ -140,21 +142,22 @@ class VersionedClient implements BbcFirebaseClient {
     if(!current||current.name!==path||Number(current.size)!==size||Object.entries(metadata).some(([k,v])=>current.metadata?.[k]!==v))
       throw new Error("COORDINATOR_BBC_STORAGE_METADATA_MISMATCH");
     const r=await checked(await this.request(this.objects+encodeURIComponent(path)+"?alt=media"));
-    const b=Buffer.from(await r.arrayBuffer());
-    if(b.length!==size||digest(b)!==sha)throw new Error("COORDINATOR_BBC_STORAGE_READBACK_MISMATCH");
+    const result=await digestChunks(responseChunks(r),size);
+    if(result.size_bytes!==size||result.sha256!==sha)throw new Error("COORDINATOR_BBC_STORAGE_READBACK_MISMATCH");
   }
   async ensureObject(path:string,filePath:string,mime:string,sha:string,size:number,metadata:Record<string,string>):Promise<"uploaded"|"skipped">{
     const expected=Object.fromEntries(Object.entries(metadata).filter(([k])=>!["opId","payloadHash"].includes(k)));
     const current=await this.metadata(path);
     if(current){await this.verifyObject(path,sha,size,expected);return "skipped";}
-    const data=readFileSync(filePath);
-    if(data.length!==size||digest(data)!==sha)throw new Error("COORDINATOR_BBC_ARTIFACT_MISMATCH");
+    const data=await digestFile(filePath,HARD_ARTIFACT_BYTES);
+    if(data.size_bytes!==size||data.sha256!==sha)throw new Error("COORDINATOR_BBC_ARTIFACT_MISMATCH");
     const boundary="codepilot-"+randomUUID();
     const prefix=Buffer.from("--"+boundary+"\r\nContent-Type: application/json; charset=utf-8\r\n\r\n"+JSON.stringify({name:path,contentType:mime,metadata})+"\r\n--"+boundary+"\r\nContent-Type: "+mime+"\r\n\r\n");
-    const body=Buffer.concat([prefix,data,Buffer.from("\r\n--"+boundary+"--\r\n")]);
+    const suffix=Buffer.from("\r\n--"+boundary+"--\r\n");
+    const body=Readable.toWeb(Readable.from((async function*(){yield prefix;yield* createReadStream(filePath);yield suffix;})())) as ReadableStream;
     const url=new URL(this.upload);url.searchParams.set("uploadType","multipart");url.searchParams.set("ifGenerationMatch","0");url.searchParams.set("name",path);
     this.owned();
-    const r=await this.request(url.href,{method:"POST",headers:{"content-type":"multipart/related; boundary="+boundary},body:new Uint8Array(body)});
+    const r=await this.request(url.href,{method:"POST",headers:{"content-type":"multipart/related; boundary="+boundary,"content-length":String(prefix.length+size+suffix.length)},body,duplex:"half"} as RequestInit);
     if(r.status!==409&&r.status!==412)await checked(r);
     await this.verifyObject(path,sha,size,expected);
     return r.ok?"uploaded":"skipped";
