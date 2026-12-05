@@ -2,6 +2,8 @@
 
 CodePilot is being built in independently verifiable packets. This local MCP gateway supports explicitly approved workspace access, scoped file reads, single- and multi-file change proposals, SQLite task checkpoints and memory, optional read-only code-intelligence adapters, Kotlin Retrofit source tracing, and a scoped Git workflow.
 
+For a feature overview and repository-wide documentation index, see the [repository README](../../README.md). Mac users who want an agent to carry out setup can follow the [Mac copy-and-paste agent prompt](docs/MACOS_AGENT_SETUP_PROMPT.md); Windows users can use the [Windows agent setup prompt](docs/WINDOWS_AGENT_SETUP_PROMPT.md).
+
 ## Browser, desktop and registered Shell
 
 [Computer Use and pluggable MCP adapters](docs/COMPUTER_USE.md) adds the stable `mcp_adapters`, `computer_session`, `mcp_adapter_call` and `computer_shell` tools. Trusted Workspace grants one scoped browser/desktop/Shell session; Observe stays read-only. See the guide for pinned installation, owner configuration, live acceptance and connection refresh.
