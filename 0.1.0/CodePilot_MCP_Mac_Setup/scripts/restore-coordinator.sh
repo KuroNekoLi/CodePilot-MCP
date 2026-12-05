@@ -46,7 +46,7 @@ for current,dirs,names in os.walk(root,followlinks=False):
 if actual!=set(expected): raise SystemExit('backup manifest file set mismatch')
 PY
 if [[ -n "${COORDINATOR_VERIFY_IMAGE:-}" ]]; then
-  docker run --rm --network none --user 0:0 -v "$temp:/restore:ro" "$COORDINATOR_VERIFY_IMAGE" node dist/coordinator/verify-backup.js /restore/coordinator.sqlite3 /restore/artifacts
+  docker run --rm --network none --user 0:0 -v "$temp:/restore" "$COORDINATOR_VERIFY_IMAGE" node dist/coordinator/verify-backup.js /restore/coordinator.sqlite3 /restore/artifacts
 else
   node dist/coordinator/verify-backup.js "$temp/coordinator.sqlite3" "$temp/artifacts"
 fi

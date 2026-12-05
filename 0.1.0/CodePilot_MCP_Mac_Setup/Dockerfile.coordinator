@@ -14,7 +14,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends python3 ffmpeg 
 COPY package.json package-lock.json ./
 COPY --from=build /app/node_modules ./node_modules
 COPY --from=build /app/dist ./dist
-RUN mkdir -p /var/lib/workflow-coordinator && chown node:node /var/lib/workflow-coordinator
+RUN mkdir -p /var/lib/workflow-coordinator/artifacts && chown -R node:node /var/lib/workflow-coordinator
 USER node
 EXPOSE 8090
 CMD ["node","dist/coordinator/main.js"]
