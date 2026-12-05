@@ -378,8 +378,8 @@ export function reportCheckpoint(db: Database.Database, jobId: string, lease: Le
   const nextRequiredCapabilities = definition.stages.find(candidate=>candidate.id===nextStage)!.required_capabilities??[];
   const nextStatus = input.status;
   const release = nextStatus !== "RUNNING";
-  db.prepare(`UPDATE coordinator_jobs SET stage=?,status=?,required_capabilities_json=?,checkpoint_json=?,lease_owner=?,lease_until_ms=?,available_at_ms=?,updated_at_ms=? WHERE job_id=? AND fencing_token=?`)
-    .run(nextStage,nextStatus,JSON.stringify(nextRequiredCapabilities),JSON.stringify(checkpoint),release?null:lease.worker_id,release?null:row.lease_until_ms,
+  db.prepare(`UPDATE coordinator_jobs SET stage=?,status=?,attempt=CASE WHEN ?='PENDING' THEN 0 ELSE attempt END,required_capabilities_json=?,checkpoint_json=?,lease_owner=?,lease_until_ms=?,available_at_ms=?,updated_at_ms=? WHERE job_id=? AND fencing_token=?`)
+    .run(nextStage,nextStatus,nextStatus,JSON.stringify(nextRequiredCapabilities),JSON.stringify(checkpoint),release?null:lease.worker_id,release?null:row.lease_until_ms,
       nextStatus==="RETRYABLE"?now+Math.min(60*60_000,1000*2**Math.min((db.prepare("SELECT attempt FROM coordinator_jobs WHERE job_id=?").get(jobId) as {attempt:number}).attempt,12)):now,
       now,jobId,lease.fencing_token);
   if (nextStatus === "COMPLETED") db.prepare("UPDATE coordinator_jobs SET lease_owner=NULL,lease_until_ms=NULL WHERE job_id=?").run(jobId);

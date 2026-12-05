@@ -83,12 +83,16 @@ test("unreconciled BBC migration candidates remain unavailable to every worker",
 
 test("BBC stage transition hands discovery work to a worker with the declared next-stage capability",()=>{
   const root=mkdtempSync(join(tmpdir(),"coordinator-bbc-routing-")),db=openCoordinatorDatabase(join(root,"coordinator.sqlite3"));try{
-    registerWorkflow(db,BBC_COORDINATOR_WORKFLOW,NOW);issueWorker(db,worker("discovery",["bbc.pipeline"]),NOW);issueWorker(db,worker("downloader",["youtube.download"]),NOW);
+    registerWorkflow(db,BBC_COORDINATOR_WORKFLOW,NOW);issueWorker(db,worker("discovery",["bbc.pipeline"]),NOW);issueWorker(db,worker("downloader",["youtube.download"]),NOW);issueWorker(db,worker("classifier",["bbc.classify"]),NOW);
     createJobs(db,BBC_COORDINATOR_WORKFLOW.workflow_id,[{job_key:"bbc-video-007",title:"BBC item"}],NOW);
     const first=claimNextJob(db,"discovery",BBC_COORDINATOR_WORKFLOW.workflow_id,30_000,NOW)!;assert.equal(first.stage,"DISCOVERY");
-    const next=reportCheckpoint(db,first.job_id,{worker_id:"discovery",fencing_token:first.fencing_token},{stage:"DISCOVERY",status:"PENDING"},NOW+1);assert.equal(next.stage,"DOWNLOAD");
+    const next=reportCheckpoint(db,first.job_id,{worker_id:"discovery",fencing_token:first.fencing_token},{stage:"DISCOVERY",status:"PENDING"},NOW+1);assert.equal(next.stage,"DOWNLOAD");assert.equal(next.attempt,0);
     assert.equal(claimNextJob(db,"discovery",BBC_COORDINATOR_WORKFLOW.workflow_id,30_000,NOW+2),null);
-    assert.equal(claimNextJob(db,"downloader",BBC_COORDINATOR_WORKFLOW.workflow_id,30_000,NOW+2)?.stage,"DOWNLOAD");
+    const downloading=claimNextJob(db,"downloader",BBC_COORDINATOR_WORKFLOW.workflow_id,30_000,NOW+2)!;assert.equal(downloading.stage,"DOWNLOAD");assert.equal(downloading.attempt,1);
+    const mediaHash="f".repeat(64),receiptPayload={decoded:true},receiptHash=hashCanonical(receiptPayload);
+    submitQualityReceipt(db,downloading.job_id,{worker_id:"downloader",fencing_token:downloading.fencing_token},{receipt_type:"media_validation",receipt_sha256:receiptHash,dependency_hash:mediaHash,validator_version:"test",payload:receiptPayload},NOW+3);
+    const classified=reportCheckpoint(db,downloading.job_id,{worker_id:"downloader",fencing_token:downloading.fencing_token},{stage:"DOWNLOAD",status:"PENDING",checkpoint:{hashes:{media:mediaHash}}},NOW+4);assert.equal(classified.stage,"CLASSIFICATION");assert.equal(classified.attempt,0);
+    const nextStage=claimNextJob(db,"classifier",BBC_COORDINATOR_WORKFLOW.workflow_id,30_000,NOW+5)!;assert.equal(nextStage.stage,"CLASSIFICATION");assert.equal(nextStage.attempt,1);
   }finally{db.close();rmSync(root,{recursive:true,force:true});}
 });
 
