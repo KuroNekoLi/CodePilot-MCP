@@ -1,5 +1,5 @@
 import { createHash, createHmac, randomUUID, timingSafeEqual } from "node:crypto";
-import { closeSync, copyFileSync, createReadStream, createWriteStream, existsSync, lstatSync, linkSync, mkdirSync, openSync, readdirSync, unlinkSync, writeFileSync } from "node:fs";
+import { closeSync, copyFileSync, createReadStream, createWriteStream, existsSync, lstatSync, linkSync, mkdirSync, openSync, readdirSync, unlinkSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { extname, join, resolve } from "node:path";
 import { tmpdir } from "node:os";
@@ -143,18 +143,6 @@ async function verifyStoredArtifact(path:string,sha256:string,max:number) {
   if(digest.digest("hex")!==sha256)throw new Error("COORDINATOR_ARTIFACT_STORE_HASH_MISMATCH");
   return stat.size;
 }
-async function putArtifact(root:string,sha256:string,bytes:Buffer,max:number) {
-  if(bytes.length>max||createHash("sha256").update(bytes).digest("hex")!==sha256)throw new Error(bytes.length>max?"COORDINATOR_ARTIFACT_TOO_LARGE":"COORDINATOR_ARTIFACT_HASH_MISMATCH");
-  const target=artifactPath(root,sha256);mkdirSync(target.base,{recursive:true,mode:0o700});mkdirSync(target.folder,{recursive:true,mode:0o700});
-  for(const path of [target.base,target.folder]){const stat=lstatSync(path);if(!stat.isDirectory()||stat.isSymbolicLink())throw new Error("COORDINATOR_ARTIFACT_DIRECTORY_UNSAFE");}
-  if(existsSync(target.path)){const size=await verifyStoredArtifact(target.path,sha256,max);if(size!==bytes.length)throw new Error("COORDINATOR_ARTIFACT_STORE_CONFLICT");return {storage_key:target.key,size_bytes:size,created:false};}
-  const temp=join(target.folder,`.${sha256}.${randomUUID()}.tmp`),fd=openSync(temp,"wx",0o600);
-  try{
-    writeFileSync(fd,bytes);closeSync(fd);
-    try{linkSync(temp,target.path);unlinkSync(temp);return {storage_key:target.key,size_bytes:bytes.length,created:true};}
-    catch(error){if((error as NodeJS.ErrnoException).code!=="EEXIST")throw error;unlinkSync(temp);const size=await verifyStoredArtifact(target.path,sha256,max);if(size!==bytes.length)throw new Error("COORDINATOR_ARTIFACT_STORE_CONFLICT");return {storage_key:target.key,size_bytes:size,created:false};}
-  }catch(error){try{closeSync(fd);}catch{}try{unlinkSync(temp);}catch{}throw error;}
-}
 async function putArtifactStream(root:string,sha256:string,req:IncomingMessage,max:number) {
   const target=artifactPath(root,sha256);mkdirSync(target.base,{recursive:true,mode:0o700});mkdirSync(target.folder,{recursive:true,mode:0o700});
   for(const path of [target.base,target.folder]){const stat=lstatSync(path);if(!stat.isDirectory()||stat.isSymbolicLink())throw new Error("COORDINATOR_ARTIFACT_DIRECTORY_UNSAFE");}
@@ -233,7 +221,7 @@ export function createCoordinatorServer(options:CoordinatorServerOptions):Server
     try{
       if(method==="GET"&&path==="/healthz")return send(res,200,{status:"ok"});
       if(method==="GET"&&path==="/readyz"){db.prepare("SELECT 1").get();return send(res,200,{status:"ready",schema_version:Number(db.pragma("user_version",{simple:true}))});}
-      if(method==="POST"&&path===`${API}/migration/credential/revoke`){if(!migrationCredentialActive||!migrationAllowed(req,options.migrationToken))return fail(res,401,"COORDINATOR_MIGRATION_AUTH_REQUIRED",requestId);migrationCredentialActive=false;return send(res,200,{revoked:true});}
+      if(method==="POST"&&path===`${API}/migration/credential/revoke`){if(!migrationCredentialActive||!migrationAllowed(req,options.migrationToken))return fail(res,401,"COORDINATOR_MIGRATION_AUTH_REQUIRED",requestId);migrationCredentialActive=false;db.prepare("UPDATE coordinator_workers SET revoked_at_ms=?,token_hash=? WHERE worker_id='coordinator-historical-migration'").run(Date.now(),createHash("sha256").update(randomUUID()).digest("hex"));return send(res,200,{revoked:true});}
       if(method==="GET"&&path==="/dashboard"){res.writeHead(200,{"content-type":"text/html; charset=utf-8","cache-control":"no-store","content-security-policy":"default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; form-action 'none'","x-content-type-options":"nosniff"});res.end(DASHBOARD_HTML);return;}
       if(method==="GET"&&path===`${API}/dashboard`){if(!dashboardAllowed(req,options.dashboardToken))return fail(res,401,"COORDINATOR_DASHBOARD_AUTH_REQUIRED",requestId);const summary=stats(db),jobs=listJobs(db,{workflow_id:"bbc-pipeline-v1",limit:200}).map(({checkpoint:_checkpoint,...job})=>job),now=Date.now(),workerRows=summary.workers.map(worker=>({...worker,active:Number(worker.last_seen_ms)>now-90_000}));return send(res,200,{job_count:summary.jobs.filter((row:any)=>row.workflow_id==="bbc-pipeline-v1").reduce((count:number,row:any)=>count+Number(row.count),0),running_count:summary.jobs.filter((row:any)=>row.workflow_id==="bbc-pipeline-v1"&&row.status==="RUNNING").reduce((count:number,row:any)=>count+Number(row.count),0),jobs,workers:workerRows,artifact_disk_bytes:artifactDiskBytes(artifactRoot),artifact_quota_bytes:maxArtifactStorageBytes});}
       if(path.startsWith(`${API}/admin/`)){
@@ -263,7 +251,7 @@ export function createCoordinatorServer(options:CoordinatorServerOptions):Server
         if(!job) return fail(res,404,"COORDINATOR_HISTORICAL_JOB_NOT_FOUND",requestId);
         const checkpoint=JSON.parse(job.checkpoint_json) as Record<string,any>,provenance=checkpoint.migration_provenance;
         if(!(provenance&&typeof provenance==="object"&&(provenance.reconciliation_required===true||provenance.legacy_video_id)))return fail(res,409,"COORDINATOR_JOB_NOT_ELIGIBLE_FOR_MIGRATION",requestId);
-        const uploadKey=`migration:${jobId}:${sha}`,release=await acquireArtifactUploadLock(sha,artifactUploadLocks);inFlightArtifacts.set(sha,(inFlightArtifacts.get(sha)??0)+1);let reserve=0;
+          const release=await acquireArtifactUploadLock(sha,artifactUploadLocks);inFlightArtifacts.set(sha,(inFlightArtifacts.get(sha)??0)+1);let reserve=0;
         try{
           const declared=Number(req.headers["content-length"]??-1),target=artifactPath(artifactRoot,sha),candidateReserve=existsSync(target.path)?0:declared;
           if(!Number.isSafeInteger(declared)||declared<0||declared>maxArtifactBytes)throw new Error("COORDINATOR_ARTIFACT_TOO_LARGE");
@@ -271,7 +259,7 @@ export function createCoordinatorServer(options:CoordinatorServerOptions):Server
           reserve=candidateReserve;reservedArtifactBytes+=reserve;
           const stored=await putArtifactStream(artifactRoot,sha,req,maxArtifactBytes);
           const migrationWorker="coordinator-historical-migration";
-          db.prepare(`INSERT INTO coordinator_workers(worker_id,device_id,runtime_id,session_id,instance_id,platform,capabilities_json,token_hash,last_seen_ms,revoked_at_ms) VALUES(?,?,?,?,?,?,?,?,?,NULL) ON CONFLICT(worker_id) DO NOTHING`).run(migrationWorker,migrationWorker,"migration-api","migration-api","migration-api","linux","[]",createHash("sha256").update(options.migrationToken!).digest("hex"),Date.now());
+          db.prepare(`INSERT INTO coordinator_workers(worker_id,device_id,runtime_id,session_id,instance_id,platform,capabilities_json,token_hash,last_seen_ms,revoked_at_ms) VALUES(?,?,?,?,?,?,?,?,?,NULL) ON CONFLICT(worker_id) DO NOTHING`).run(migrationWorker,migrationWorker,"migration-api","migration-api","migration-api","linux","[]",createHash("sha256").update(randomUUID()).digest("hex"),Date.now());
           const tx=db.transaction(()=>{
             db.prepare("INSERT INTO coordinator_artifacts VALUES(?,?,?,?) ON CONFLICT(sha256) DO NOTHING").run(sha,stored.size_bytes,stored.storage_key,Date.now());
             const saved=db.prepare("SELECT size_bytes,storage_key FROM coordinator_artifacts WHERE sha256=?").get(sha) as {size_bytes:number;storage_key:string};
