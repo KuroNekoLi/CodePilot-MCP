@@ -1,0 +1,14 @@
+# BBC Coordinator macOS tunnel
+
+Use the existing dedicated SSH identity and verified known_hosts entry. From the deployed CodePilot directory, run:
+
+```sh
+node scripts/bbc-coordinator-tunnel.mjs install user@vps /absolute/path/to/dedicated-key 18092
+```
+
+The LaunchAgent starts at user login, survives Gateway restarts and supervises a loopback-only SSH forward. It reuses an existing ready forward without killing it. If that unmanaged forward is unhealthy and still occupies the port, the supervisor does not terminate it; inspect the port owner manually. Owned SSH children are replaced after failed readiness checks. Retries use bounded backoff. The agent does not require root, does not start before login, and installs a stable supervisor copy under Application Support/CodePilotMCP, and stores no key contents or Worker token in the plist. A true pre-login boot service needs separately authorized service-account/credential provisioning.
+
+The Gateway startup check reports readiness to stderr; BBC requests still use the existing authenticated central client and fail closed when the Coordinator is unavailable. Keep BBC_WORKFLOW_REQUIRE_COORDINATOR=1 in production. Do not replay non-idempotent requests after transport errors; use the existing lease/fencing/idempotency contracts.
+
+Check: launchctl print gui/$(id -u)/com.codepilot.bbc-coordinator-tunnel
+Remove during a safe drain window: launchctl bootout gui/$(id -u)/com.codepilot.bbc-coordinator-tunnel, then remove the matching plist under ~/Library/LaunchAgents.

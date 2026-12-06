@@ -1,6 +1,6 @@
 # Windows / macOS 共用啟動與設定
 
-要讓 Windows coding agent 代為安裝與連線，可使用 [Windows Agent Setup Prompt](WINDOWS_AGENT_SETUP_PROMPT.md)。
+要讓 Windows coding agent 代為安裝與連線，可使用 [Windows Agent Setup Prompt](WINDOWS_AGENT_SETUP_PROMPT.md)。 若要使用中央 BBC 工作進度，請另見 [Windows BBC 同步接入指引](WINDOWS_BBC_SYNC_GUIDE.md)。macOS 自動重連服務見 [BBC Coordinator Tunnel](BBC_COORDINATOR_TUNNEL.md)。
 
 同一份 CodePilot 原始碼可在 Windows 與 macOS 上執行。`scripts/codepilot.mjs` 會依目前作業系統選擇設定路徑、金鑰儲存方式與本機啟動命令。Gateway 必須執行於能存取目標專案檔案的電腦。
 
