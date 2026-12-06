@@ -37,7 +37,7 @@ wait_drained() {
   local i status
   for i in $(seq 1 180); do
     status="$(maintenance_get)"
-    if node -e 'const x=JSON.parse(process.argv[1]);process.exit(x.enabled&&x.drained&&x.running_count===0?0:1)' "$status"; then
+    if python3 -c 'import json,sys;x=json.loads(sys.argv[1]);sys.exit(0 if x.get("enabled") and x.get("drained") and x.get("running_count")==0 else 1)' "$status"; then
       echo "Coordinator Safe Drain completed."
       return 0
     fi
@@ -58,9 +58,9 @@ other_containers_snapshot() {
 healthy() {
   local expected_revision="$1" response
   response="$(curl --silent --show-error --fail http://127.0.0.1:18092/healthz)" || return 1
-  node -e 'if(JSON.parse(process.argv[1]).status!=="ok")process.exit(1)' "$response" || return 1
+  python3 -c 'import json,sys;sys.exit(0 if json.loads(sys.argv[1]).get("status")=="ok" else 1)' "$response" || return 1
   response="$(curl --silent --show-error --fail http://127.0.0.1:18092/readyz)" || return 1
-  node -e 'const x=JSON.parse(process.argv[1]);if(x.status!=="ready"||x.schema_version!==3)process.exit(1)' "$response" || return 1
+  python3 -c 'import json,sys;x=json.loads(sys.argv[1]);sys.exit(0 if x.get("status")=="ready" and x.get("schema_version")==3 else 1)' "$response" || return 1
   [[ "$(docker inspect --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}' "$container")" == "$expected_revision" ]] || return 1
 }
 set_env_image() {
@@ -87,13 +87,13 @@ recreate() {
 disable_maintenance() {
   local generation="$1" status
   status="$(maintenance_set false "$generation")"
-  node -e 'const x=JSON.parse(process.argv[1]);process.exit(x.enabled?1:0)' "$status"
+  python3 -c 'import json,sys;sys.exit(1 if json.loads(sys.argv[1]).get("enabled") else 0)' "$status"
 }
 
 old_image="$(image_tag)"
 [[ "$old_image" == codepilot/workflow-coordinator:* ]] || die "Unexpected current production image reference"
 # Validate service/build/image explicitly without printing protected environment values.
-configured_image="$(compose config --format json | node -e 'let d="";process.stdin.on("data",x=>d+=x).on("end",()=>{const s=JSON.parse(d).services?.["workflow-coordinator-production"];if(!s||s.build||typeof s.image!=="string")process.exit(1);process.stdout.write(s.image)})')" || die "Production Compose must use the existing prebuilt image and expected service"
+configured_image="$(compose config --format json | python3 -c 'import json,sys;s=json.load(sys.stdin).get("services",{}).get("workflow-coordinator-production");sys.exit(1) if not s or s.get("build") or not isinstance(s.get("image"),str) else print(s["image"])')" || die "Production Compose must use the existing prebuilt image and expected service"
 if [[ "$configured_image" != "$old_image" && "$configured_image" != "$image" ]]; then die "Production Compose image tag does not match the running or requested Coordinator"; fi
 if [[ "$configured_image" == "$image" && ! -f "$state_file" ]]; then die "Target image is configured without a matching deployment state"; fi
 [[ "$(compose ps -q "$service")" != "" ]] || die "Production Coordinator service is not running"
@@ -106,17 +106,17 @@ docker build --pull --build-arg "VCS_REF=$commit" --tag "$image" "$source_dir"
 before_mounts="$(mount_snapshot)"
 before_others="$(other_containers_snapshot)"
 maintenance="$(maintenance_get)"
-already_enabled="$(node -e 'const x=JSON.parse(process.argv[1]);process.stdout.write(x.enabled?"yes":"no")' "$maintenance")"
+already_enabled="$(python3 -c 'import json,sys;print("yes" if json.loads(sys.argv[1]).get("enabled") else "no")' "$maintenance")"
 if [[ "$already_enabled" == yes ]]; then
   [[ -f "$state_file" ]] || die "Maintenance is already enabled without a deployment state; refusing to take ownership"
   read -r state_commit generation state_old_image < "$state_file"
-  [[ "$state_commit" == "$commit" && -n "$generation" && "$generation" == "$(node -e 'process.stdout.write(JSON.parse(process.argv[1]).generation)' "$maintenance")" ]] || die "Existing maintenance state does not match this deployment"
+  [[ "$state_commit" == "$commit" && -n "$generation" && "$generation" == "$(python3 -c 'import json,sys;print(json.loads(sys.argv[1]).get("generation", ""))' "$maintenance")" ]] || die "Existing maintenance state does not match this deployment"
   [[ "$state_old_image" == "$(cat "$rollback_file" 2>/dev/null || printf '%s' "$state_old_image")" ]] || die "Rollback image record is inconsistent"
   [[ "$old_image" == "$state_old_image" || "$old_image" == "$image" ]] || die "Current image is neither the saved rollback image nor the target"
   old_image="$state_old_image"
 else
   maintenance="$(maintenance_set true)"
-  generation="$(node -e 'const x=JSON.parse(process.argv[1]);if(!x.enabled||!x.generation)process.exit(1);process.stdout.write(x.generation)' "$maintenance")"
+  generation="$(python3 -c 'import json,sys;x=json.loads(sys.argv[1]);sys.exit(1) if not x.get("enabled") or not x.get("generation") else print(x["generation"])' "$maintenance")"
   printf '%s %s %s\n' "$commit" "$generation" "$old_image" > "$state_file"
   chmod 600 "$state_file"
 fi
