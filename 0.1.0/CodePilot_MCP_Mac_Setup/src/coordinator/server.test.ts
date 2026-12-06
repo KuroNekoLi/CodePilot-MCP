@@ -1,10 +1,13 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { closeSync, existsSync, ftruncateSync, mkdirSync, mkdtempSync, openSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { request } from "node:http";
+import { setTimeout as delay } from "node:timers/promises";
+import { closeSync, createReadStream, existsSync, ftruncateSync, readdirSync, mkdirSync, mkdtempSync, openSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { createCoordinatorServer } from "./server.js";
+import { uploadArtifactRemote, downloadArtifactRemote } from "./bbc-client.js";
 
 const ADMIN="a".repeat(48);
 const DASHBOARD="d".repeat(48);
@@ -14,8 +17,8 @@ const workflow={workflow_id:"bbc-pipeline-test",version:"1.0.0",stages:[
   {id:"NATIVE_VALIDATION",required_capabilities:["elp.native.validate"],completion_receipts:["native_validation"]},
   {id:"FINAL_VERIFICATION",completion_receipts:["final_verification"]},
 ]};
-async function fixture(maxArtifactBytes=20*1024*1024,maxArtifactStorageBytes=1024*1024*1024,beforeStart?:(root:string)=>void){
-  const root=mkdtempSync(join(tmpdir(),"coordinator-api-test-"));beforeStart?.(root);const server=createCoordinatorServer({databasePath:join(root,"db","state.sqlite3"),artifactDirectory:join(root,"artifacts"),adminToken:ADMIN,migrationToken:MIGRATION,dashboardToken:DASHBOARD,maxArtifactBytes,maxArtifactStorageBytes});
+async function fixture(maxArtifactBytes=20*1024*1024,maxArtifactStorageBytes=1024*1024*1024,beforeStart?:(root:string)=>void,maxConcurrentUploads=4){
+  const root=mkdtempSync(join(tmpdir(),"coordinator-api-test-"));beforeStart?.(root);const server=createCoordinatorServer({databasePath:join(root,"db","state.sqlite3"),artifactDirectory:join(root,"artifacts"),adminToken:ADMIN,migrationToken:MIGRATION,dashboardToken:DASHBOARD,maxArtifactBytes,maxArtifactStorageBytes,maxConcurrentUploads});
   await new Promise<void>(resolve=>server.listen(0,"127.0.0.1",resolve));const address=server.address();assert.ok(address&&typeof address!=="string");
   const base=`http://127.0.0.1:${address.port}`;
   return {root,server,base,async close(){await new Promise<void>(resolve=>server.close(()=>resolve()));rmSync(root,{recursive:true,force:true});}};
@@ -179,4 +182,50 @@ test("BBC export API retains its legacy CSV columns and labels imported completi
     const exported=await fetch(`${f.base}/api/v1/admin/jobs/export.csv?workflow_id=bbc-pipeline-v1`,admin("GET"));assert.equal(exported.status,200);assert.match(exported.headers.get("content-type")??"",/text\/csv/);
     const csv=await exported.text();assert.ok(csv.startsWith('"index","video_id","url","audio","subtitle","status","notes"\r\n'));assert.match(csv,/"9","export-video","https:\/\/example\.test\/video","","","RECONCILIATION_REQUIRED","legacy note; historical_status=FIREBASE_VERIFIED; coordinator=reconciliation_required"/);
   }finally{await f.close();}
+});
+
+test("large worker artifact streams through real Coordinator with hash verification and bounded upload recovery",async()=>{
+  const size=96*1024*1024,f=await fixture(size,size+1024,undefined,1);
+  const oldCache=process.env.BBC_WORKFLOW_ARTIFACT_DIRECTORY;
+  let stalled:ReturnType<typeof request>|undefined;
+  try{
+    const cache=join(f.root,"worker-cache");mkdirSync(cache);process.env.BBC_WORKFLOW_ARTIFACT_DIRECTORY=cache;
+    await json(f.base,"/api/v1/admin/workflows",admin("POST",workflow));
+    const identity={worker_id:"worker-stream",device_id:"device-stream",runtime_id:"codepilot",session_id:"session-stream",instance_id:"instance-stream",platform:"darwin",capabilities:["bbc.pipeline"]};
+    const created=await json(f.base,"/api/v1/admin/workers",{...admin("POST",identity),headers:{...admin("POST",identity).headers,"idempotency-key":"stream-worker"}});
+    assert.equal(created.response.status,201);const token=created.body.token as string;
+    const seeded=await json(f.base,"/api/v1/workflows/bbc-pipeline-test/jobs",{...worker(token,"POST",{jobs:[{job_key:"stream-video",title:"Streaming test"}]}),headers:{...worker(token,"POST",{}).headers,"idempotency-key":"stream-seed"}});
+    const job=seeded.body.jobs[0],claim=await json(f.base,"/api/v1/workflows/bbc-pipeline-test/jobs/claim",{...worker(token,"POST",{lease_ms:300_000}),headers:{...worker(token,"POST",{}).headers,"idempotency-key":"stream-claim"}});
+    const lease=claim.body.job,headers={authorization:"Bearer "+token,"x-fencing-token":String(lease.fencing_token)};
+    const pathFor=(sha:string)=>f.base+"/api/v1/jobs/"+job.job_id+"/artifacts/"+sha+"/content";
+    const first=Buffer.alloc(128,7),firstSha=createHash("sha256").update(first).digest("hex");
+    stalled=request(pathFor(firstSha),{method:"PUT",headers:{...headers,"content-length":String(first.length)}});
+    stalled.on("error",()=>{});stalled.write(first.subarray(0,1));
+    const folder=join(f.root,"artifacts",firstSha.slice(0,2));
+    for(let i=0;i<100&&(!existsSync(folder)||!readdirSync(folder).some(n=>n.endsWith(".tmp")));i++)await delay(10);
+    assert.ok(existsSync(folder)&&readdirSync(folder).some(n=>n.endsWith(".tmp")),"slow request did not reserve upload slot");
+    const second=Buffer.from("another upload"),secondSha=createHash("sha256").update(second).digest("hex");
+    const busy=await fetch(pathFor(secondSha),{method:"PUT",headers,body:second});assert.equal(busy.status,503);assert.equal((await busy.json() as any).error.retryable,true);
+    stalled.destroy();stalled=undefined;
+    for(let i=0;i<100&&readdirSync(folder).some(n=>n.endsWith(".tmp"));i++)await delay(10);
+    assert.equal(readdirSync(folder).some(n=>n.endsWith(".tmp")),false);
+    const file=join(cache,"large.bin"),fd=openSync(file,"wx");try{ftruncateSync(fd,size);}finally{closeSync(fd);}
+    const hash=createHash("sha256");for await(const chunk of createReadStream(file))hash.update(chunk);const sha=hash.digest("hex");
+    const config={baseUrl:f.base,workerId:identity.worker_id,token,timeoutMs:20_000};
+    await uploadArtifactRemote(config,{jobId:job.job_id,fencingToken:lease.fencing_token,filePath:file,artifactType:"media"});
+    const result=await downloadArtifactRemote(config,job.job_id,lease.fencing_token,sha);
+    assert.equal(result.size_bytes,size);assert.equal(result.sha256,sha);
+    const duplicate=await fetch(pathFor(secondSha),{method:"PUT",headers,body:second});assert.equal(duplicate.status,201);await duplicate.json();
+    const mismatch=await fetch(pathFor(secondSha),{method:"PUT",headers,body:Buffer.alloc(second.length,9)});assert.equal(mismatch.status,400);await mismatch.json();
+    const stale=request(pathFor(firstSha),{method:"PUT",headers:{...headers,"content-length":String(first.length)}});stalled=stale;
+    const staleResult=new Promise<number>((resolve,reject)=>{stale.once("response",res=>{res.resume();res.once("end",()=>resolve(res.statusCode!));});stale.once("error",reject);});
+    stale.write(first.subarray(0,1));
+    for(let i=0;i<100&&!readdirSync(folder).some(n=>n.endsWith(".tmp"));i++)await delay(10);
+    assert.ok(readdirSync(folder).some(n=>n.endsWith(".tmp")));
+    const released=await json(f.base,"/api/v1/jobs/"+job.job_id+"/lease/release",worker(token,"POST",{fencing_token:lease.fencing_token}));
+    assert.equal(released.response.status,200);
+    stale.end(first.subarray(1));assert.equal(await staleResult,409);stalled=undefined;
+    assert.equal(existsSync(join(folder,firstSha)),false);
+
+  }finally{stalled?.destroy();if(oldCache===undefined)delete process.env.BBC_WORKFLOW_ARTIFACT_DIRECTORY;else process.env.BBC_WORKFLOW_ARTIFACT_DIRECTORY=oldCache;await f.close();}
 });

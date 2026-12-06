@@ -1,13 +1,13 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { createWriteStream, mkdirSync, readFileSync, realpathSync, lstatSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { createReadStream, createWriteStream, mkdirSync, realpathSync, lstatSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 
 const WORKFLOW_ID = "bbc-pipeline-v1";
 const WORKFLOW_VERSION = "1.0.0";
-const MAX_ARTIFACT_DOWNLOAD_BYTES = 256 * 1024 * 1024;
+const MAX_ARTIFACT_BYTES = 256 * 1024 * 1024;
 const STAGES = [
   "DISCOVERY", "DOWNLOAD", "CLASSIFICATION", "TRANSCRIPTION", "SUBTITLE_GENERATION", "SUBTITLE_REVIEW",
   "LEARNING_CONTENT_GENERATION", "CONTENT_VALIDATION", "NATIVE_VALIDATION", "LOCAL_PUBLICATION", "FIREBASE_SYNCHRONIZATION", "FINAL_VERIFICATION",
@@ -132,11 +132,14 @@ export async function uploadArtifactRemote(config:RemoteConfig,input:{jobId:stri
   const root=resolve(process.env.BBC_WORKFLOW_ARTIFACT_DIRECTORY??join(process.cwd(),".bbc-workflow-artifacts"));mkdirSync(root,{recursive:true,mode:0o700});
   const target=resolve(input.filePath);if(!isAbsolute(input.filePath)||target===root||!target.startsWith(`${root}${sep}`))throw new Error("BBC_COORDINATOR_ARTIFACT_PATH_OUTSIDE_CACHE");
   const realRoot=realpathSync(root),realTarget=realpathSync(target),rel=relative(realRoot,realTarget),stat=lstatSync(realTarget);
-  if(!rel||rel===".."||rel.startsWith(`..${sep}`)||!stat.isFile()||stat.isSymbolicLink()||stat.size>20*1024*1024)throw new Error("BBC_COORDINATOR_ARTIFACT_FILE_INVALID");
-  const bytes=readFileSync(realTarget),sha256=createHash("sha256").update(bytes).digest("hex");
-  const response=await fetch(`${config.baseUrl}/api/v1/jobs/${encodeURIComponent(input.jobId)}/artifacts/${sha256}/content`,{method:"PUT",headers:{authorization:`Bearer ${config.token}`,"x-fencing-token":String(input.fencingToken),"content-type":"application/octet-stream"},body:bytes});
+  if(!rel||rel===".."||rel.startsWith(`..${sep}`)||!stat.isFile()||stat.isSymbolicLink()||stat.size>MAX_ARTIFACT_BYTES)throw new Error("BBC_COORDINATOR_ARTIFACT_FILE_INVALID");
+  const hash=createHash("sha256");let size=0;
+  for await(const chunk of createReadStream(realTarget)){size+=chunk.length;if(size>MAX_ARTIFACT_BYTES)throw new Error("BBC_COORDINATOR_ARTIFACT_FILE_INVALID");hash.update(chunk);}
+  if(size!==stat.size)throw new Error("BBC_COORDINATOR_ARTIFACT_FILE_CHANGED");
+  const sha256=hash.digest("hex");
+  const response=await fetch(`${config.baseUrl}/api/v1/jobs/${encodeURIComponent(input.jobId)}/artifacts/${sha256}/content`,{method:"PUT",headers:{authorization:`Bearer ${config.token}`,"x-fencing-token":String(input.fencingToken),"content-type":"application/octet-stream","content-length":String(size)},body:Readable.toWeb(createReadStream(realTarget)),duplex:"half",signal:AbortSignal.timeout(300_000),redirect:"error"} as RequestInit);
   if(!response.ok)throw new Error(`BBC_COORDINATOR_ARTIFACT_UPLOAD_${response.status}`);
-  return coordinatorRequest(config,`/jobs/${encodeURIComponent(input.jobId)}/artifacts`,{method:"POST",body:JSON.stringify({fencing_token:input.fencingToken,sha256,size_bytes:bytes.length,artifact_type:input.artifactType,...(input.schemaVersion?{schema_version:input.schemaVersion}:{}),...(input.validatorVersion?{validator_version:input.validatorVersion}:{}),...(input.dependencyHash?{dependency_hash:input.dependencyHash}:{})})});
+  return coordinatorRequest(config,`/jobs/${encodeURIComponent(input.jobId)}/artifacts`,{method:"POST",body:JSON.stringify({fencing_token:input.fencingToken,sha256,size_bytes:size,artifact_type:input.artifactType,...(input.schemaVersion?{schema_version:input.schemaVersion}:{}),...(input.validatorVersion?{validator_version:input.validatorVersion}:{}),...(input.dependencyHash?{dependency_hash:input.dependencyHash}:{})})});
 }
 export async function downloadArtifactRemote(config:RemoteConfig,jobId:string,fencingToken:number,sha256:string) {
   if(!/^[a-f0-9]{64}$/.test(sha256))throw new Error("BBC_COORDINATOR_ARTIFACT_HASH_INVALID");
@@ -146,7 +149,7 @@ export async function downloadArtifactRemote(config:RemoteConfig,jobId:string,fe
   if(!response.ok)throw new Error(`BBC_COORDINATOR_ARTIFACT_DOWNLOAD_${response.status}`);
   if(!response.body)throw new Error("BBC_COORDINATOR_ARTIFACT_DOWNLOAD_BODY_MISSING");
   const temporary=`${target}.${process.pid}.tmp`,hash=createHash("sha256");let size=0;
-  const validate=new Transform({transform(chunk:Buffer,encoding,callback){size+=chunk.length;if(size>MAX_ARTIFACT_DOWNLOAD_BYTES){callback(new Error("BBC_COORDINATOR_ARTIFACT_DOWNLOAD_TOO_LARGE"));return;}hash.update(chunk);callback(null,chunk);}});
+  const validate=new Transform({transform(chunk:Buffer,encoding,callback){size+=chunk.length;if(size>MAX_ARTIFACT_BYTES){callback(new Error("BBC_COORDINATOR_ARTIFACT_DOWNLOAD_TOO_LARGE"));return;}hash.update(chunk);callback(null,chunk);}});
   try {
     await pipeline(Readable.from(response.body as unknown as AsyncIterable<Uint8Array>),validate,createWriteStream(temporary,{flags:"wx",mode:0o600}));
     if(hash.digest("hex")!==sha256)throw new Error("BBC_COORDINATOR_ARTIFACT_DOWNLOAD_HASH_MISMATCH");

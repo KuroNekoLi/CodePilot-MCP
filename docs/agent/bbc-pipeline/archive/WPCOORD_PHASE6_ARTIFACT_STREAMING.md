@@ -1,0 +1,19 @@
+# Phase 6 extension — bounded artifact streaming
+
+Date: 2026-12-05 (Asia/Taipei). Base 16c2b88. Isolated worktree CodePilot-MCP-BBC-Streaming, branch feat/bbc-streaming-artifacts. Reuses Phase 5 versioned publisher, Phase 6 staging and existing SQLite/artifact protocol. ELP immutable support already exists in 248267e; its separate staged tests were untouched.
+
+## Implementation
+- Coordinator artifact PUT validates Content-Length, reserves the full declared disk size before reading data (active temporary files excluded from the usage scan to avoid double-counting), limits concurrent uploads (default 4, allowed 1–16), hashes and writes bounded chunks with backpressure, syncs temp file, verifies exact length and digest, rechecks the live worker lease, then atomically links the verified temporary file into content-addressed storage without replacing an existing object. Failure and disconnect release reservations and clean up temporary files. Already-stored objects are streamed for input hash validation and verified on disk; no duplicate bytes are committed. Existing GET remains streaming.
+- Worker upload/download use streamed file digest, request body, and verified temporary download before atomic rename. Central Firebase versioned transport streams multipart upload and remote readback; conditional object creation and fenced Firestore commit are unchanged.
+- Explicit configurable upper ceiling 128 MiB, retaining 20 MiB default on server and worker and 1 GiB aggregate quota. Server registration rejects artifacts larger than configured limit through the stored-artifact check; direct store hard limit is 128 MiB. Explicit settings must agree on server and worker. Existing Content-Length clients remain wire compatible. Chunked uploads without a known length are rejected (quota reservation requires a length).
+- The quota reservation is process-local: deploy one writer process per artifact volume. Crash-abandoned temp files count toward disk quota; no automatic destructive GC. Publisher temp staging copies and full audio decode still consume local disk and CPU, and large remote transfers can hit existing transport timeouts. Not a distributed shared-volume reservation solution.
+
+## Validation
+- Existing TypeScript and 38 tests passed before adding dedicated streaming tests.
+- Dedicated tests use real loopback HTTP and isolated SQLite/files: a sparse 96 MiB fixture is actually transmitted, registered, downloaded and SHA-256 checked; dedup and 96 MiB +1 rejection; concurrent quota reservation (96 MiB pending against 100 MiB quota rejects 8 MiB), disconnect cleanup, lease revoked during upload, incorrect digest, subsequent successful transfer. No claim that 128 MiB or full corpus quota saturation was exercised.
+- Existing Phase 5 Firebase Emulator acceptance passed again after streaming changes against demo-bbc-coordinator and current immutable ELP rules; read-only dXD-j-HpEI8 fixture, 3 Storage objects/8 Firestore indexes, response-loss recovery, no repeat upload. This is an admin transport test; the fixture audio is about 12.4 MiB, not the 96 MiB streaming fixture.
+- Existing 20 MiB default, wire protocol, prior versioned manifest tests and legacy local pipeline remain compatible in the targeted suite. No formal production capacity change, Firebase upload, service restart, migration or deployment.
+
+## Remaining release gates
+- Rebuild Linux/amd64 image and repeat resource-constrained container benchmarks using large and concurrent artifacts. Actual peak RSS/CPU/disk and 128 MiB/1 GiB saturation not yet measured. Confirm temporary staging disk, retention and crash reconciliation policy; do not raise production quotas blindly.
+- Phase 6 previous SSH authentication blocker and Windows native-device acceptance remain unresolved; no new VPS connection attempt in this pass. Production ADC/IAM and safe legacy Worker drain/migration remain required.
