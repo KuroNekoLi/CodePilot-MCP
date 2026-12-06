@@ -96,6 +96,6 @@ Gateway 重啟後須保持中央配置；確認 process_running、healthy、read
 
 ## 7. Coordinator Safe Drain 部署操作
 
-VPS 管理者使用既有 Coordinator Admin API（Admin Token 僅留在受控終端）先 `GET /api/v1/admin/maintenance`，再 `POST /api/v1/admin/maintenance`，body 為 `{"enabled":true}`。此後新認領回 503；既有 Worker 可續 Heartbeat、Checkpoint 並交回租約。重複讀取維護狀態，直到 `drained=true` 且 `running_count=0` 才更新服務。部署後以回傳的 `generation` 呼叫 `POST /api/v1/admin/maintenance`，body 為 `{"enabled":false,"generation":"<returned-generation>"}`。錯誤 generation 或仍有執行中的工作會被拒絕；不得直接改 SQLite。`action=maintenance-enter` 是本機暫停，不能替代這個中央 Safe Drain。
+VPS 管理者使用既有 Coordinator Admin API（Admin Token 僅留在受控終端）先 `GET /api/v1/admin/maintenance`，再 `POST /api/v1/admin/maintenance`，body 為 `{"enabled":true}`。此後新 Worker／Publisher 認領回 503 或空結果；已持有租約的 Worker 可續 Heartbeat、Checkpoint 並交回租約，已開始的 Publisher 可完成。重複讀取維護狀態，直到 `drained=true` 且 `running_count=0` 才更新服務。部署後以回傳的 `generation` 呼叫 `POST /api/v1/admin/maintenance`，body 為 `{"enabled":false,"generation":"<returned-generation>"}`。錯誤 generation 或仍有執行中的工作會被拒絕；不得直接改 SQLite。從 Coordinator schema v2 首次升級時，啟動會自動啟用持久 Safe Drain，避免新程式 ready 後立即接新工作；確認 `drained=true` 才用回傳 generation 開放認領。`action=maintenance-enter` 是本機暫停，不能替代這個中央 Safe Drain。
 
 正式驗收以實體 Windows 不依賴 Mac 歷史目錄的恢復、品質與遠端讀回證據為準；本文不代表該驗收已完成。

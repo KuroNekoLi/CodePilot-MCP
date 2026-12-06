@@ -41,29 +41,29 @@ export function canUpdateWorkerCapabilities(current: string[], requested: string
     current.includes(BBC_WORKFLOW_AUTHORIZATION)===requested.includes(BBC_WORKFLOW_AUTHORIZATION);
 }
 
-export function getCoordinatorMaintenance(db:Database.Database){
+export function getCoordinatorMaintenance(db:Database.Database,now=Date.now()){
   const row=db.prepare("SELECT enabled,generation,updated_at_ms FROM coordinator_maintenance WHERE id=1").get() as {enabled:number;generation:string;updated_at_ms:number};
   const running_job_count=Number((db.prepare("SELECT COUNT(*) AS count FROM coordinator_jobs WHERE status='RUNNING'").get() as {count:number}).count);
-  const publishing_count=Number((db.prepare("SELECT COUNT(*) AS count FROM coordinator_publications WHERE state IN ('PUBLISHING','VERIFYING') AND publisher_lease_until_ms>?").get(Date.now()) as {count:number}).count);
+  const publishing_count=Number((db.prepare("SELECT COUNT(*) AS count FROM coordinator_publications WHERE state IN ('PUBLISHING','VERIFYING') AND publisher_lease_until_ms>?").get(now) as {count:number}).count);
   const running_count=running_job_count+publishing_count;
   return {enabled:row.enabled===1,generation:row.generation,updated_at_ms:row.updated_at_ms,running_count,running_job_count,publishing_count,drained:row.enabled===1&&running_count===0};
 }
 
 export function setCoordinatorMaintenance(db:Database.Database,enabled:boolean,generation?:string,now=Date.now()){
   return db.transaction(()=>{
-    const current=getCoordinatorMaintenance(db);
+    const current=getCoordinatorMaintenance(db,now);
     if(enabled){
       if(current.enabled)return current;
       const next=randomUUID();db.prepare("UPDATE coordinator_maintenance SET enabled=1,generation=?,updated_at_ms=? WHERE id=1").run(next,now);
       event(db,{workflow_id:"system",event_type:"COORDINATOR_MAINTENANCE_ENTER",payload:{generation:next},now});
-      return getCoordinatorMaintenance(db);
+      return getCoordinatorMaintenance(db,now);
     }
     if(!current.enabled)return current;
     if(generation!==current.generation)throw new Error("COORDINATOR_MAINTENANCE_GENERATION_MISMATCH");
     if(current.running_count>0)throw new Error("COORDINATOR_MAINTENANCE_NOT_DRAINED");
     db.prepare("UPDATE coordinator_maintenance SET enabled=0,updated_at_ms=? WHERE id=1").run(now);
     event(db,{workflow_id:"system",event_type:"COORDINATOR_MAINTENANCE_EXIT",payload:{generation:current.generation},now});
-    return getCoordinatorMaintenance(db);
+    return getCoordinatorMaintenance(db,now);
   }).immediate();
 }
 
@@ -168,6 +168,11 @@ export function openCoordinatorDatabase(path: string): Database.Database {
     const workers=db.prepare("SELECT worker_id,capabilities_json FROM coordinator_workers").all() as Array<{worker_id:string;capabilities_json:string}>;
     const update=db.prepare("UPDATE coordinator_workers SET tool_capabilities_json=? WHERE worker_id=?");
     db.transaction(()=>{for(const worker of workers){const capabilities=JSON.parse(worker.capabilities_json) as string[];update.run(JSON.stringify(capabilities.filter(capability=>BBC_WORKER_TOOL_CAPABILITIES.has(capability))),worker.worker_id);}})();
+  }
+  if(schemaVersion>0&&schemaVersion<=2){
+    const now=Date.now(),generation=randomUUID();
+    db.prepare("UPDATE coordinator_maintenance SET enabled=1,generation=?,updated_at_ms=? WHERE id=1").run(generation,now);
+    event(db,{workflow_id:"system",event_type:"COORDINATOR_MAINTENANCE_ENTER",payload:{generation,reason:"schema-upgrade"},now});
   }
   if (schemaVersion <= 2) db.pragma("user_version = 3");
   db.exec(`CREATE INDEX IF NOT EXISTS coordinator_publications_queue ON coordinator_publications(state,publisher_lease_until_ms,created_at_ms);

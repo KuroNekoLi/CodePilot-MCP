@@ -7,8 +7,8 @@ import test from "node:test";
 import { BBC_COORDINATOR_WORKFLOW } from "./bbc-client.js";
 import {
   authenticateWorker, claimNextJob, createJobs, exportProgressCsv, getBbcWorkerToolCapabilities, hashCanonical, issueWorker, listJobArtifacts,
-  getJob, openCoordinatorDatabase, preparePublication, registerArtifact, claimPublication, finishPublication,
-  registerWorkflow, reportCheckpoint, revokeWorker, submitQualityReceipt, type WorkerIdentity,
+  getCoordinatorMaintenance, getJob, openCoordinatorDatabase, preparePublication, registerArtifact, claimPublication, finishPublication,
+  registerWorkflow, reportCheckpoint, revokeWorker, setCoordinatorMaintenance, submitQualityReceipt, type WorkerIdentity,
 } from "./store.js";
 
 const NOW=1_800_000_000_000;
@@ -133,6 +133,22 @@ test("publication request is idempotent and worker-provided Firebase readback is
   }finally{f.close();}
 });
 
+test("safe drain pauses new Publisher claims and waits for active Firebase publication",()=>{
+  const f=fixture();try{
+    issueWorker(f.db,worker("mac",["bbc.pipeline"]),NOW);createJobs(f.db,WORKFLOW.workflow_id,[{job_key:"drain-publish-1",title:"Safe publisher drain",stage:"FIREBASE_SYNCHRONIZATION"}],NOW);
+    const job=claimNextJob(f.db,"mac",WORKFLOW.workflow_id,30_000,NOW)!,manifest="c".repeat(64),target={project:"demo-test",bucket:"demo-test.appspot.com",uid:"isolated-owner",material_id:"bbc_drain-publish-1"};
+    const payload={quality_review_status:"PASSED"},quality=submitQualityReceipt(f.db,job.job_id,{worker_id:"mac",fencing_token:job.fencing_token},{receipt_type:"firebase_publication_quality",receipt_sha256:hashCanonical(payload),dependency_hash:manifest,validator_version:"test",payload},NOW+1);
+    const prepared=preparePublication(f.db,job.job_id,{worker_id:"mac",fencing_token:job.fencing_token},{idempotency_key:"drain-publish-1",manifest_hash:manifest,target,quality_receipt_id:quality.receipt_id},NOW+2);
+    const initial=setCoordinatorMaintenance(f.db,true,undefined,NOW+3);assert.equal(initial.drained,true);assert.equal(claimPublication(f.db,"publisher-a",NOW+4),null);
+    setCoordinatorMaintenance(f.db,false,initial.generation,NOW+5);const publisher=claimPublication(f.db,"publisher-a",NOW+6)!;assert.equal(publisher.publication_id,prepared.publication_id);
+    const draining=setCoordinatorMaintenance(f.db,true,undefined,NOW+7),snapshot=getCoordinatorMaintenance(f.db,NOW+7);assert.equal(snapshot.publishing_count,1);assert.equal(snapshot.drained,false);
+    assert.equal(claimPublication(f.db,"publisher-b",NOW+8),null);assert.throws(()=>setCoordinatorMaintenance(f.db,false,draining.generation,NOW+9),/COORDINATOR_MAINTENANCE_NOT_DRAINED/);
+    finishPublication(f.db,publisher,"publisher-a",{server_generated:true,readback_verified:true},NOW+10);
+    assert.equal(getCoordinatorMaintenance(f.db,NOW+11).drained,true);setCoordinatorMaintenance(f.db,false,draining.generation,NOW+12);
+    assert.equal(getJob(f.db,job.job_id)?.status,"COMPLETED");
+  }finally{f.close();}
+});
+
 test("SQLite online backup reopens with its jobs and checkpoints intact",async()=>{
   const f=fixture();try{
     issueWorker(f.db,worker("mac"),NOW);createJobs(f.db,WORKFLOW.workflow_id,[{job_key:"bbc-video-006",title:"Persisted BBC video",checkpoint:{artifact_manifest:[{sha256:"d".repeat(64)}]}}],NOW);
@@ -140,6 +156,16 @@ test("SQLite online backup reopens with its jobs and checkpoints intact",async()
     const backupPath=join(f.root,"snapshot.sqlite3");await f.db.backup(backupPath);
     const restored=openCoordinatorDatabase(backupPath);try{const after=getJob(restored,before.job_id);assert.deepEqual(after,before);assert.equal(Number(restored.pragma("integrity_check",{simple:true})==="ok"),1);}finally{restored.close();}
   }finally{f.close();}
+});
+
+test("existing Coordinator schema upgrade starts in safe drain and keeps the database writable after authorized exit",()=>{
+  const root=mkdtempSync(join(tmpdir(),"coordinator-safe-upgrade-")),path=join(root,"coordinator.sqlite3");let db=openCoordinatorDatabase(path);try{
+    registerWorkflow(db,WORKFLOW,NOW);issueWorker(db,worker("mac",["bbc.pipeline"]),NOW);createJobs(db,WORKFLOW.workflow_id,[{job_key:"safe-upgrade-job",title:"Upgrade job"}],NOW);
+    db.pragma("user_version = 2");db.close();db=openCoordinatorDatabase(path);
+    const mode=getCoordinatorMaintenance(db);assert.equal(mode.enabled,true);assert.equal(mode.drained,true);
+    assert.throws(()=>claimNextJob(db,"mac",WORKFLOW.workflow_id,30_000,NOW),/COORDINATOR_MAINTENANCE_DRAINING/);
+    setCoordinatorMaintenance(db,false,mode.generation,NOW+1);assert.equal(claimNextJob(db,"mac",WORKFLOW.workflow_id,30_000,NOW+2)?.job_key,"safe-upgrade-job");
+  }finally{db.close();rmSync(root,{recursive:true,force:true});}
 });
 
 test("BBC compatibility CSV preserves the seven legacy columns without claiming unreconciled completion",()=>{
