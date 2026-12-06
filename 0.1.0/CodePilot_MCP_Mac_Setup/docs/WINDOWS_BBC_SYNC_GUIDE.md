@@ -96,7 +96,9 @@ Gateway 重啟後須保持中央配置；確認 process_running、healthy、read
 
 ## 7. Coordinator Safe Drain 部署操作
 
-VPS 管理者使用既有 Coordinator Admin API（Admin Token 僅留在受控終端）先 `GET /api/v1/admin/maintenance`，再 `POST /api/v1/admin/maintenance`，body 為 `{"enabled":true}`。此後新 Worker／Publisher 認領回 503 或空結果；已持有租約的 Worker 可續 Heartbeat、Checkpoint 並交回租約，已開始的 Publisher 可完成。重複讀取維護狀態，直到 `drained=true` 且 `running_count=0` 才更新服務。部署後以回傳的 `generation` 呼叫 `POST /api/v1/admin/maintenance`，body 為 `{"enabled":false,"generation":"<returned-generation>"}`。錯誤 generation 或仍有執行中的工作會被拒絕；不得直接改 SQLite。從 Coordinator schema v2 首次升級時，啟動會自動啟用持久 Safe Drain，避免新程式 ready 後立即接新工作；確認 `drained=true` 才用回傳 generation 開放認領。`action=maintenance-enter` 是本機暫停，不能替代這個中央 Safe Drain。
+正式 VPS 部署請使用 [Coordinator 正式部署入口](BBC_COORDINATOR_PRODUCTION_DEPLOYMENT.md)。入口依既有 Compose、Admin API 與備份腳本執行 Safe Drain，只重建 Coordinator，保留 SQLite/Artifacts volumes，並在失敗時安全回滾。不得以手動重建容器或 `action=maintenance-enter` 取代中央 Safe Drain；Coordinator Admin Token 僅留在 VPS 受控容器環境。
+
+Safe Drain 期間，新 Worker／Publisher 認領會被拒絕；已持有租約的 Worker 可續 Heartbeat、Checkpoint 並交回租約，已開始的 Publisher 可完成。必須等中央回報 `drained=true` 且 `running_count=0` 才更新服務。部署後以相同 generation 關閉 Maintenance；錯誤 generation 或仍有執行中的工作會被拒絕，不得直接改 SQLite。從 Coordinator schema v2 首次升級時，啟動會自動啟用持久 Safe Drain；確認 drained 才用回傳 generation 開放認領。
 
 正式驗收以實體 Windows 不依賴 Mac 歷史目錄的恢復、品質與遠端讀回證據為準；本文不代表該驗收已完成。
 
@@ -116,3 +118,15 @@ PATH 不足時可在 Launcher env 設定 YT_DLP_PATH、FFMPEG_PATH、FFPROBE_PAT
 在 Worker Launcher env 由管理者設定 BBC_WORKER_ENROLLMENT_PROVIDER（受信任的本機絕對路徑可執行入口），或 BBC_WORKER_ENROLLMENT_SSH_HOST 與 BBC_WORKER_ENROLLMENT_SSH_IDENTITY（專用已核准 SSH 身分，非普通 VPS Shell）。入口由 stdin 收到 JSON：coordinator_url、platform、可選 worker_id；成功回傳僅包含 worker_id 與 credential 的 JSON。這是受保護的程序通道，不可在聊天或 log 顯示。未配置入口時回傳 ADMIN_ENROLLMENT_PROVIDER_REQUIRED，不自行推測或繞過。若憑證或授權遭撤銷，停止並請管理端檢查；不自動輪替。新核發憑證會先經正式 Worker API 驗證，再以 DPAPI/Keychain 非覆蓋模式保存。設定競爭或中斷後需確認已保存憑證與 Worker ID，勿重複核發。
 
 Bootstrap 自動辨識現有 ELP repo 與 Dart SDK；可明確配置 BBC_ELP_PROJECT_ROOT、BBC_ELP_DART_PATH。若缺專案或依賴，Full Trust Agent 依獲授權的 repo 與官方依賴指引安裝，不需要另一輪 CodePilot 授權。正式 native document validation 使用 node scripts/bbc-native-validate.mjs <SRT> <learning JSON>，驗證精確 SHA-256；不等同於 native UI/播放驗收。未獲授權的私有 repo 或依賴仍須合法存取權限。
+
+## 已實測的 Windows BBC Bootstrap 修復紀錄
+
+以下項目來自 2026-12 Windows 實機接入及 BBC Pipeline 工作。適用於後續裝置排查；不可將本機 Worker ID、主機名稱、金鑰或憑證複製到其他電腦。
+
+1. **先確認 Coordinator 租約與中央授權。** 以正式 Coordinator Worker API 查詢 `authority=vps-coordinator`；由受控管理入口配置該裝置專屬 Enrollment Provider。已驗證做法是重用 `bbc-worker-enrollment-provider.mjs` 及既有 Workers 管理 API，Provider 以固定 worker/device/platform 和 `bbc.pipeline` 範圍執行，透過專用 SSH 身分強制命令提供註冊；禁止 PTY、轉發、agent forwarding 及任意 shell。Worker 僅收到自己的 Worker Credential，管理憑證只留在管理端。Full Trust 不代表 VPS 管理授權。
+2. **排查 Bootstrap 子程序環境。** 若已部署 Provider 但 Windows 回報 `OS_SECRET_STORE_UNAVAILABLE_OR_ALREADY_CONFIGURED`，檢查 SSH 子程序是否保留 Windows DPAPI 需要的 `PROGRAMDATA`。本次在 `bbc-bootstrap.ts` 的環境 allowlist 加入 `PROGRAMDATA` 後重新部署 Gateway，Bootstrap 才能完成並驗證 Coordinator Worker Credential。部署後確認 Gateway `process_running/healthy/ready`，再用 `action=bootstrap` 或 `action=run`；不得手動讀出 DPAPI XML 或輸出 token。
+3. **排查 DPAPI PowerShell 模組載入。** 過濾後的 SSH 環境可能缺少 `PSModulePath`，造成 Windows PowerShell 無法自動解析 `ConvertTo-SecureString`。`scripts/tunnel-key-windows.ps1` 應從 `$env:SystemRoot\System32\WindowsPowerShell\v1.0\Modules\Microsoft.PowerShell.Security\Microsoft.PowerShell.Security.psd1` 明確載入該系統模組，再使用目前登入使用者範圍的 DPAPI。只用假值驗證保存/載入 round-trip；驗收正式憑證時只核對檔案存在、ACL/時間及 Coordinator 認證結果，不輸出內容。
+4. **安全續接 BBC 工作。** 每次開始及長時間操作後檢查 `status`，用目前 `fencing_token` heartbeat；租約過期時等 Coordinator 重新分配並使用新 token，不沿用舊 token，也不直接改中央資料。回報 `RETRYABLE` 後需待 `available_at` 再認領。字幕、教材等審閱工作每隔數分鐘續租；Artifact、receipt 和 checkpoint 均需記錄依賴 SHA-256。沒有獨立人工聽審能力時，明確記錄限制並讓中央品質閘門決定可否前進，不可宣稱人工聽審通過。
+5. **Windows 產物工具相容性。** 若 `skills/youtube-download/workflow.py` 在 Windows 因 `fcntl` 匯入失敗，使用 `msvcrt` 實作互斥鎖，Unix 繼續使用 `fcntl`；解析 yt-dlp/FFmpeg 子程序輸出時指定 UTF-8 並使用明確錯誤處理，避免傳統 OEM code page 解碼失敗。若 ELP Kit `check` 因發行檔雜湊不符，先檢查 Git `core.autocrlf` 是否把套件檔 CRLF 化；本套件需以 `core.autocrlf=false` 保持 `BUILD-MANIFEST` 對應原始位元組，然後重跑 `check`、`preflight`、`prepare`、`assemble`、`publish --dry-run`、`publish`、`validate`。
+6. **ELP 原生驗證與正式完成。** 明確設定並檢查 `BBC_ELP_PROJECT_ROOT`、`BBC_ELP_DART_PATH`，讓 `scripts/bbc-native-validate.mjs` 呼叫正式 ELP Dart Validator；將最終字幕及教材精確檔案交給它，確認 SHA-256 與 Coordinator receipt 一致。這只驗證文件契約，不代替音訊人工審聽。Pipeline 最後仍必須通過中央 Publisher、Firebase 寫入及讀回、Coordinator `COMPLETED` 與正式 CSV；程式測試或本機產物完成都不足以宣告端到端成功。
+7. **字幕已進中央後又修訂時。** 在進入下一階段前確認字幕最終拼字與 SHA-256，讓教材以該字幕版本產生。若中央已有舊 `bilingual_srt` Artifact，確認部署版 Publisher 會依 Coordinator checkpoint 中的最終 SHA-256 選取字幕，再繼續發布。本機 CodePilot source 已加入這項選取規則及回歸測試；在 VPS Coordinator 尚未更新前，舊版會回報 `COORDINATOR_PUBLICATION_ARTIFACT_AMBIGUOUS`。遇到此錯誤就停止發布，使用管理端核准的 stale Artifact 復原或先正式部署更新版；不要直接改 Coordinator SQLite，也不要重複寫 Firebase。此次 Windows 驗收遇到此情況，因此 Firebase 寫入/讀回尚未驗收，不能標記完成。

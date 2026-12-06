@@ -1,0 +1,167 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+umask 077
+
+commit="${1:?commit SHA required}"
+staging_root="${2:?source archive directory required}"
+[[ "$commit" =~ ^[0-9a-f]{40}$ ]] || { echo "Invalid commit SHA" >&2; exit 2; }
+[[ "$staging_root" == "/tmp/codepilot-coordinator-$commit" ]] || { echo "Unexpected staging path" >&2; exit 2; }
+
+base=/opt/migration/apps/workflow-coordinator-production
+compose_file="$base/compose.yml"
+env_file="$base/.env"
+project=workflow-coordinator-production
+service=workflow-coordinator-production
+container=migration-workflow-coordinator-production
+image="codepilot/workflow-coordinator:production-$commit"
+state_file="$base/.deployment-state"
+rollback_file="$base/rollback-image.txt"
+lock_file=/run/lock/codepilot-coordinator-production-deploy.lock
+
+exec 9>"$lock_file"
+flock -n 9 || { echo "Coordinator deployment is already running" >&2; exit 1; }
+[[ -f "$compose_file" && -f "$env_file" ]] || { echo "Production Compose files are missing" >&2; exit 1; }
+source_dir="$staging_root/0.1.0/CodePilot_MCP_Mac_Setup"
+[[ -f "$source_dir/Dockerfile.coordinator" ]] || { echo "Archived build context is missing" >&2; exit 1; }
+
+compose() { docker compose --project-name "$project" --env-file "$env_file" -f "$compose_file" "$@"; }
+die() { echo "$*" >&2; exit 1; }
+maintenance_get() {
+  docker exec "$container" node -e 'const t=process.env.WORKFLOW_COORDINATOR_ADMIN_TOKEN;if(!t)process.exit(21);fetch("http://127.0.0.1:8090/api/v1/admin/maintenance",{headers:{"x-coordinator-admin-token":t}}).then(async r=>{if(!r.ok)process.exit(22);console.log(JSON.stringify(await r.json()))}).catch(()=>process.exit(23))'
+}
+maintenance_set() {
+  local enabled="$1" generation="${2:-}"
+  docker exec "$container" node -e 'const [enabled,generation]=process.argv.slice(1);const t=process.env.WORKFLOW_COORDINATOR_ADMIN_TOKEN;if(!t)process.exit(21);fetch("http://127.0.0.1:8090/api/v1/admin/maintenance",{method:"POST",headers:{"content-type":"application/json","x-coordinator-admin-token":t},body:JSON.stringify(generation?{enabled:enabled==="true",generation}:{enabled:enabled==="true"})}).then(async r=>{const b=await r.json();if(!r.ok){console.error(JSON.stringify(b));process.exit(22)}console.log(JSON.stringify(b))}).catch(()=>process.exit(23))' "$enabled" "$generation"
+}
+wait_drained() {
+  local i status
+  for i in $(seq 1 180); do
+    status="$(maintenance_get)"
+    if node -e 'const x=JSON.parse(process.argv[1]);process.exit(x.enabled&&x.drained&&x.running_count===0?0:1)' "$status"; then
+      echo "Coordinator Safe Drain completed."
+      return 0
+    fi
+    sleep 10
+  done
+  echo "Safe Drain timed out; deployment will leave maintenance active for live leases." >&2
+  return 1
+}
+image_tag() {
+  docker inspect --format '{{.Config.Image}}' "$container"
+}
+mount_snapshot() {
+  docker inspect --format '{{range .Mounts}}{{.Type}}|{{.Name}}|{{.Source}}|{{.Destination}}|{{.RW}}{{println}}{{end}}' "$container" | sort
+}
+other_containers_snapshot() {
+  docker ps -a --format '{{.Names}} {{.ID}}' | awk -v excluded="$container" '$1!=excluded' | sort
+}
+healthy() {
+  local expected_revision="$1" response
+  response="$(curl --silent --show-error --fail http://127.0.0.1:18092/healthz)" || return 1
+  node -e 'if(JSON.parse(process.argv[1]).status!=="ok")process.exit(1)' "$response" || return 1
+  response="$(curl --silent --show-error --fail http://127.0.0.1:18092/readyz)" || return 1
+  node -e 'const x=JSON.parse(process.argv[1]);if(x.status!=="ready"||x.schema_version!==3)process.exit(1)' "$response" || return 1
+  [[ "$(docker inspect --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}' "$container")" == "$expected_revision" ]] || return 1
+}
+set_env_image() {
+  local tag="$1"
+  python3 - "$env_file" "$tag" <<'PY'
+import os, pathlib, re, sys, tempfile
+path=pathlib.Path(sys.argv[1]); tag=sys.argv[2]
+raw=path.read_bytes(); text=raw.decode("utf-8")
+matches=list(re.finditer(r"(?m)^WORKFLOW_COORDINATOR_IMAGE=.*$", text))
+if len(matches)!=1: raise SystemExit("Expected exactly one WORKFLOW_COORDINATOR_IMAGE assignment")
+updated=text[:matches[0].start()]+"WORKFLOW_COORDINATOR_IMAGE="+tag+text[matches[0].end():]
+fd,name=tempfile.mkstemp(prefix=".env.deploy.",dir=path.parent)
+try:
+    with os.fdopen(fd,"wb") as out: out.write(updated.encode("utf-8")); out.flush(); os.fsync(out.fileno())
+    st=path.stat(); os.chown(name,st.st_uid,st.st_gid); os.chmod(name,st.st_mode & 0o777)
+    os.replace(name,path)
+finally:
+    if os.path.exists(name): os.unlink(name)
+PY
+}
+recreate() {
+  compose up -d --no-deps --no-build --pull never --force-recreate "$service"
+}
+disable_maintenance() {
+  local generation="$1" status
+  status="$(maintenance_set false "$generation")"
+  node -e 'const x=JSON.parse(process.argv[1]);process.exit(x.enabled?1:0)' "$status"
+}
+
+old_image="$(image_tag)"
+[[ "$old_image" == codepilot/workflow-coordinator:* ]] || die "Unexpected current production image reference"
+# Validate service/build/image explicitly without printing protected environment values.
+configured_image="$(compose config --format json | node -e 'let d="";process.stdin.on("data",x=>d+=x).on("end",()=>{const s=JSON.parse(d).services?.["workflow-coordinator-production"];if(!s||s.build||typeof s.image!=="string")process.exit(1);process.stdout.write(s.image)})')" || die "Production Compose must use the existing prebuilt image and expected service"
+if [[ "$configured_image" != "$old_image" && "$configured_image" != "$image" ]]; then die "Production Compose image tag does not match the running or requested Coordinator"; fi
+if [[ "$configured_image" == "$image" && ! -f "$state_file" ]]; then die "Target image is configured without a matching deployment state"; fi
+[[ "$(compose ps -q "$service")" != "" ]] || die "Production Coordinator service is not running"
+[[ "$(docker inspect --format '{{.Name}}' "$container")" == "/$container" ]] || die "Unexpected production container identity"
+
+echo "Building Coordinator image for commit $commit."
+docker build --pull --build-arg "VCS_REF=$commit" --tag "$image" "$source_dir"
+[[ "$(docker image inspect --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}' "$image")" == "$commit" ]] || die "Built image revision label mismatch"
+
+before_mounts="$(mount_snapshot)"
+before_others="$(other_containers_snapshot)"
+maintenance="$(maintenance_get)"
+already_enabled="$(node -e 'const x=JSON.parse(process.argv[1]);process.stdout.write(x.enabled?"yes":"no")' "$maintenance")"
+if [[ "$already_enabled" == yes ]]; then
+  [[ -f "$state_file" ]] || die "Maintenance is already enabled without a deployment state; refusing to take ownership"
+  read -r state_commit generation state_old_image < "$state_file"
+  [[ "$state_commit" == "$commit" && -n "$generation" && "$generation" == "$(node -e 'process.stdout.write(JSON.parse(process.argv[1]).generation)' "$maintenance")" ]] || die "Existing maintenance state does not match this deployment"
+  [[ "$state_old_image" == "$(cat "$rollback_file" 2>/dev/null || printf '%s' "$state_old_image")" ]] || die "Rollback image record is inconsistent"
+  [[ "$old_image" == "$state_old_image" || "$old_image" == "$image" ]] || die "Current image is neither the saved rollback image nor the target"
+  old_image="$state_old_image"
+else
+  maintenance="$(maintenance_set true)"
+  generation="$(node -e 'const x=JSON.parse(process.argv[1]);if(!x.enabled||!x.generation)process.exit(1);process.stdout.write(x.generation)' "$maintenance")"
+  printf '%s %s %s\n' "$commit" "$generation" "$old_image" > "$state_file"
+  chmod 600 "$state_file"
+fi
+
+updated=0
+rollback() {
+  local original="$1"
+  echo "Deployment verification failed; restoring previous Coordinator image." >&2
+  set_env_image "$old_image"
+  recreate
+  for _ in $(seq 1 60); do healthy "$(docker image inspect --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}' "$old_image" 2>/dev/null || true)" && break; sleep 5; done
+  if ! curl --silent --show-error --fail http://127.0.0.1:18092/readyz >/dev/null; then
+    echo "Rollback readiness failed; maintenance remains enabled." >&2
+    return 1
+  fi
+  [[ "$(mount_snapshot)" == "$before_mounts" ]] || { echo "Rollback mount verification failed; maintenance remains enabled." >&2; return 1; }
+  [[ "$(other_containers_snapshot)" == "$before_others" ]] || { echo "Unrelated container changed; maintenance remains enabled." >&2; return 1; }
+  disable_maintenance "$generation" || { echo "Could not release maintenance after rollback." >&2; return 1; }
+  rm -f "$state_file"
+  echo "Previous image restored and Coordinator is ready." >&2
+  return 0
+}
+on_error() {
+  local code=$?
+  trap - ERR
+  if [[ "$updated" == 1 ]]; then rollback "$code" || true; fi
+  exit "$code"
+}
+trap on_error ERR
+
+wait_drained
+printf '%s\n' "$old_image" > "$rollback_file"
+chmod 600 "$rollback_file"
+COORDINATOR_CONTAINER_NAME="$container" \
+COORDINATOR_BACKUP_DIR=/opt/migration/backups/workflow-coordinator-production \
+  bash "$base/backup-coordinator.sh"
+set_env_image "$image"
+updated=1
+recreate
+for _ in $(seq 1 60); do if healthy "$commit"; then break; fi; sleep 5; done
+healthy "$commit" || die "New Coordinator health/readiness/schema/revision verification failed"
+[[ "$(mount_snapshot)" == "$before_mounts" ]] || die "SQLite/artifact volume mounts changed"
+[[ "$(other_containers_snapshot)" == "$before_others" ]] || die "An unrelated service container changed"
+disable_maintenance "$generation"
+updated=0
+rm -f "$state_file"
+echo "Production Coordinator deployed: $image"
+echo "Verified: healthz, readyz schema v3, commit label, unchanged volumes and unrelated containers, maintenance disabled."

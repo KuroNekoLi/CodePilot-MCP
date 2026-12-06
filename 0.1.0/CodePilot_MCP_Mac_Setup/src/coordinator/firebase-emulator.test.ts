@@ -63,7 +63,13 @@ test("real Firebase Emulator publishes through the Coordinator API and verifies 
       const registered=await api(base,`/api/v1/jobs/${job.job_id}/artifacts`,worker(token,{fencing_token:job.fencing_token,sha256:sha,size_bytes:bytes.length,artifact_type:file.type}));assert.equal(registered.response.status,201);
       manifestRows.push({artifact_type:file.type,sha256:sha,size_bytes:bytes.length,stage:"FIREBASE_SYNCHRONIZATION",dependency_hash:null});
     }
-    const manifest=coordinatorPublicationManifestHash({job_id:job.job_id,job_key:jobKey,title:"Synthetic BBC emulator acceptance",checkpoint:{}},manifestRows);
+    const obsoleteSubtitle=Buffer.from("obsolete reviewed subtitle revision"),obsoleteSubtitleHash=createHash("sha256").update(obsoleteSubtitle).digest("hex");
+    const obsoleteUpload=await fetch(`${base}/api/v1/jobs/${job.job_id}/artifacts/${obsoleteSubtitleHash}/content`,{method:"PUT",headers:{authorization:`Bearer ${token}`,"x-fencing-token":String(job.fencing_token)},body:obsoleteSubtitle});assert.equal(obsoleteUpload.status,201);
+    const obsoleteRegistration=await api(base,`/api/v1/jobs/${job.job_id}/artifacts`,worker(token,{fencing_token:job.fencing_token,sha256:obsoleteSubtitleHash,size_bytes:obsoleteSubtitle.length,artifact_type:"bilingual_srt"}));assert.equal(obsoleteRegistration.response.status,201);
+    manifestRows.push({artifact_type:"bilingual_srt",sha256:obsoleteSubtitleHash,size_bytes:obsoleteSubtitle.length,stage:"FIREBASE_SYNCHRONIZATION",dependency_hash:null});
+    const currentHashes={media:manifestRows[0]!.sha256,subtitle:manifestRows[1]!.sha256,learning_content:manifestRows[2]!.sha256};
+    const checkpoint=await api(base,`/api/v1/jobs/${job.job_id}/checkpoint`,worker(token,{fencing_token:job.fencing_token,stage:"FIREBASE_SYNCHRONIZATION",status:"RUNNING",checkpoint:{hashes:currentHashes}}, {},"PUT"));assert.equal(checkpoint.response.status,200);
+    const manifest=coordinatorPublicationManifestHash({job_id:job.job_id,job_key:jobKey,title:"Synthetic BBC emulator acceptance",checkpoint:{hashes:currentHashes}},manifestRows);
     const qualityPayload={quality_review_status:"PASSED",quality_gate:{subtitle_reviewed:true,learning_reviewed:true,content_validation:true}};
     const quality=await api(base,`/api/v1/jobs/${job.job_id}/quality-receipts`,worker(token,{fencing_token:job.fencing_token,receipt_type:"firebase_publication_quality",receipt_sha256:hashCanonical(qualityPayload),dependency_hash:manifest,validator_version:"emulator-kit",payload:qualityPayload}));assert.equal(quality.response.status,201);
     const prepare=worker(token,{fencing_token:job.fencing_token,idempotency_key:`pub-${jobKey}`,manifest_hash:manifest},{"idempotency-key":`pub-${jobKey}`});

@@ -6,7 +6,7 @@ import { closeSync, createReadStream, existsSync, ftruncateSync, readdirSync, mk
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { createCoordinatorServer } from "./server.js";
+import { createCoordinatorServer, selectPublicationArtifactByRole } from "./server.js";
 import { uploadArtifactRemote, downloadArtifactRemote } from "./bbc-client.js";
 
 const ADMIN="a".repeat(48);
@@ -26,6 +26,13 @@ async function fixture(maxArtifactBytes=20*1024*1024,maxArtifactStorageBytes=102
 async function json(base:string,path:string,init:RequestInit={}){const response=await fetch(`${base}${path}`,init);return {response,body:await response.json() as any};}
 const admin=(method:string,body?:unknown)=>({method,headers:{"x-coordinator-admin-token":ADMIN,...(body?{"content-type":"application/json"}:{})},...(body?{body:JSON.stringify(body)}:{})});
 const worker=(token:string,method:string,body?:unknown,headers:Record<string,string>={})=>({method,headers:{authorization:`Bearer ${token}`,...(body?{"content-type":"application/json"}:{}),...headers},...(body?{body:JSON.stringify(body)}:{})});
+
+test("publisher resolves a revised artifact from the current Coordinator checkpoint",()=>{
+  const old={artifact_type:"bilingual_srt",sha256:"a".repeat(64)},current={artifact_type:"bilingual_srt",sha256:"b".repeat(64)};
+  assert.equal(selectPublicationArtifactByRole([old,current],"subtitle",current.sha256),current);
+  assert.throws(()=>selectPublicationArtifactByRole([old,current],"subtitle","c".repeat(64)),/COORDINATOR_PUBLICATION_CHECKPOINT_ARTIFACT_MISSING/);
+  assert.throws(()=>selectPublicationArtifactByRole([old,current],"subtitle"),/COORDINATOR_PUBLICATION_ARTIFACT_AMBIGUOUS/);
+});
 
 test("artifact upload is content-addressed under concurrency and enforces an isolated storage quota",async()=>{
   const f=await fixture(32,32);try{

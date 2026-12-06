@@ -1,5 +1,6 @@
 """Bounded YouTube discovery and authorized downloads."""
 import argparse,csv,hashlib,json,os,re,shutil,subprocess,tempfile,io
+from contextlib import contextmanager
 from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import urlsplit,parse_qs
@@ -30,13 +31,34 @@ def atomic(p,data):
         try:
             f.write(data); f.flush(); os.fsync(f.fileno()); f.close(); os.replace(t,p)
         finally: t.unlink(missing_ok=True)
+@contextmanager
+def exclusive_lock(path):
+    if path.is_symlink(): raise ValueError("symlink lock refused")
+    fd=os.open(path,os.O_CREAT|os.O_RDWR|getattr(os,"O_NOFOLLOW",0),0o600)
+    with os.fdopen(fd,"r+b") as lock:
+        if os.name=="nt":
+            import msvcrt
+            lock.seek(0,os.SEEK_END)
+            if lock.tell()==0: lock.write(b"\0"); lock.flush()
+            lock.seek(0)
+            try: msvcrt.locking(lock.fileno(),msvcrt.LK_NBLCK,1)
+            except OSError: raise RuntimeError("download already in progress") from None
+            try: yield
+            finally:
+                lock.seek(0); msvcrt.locking(lock.fileno(),msvcrt.LK_UNLCK,1)
+        else:
+            import fcntl
+            try: fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+            except OSError: raise RuntimeError("download already in progress") from None
+            try: yield
+            finally: fcntl.flock(lock,fcntl.LOCK_UN)
 def unique(values): return list(dict.fromkeys(values))
 def tool(n):
     p=shutil.which(n) or next((str(Path(d)/n) for d in ("/opt/homebrew/bin","/usr/local/bin") if (Path(d)/n).is_file()),None)
     if not p: raise RuntimeError(n+" not installed")
     return p
 def cmd(*args,timeout=None):
-    return subprocess.run(args,capture_output=True,text=True,timeout=timeout)
+    return subprocess.run(args,capture_output=True,text=True,encoding="utf-8",errors="replace",timeout=timeout)
 def probe(p,mode):
     if p.is_symlink() or not p.is_file() or not p.stat().st_size: return False
     r=cmd(tool("ffprobe"),"-v","error","-show_streams","-show_format","-of","json",str(p),timeout=60)
@@ -142,11 +164,8 @@ def main():
     if a.progress and a.progress.exists():
         with a.progress.open(encoding="utf-8-sig",newline="") as f:
             if csv.DictReader(f).fieldnames!=["index","video_id","url","audio","subtitle","status","notes"]: parser.error("unrecognized CSV schema")
-    import fcntl
     lockpath=dest/".youtube-download.lock"
-    fd=os.open(lockpath,os.O_CREAT|os.O_RDWR|os.O_NOFOLLOW,0o600)
-    with os.fdopen(fd,"w") as lock:
-        fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+    with exclusive_lock(lockpath):
         results=[]
         with ThreadPoolExecutor(max_workers=a.workers) as pool:
             for result in pool.map(lambda i:download(i,dest,a.format,a.timeout,a.full_decode),ids):

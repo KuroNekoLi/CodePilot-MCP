@@ -10,6 +10,13 @@ $stage = 'read secure input'
 $secretRoot = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'CodePilotMCP\secrets'
 $secretPath = Join-Path $secretRoot ($SecretId + '.xml')
 try {
+    # CodePilot starts this helper with a deliberately filtered child environment.
+    # Windows PowerShell then has no PSModulePath, so auto-loading security cmdlets
+    # fails even though the inbox module is present. Import it by its system path.
+    $stage = 'load secure module'
+    $securityModule = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\Modules\Microsoft.PowerShell.Security\Microsoft.PowerShell.Security.psd1'
+    if (-not (Test-Path -LiteralPath $securityModule)) { throw 'Windows security module unavailable.' }
+    Import-Module $securityModule -ErrorAction Stop
     if ($Action -eq 'save' -or $Action -eq 'save-provisioned') {
         if ($Action -eq 'save-provisioned') {
             if ($SecretId -ne 'bbc-worker' -or (Test-Path -LiteralPath $secretPath)) { throw 'Existing or invalid Worker credential; administrator review required.' }

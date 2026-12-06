@@ -81,7 +81,9 @@ function issueProvider(provider:string,input:{coordinator_url:string;worker_id?:
     const identity=env.BBC_WORKER_ENROLLMENT_SSH_IDENTITY;
     if(ssh&&(!host||!/^[a-zA-Z0-9._-]+@[a-zA-Z0-9.-]+$/.test(host)||!identity||!isAbsolute(identity)||!lstatSync(identity).isFile()||lstatSync(identity).isSymbolicLink()))return undefined;
     if(!ssh&&(!isAbsolute(provider)||!lstatSync(provider).isFile()||lstatSync(provider).isSymbolicLink()))return undefined;
-    const allowed=new Set(["path","pathExt".toLowerCase(),"home","userprofile","appdata","localappdata","systemroot","windir","temp","tmp","lang","lc_all","ssh_auth_sock"]);
+    // Windows OpenSSH exits before connecting when PROGRAMDATA is absent; keep
+    // it alongside the minimum non-secret OS paths needed by the SSH child.
+    const allowed=new Set(["path","pathExt".toLowerCase(),"home","userprofile","appdata","localappdata","programdata","systemroot","windir","temp","tmp","lang","lc_all","ssh_auth_sock"]);
     const providerEnv=Object.fromEntries(Object.entries(env).filter(([k])=>allowed.has(k.toLowerCase())));
     const result=ssh?run(process.platform==="win32"?"ssh.exe":"ssh",["-F",process.platform==="win32"?"NUL":"/dev/null","-T","-o","BatchMode=yes","-o","IdentitiesOnly=yes","-o","StrictHostKeyChecking=yes","-o","ClearAllForwardings=yes","-o","ConnectTimeout=10","-i",identity!,host!],providerEnv,JSON.stringify(input)+"\n",30000):run(provider,[],providerEnv,JSON.stringify(input)+"\n",30000);
     if(result.status!==0)return undefined;

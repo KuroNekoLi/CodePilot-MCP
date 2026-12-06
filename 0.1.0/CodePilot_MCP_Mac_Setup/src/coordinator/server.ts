@@ -1,7 +1,7 @@
 import { createHash, createHmac, randomUUID, timingSafeEqual } from "node:crypto";
 import { closeSync, copyFileSync, createReadStream, createWriteStream, existsSync, lstatSync, linkSync, mkdirSync, openSync, readdirSync, unlinkSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
-import { extname, join, resolve } from "node:path";
+import { extname, join, relative, resolve, sep } from "node:path";
 import { tmpdir } from "node:os";
 import { mkdtemp, rm } from "node:fs/promises";
 import { pipeline } from "node:stream/promises";
@@ -86,7 +86,8 @@ function parsed<T>(schema:z.ZodType<T>,value:unknown):T {
 function artifactPath(root:string,sha256:string) {
   if(!HASH.test(sha256))throw new Error("COORDINATOR_ARTIFACT_HASH_INVALID");
   const base=resolve(root),folder=join(base,sha256.slice(0,2)),path=join(folder,sha256);
-  if(!path.startsWith(base+"/"))throw new Error("COORDINATOR_ARTIFACT_PATH_UNSAFE");
+  const rel=relative(base,path);
+  if(!rel||rel===".."||rel.startsWith(`..${sep}`)||resolve(base,rel)!==path)throw new Error("COORDINATOR_ARTIFACT_PATH_UNSAFE");
   return {base,folder,path,key:`${sha256.slice(0,2)}/${sha256}`};
 }
 function artifactDiskBytes(root:string,activeTemps:ReadonlySet<string>=new Set()):number {
@@ -164,9 +165,11 @@ export function coordinatorPublicationManifestHash(job:{job_id:string;job_key:st
   return hashCanonical({job_id:job.job_id,job_key:job.job_key,title:job.title,category:typeof job.checkpoint.category==="string"?job.checkpoint.category:null,
     artifacts:artifacts.map(a=>({artifact_type:a.artifact_type,sha256:a.sha256,size_bytes:a.size_bytes,stage:a.stage,dependency_hash:a.dependency_hash??null})).sort((a,b)=>a.artifact_type.localeCompare(b.artifact_type)||a.sha256.localeCompare(b.sha256))});
 }
-function artifactByRole(rows:Array<Record<string,any>>,role:"media"|"subtitle"|"learning_content"){
+export function selectPublicationArtifactByRole(rows:Array<Record<string,any>>,role:"media"|"subtitle"|"learning_content",expectedSha?:unknown){
   const aliases=role==="media"?["media","bbc_media","media_audio"]:role==="subtitle"?["subtitle","bilingual_srt","bbc_bilingual_srt"]:["learning_content","bbc_learning_content"];
-  const found=rows.filter(row=>aliases.includes(String(row.artifact_type)));
+  const candidates=rows.filter(row=>aliases.includes(String(row.artifact_type)));
+  const found=typeof expectedSha==="string"?candidates.filter(row=>row.sha256===expectedSha):candidates;
+  if(typeof expectedSha==="string"&&!found.length)throw new Error("COORDINATOR_PUBLICATION_CHECKPOINT_ARTIFACT_MISSING");
   const unique=new Map(found.map(row=>[String(row.sha256),row]));
   if(unique.size!==1)throw new Error(unique.size?"COORDINATOR_PUBLICATION_ARTIFACT_AMBIGUOUS":"COORDINATOR_PUBLICATION_ARTIFACT_MISSING");
   return [...unique.values()][0]!;
@@ -179,7 +182,8 @@ async function executePublication(db:ReturnType<typeof openCoordinatorDatabase>,
     if(!raw)throw new Error("COORDINATOR_JOB_NOT_FOUND");
     const job={...raw,checkpoint:JSON.parse(raw.checkpoint_json) as Record<string,unknown>};
     const refs=db.prepare(`SELECT r.sha256,a.size_bytes,r.stage,r.artifact_type,r.dependency_hash,a.storage_key FROM coordinator_artifact_refs r JOIN coordinator_artifacts a USING(sha256) WHERE r.job_id=?`).all(row.job_id) as Array<Record<string,any>>;
-    const mediaRef=artifactByRole(refs,"media"),subtitleRef=artifactByRole(refs,"subtitle"),learningRef=artifactByRole(refs,"learning_content");
+    const hashes=job.checkpoint.hashes&&typeof job.checkpoint.hashes==="object"&&!Array.isArray(job.checkpoint.hashes)?job.checkpoint.hashes as Record<string,unknown>:{};
+    const mediaRef=selectPublicationArtifactByRole(refs,"media",hashes.media),subtitleRef=selectPublicationArtifactByRole(refs,"subtitle",hashes.subtitle),learningRef=selectPublicationArtifactByRole(refs,"learning_content",hashes.learning_content);
     const computed=coordinatorPublicationManifestHash(job,refs);
     if(computed!==row.manifest_hash)throw new Error("COORDINATOR_PUBLICATION_MANIFEST_MISMATCH");
     const quality=db.prepare("SELECT receipt_id,receipt_sha256,dependency_hash,payload_json FROM coordinator_quality_receipts WHERE receipt_id=? AND job_id=? AND receipt_type='firebase_publication_quality'").get(row.quality_receipt_id,row.job_id) as {receipt_id:string;receipt_sha256:string;dependency_hash:string;payload_json:string}|undefined;
