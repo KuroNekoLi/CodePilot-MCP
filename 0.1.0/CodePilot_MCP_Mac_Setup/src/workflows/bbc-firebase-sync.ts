@@ -163,7 +163,7 @@ class FirebaseOwnerClient {
   async storageMetadata(path: string): Promise<Record<string, any> | null> {
     const response = await fetch(this.storage(path), { headers: { authorization: `Bearer ${this.credentialProvider}` } });
     if (response.status === 404) return null;
-    if (!response.ok) throw new Error(`BBC_FIREBASE_HTTP_${response.status}`);
+    if (!response.ok) throw new Error(`BBC_FIREBASE_HTTP_${response.status}_OBJECT_${createHash("sha256").update(path).digest("hex").slice(0, 12)}`);
     return await response.json() as Record<string, any>;
   }
   async putObject(path: string, filePath: string, mime: string, metadata: Record<string, string>, size: number): Promise<void> {
