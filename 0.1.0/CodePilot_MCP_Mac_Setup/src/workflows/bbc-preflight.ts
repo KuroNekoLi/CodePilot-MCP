@@ -3,6 +3,7 @@ import { accessSync, constants, lstatSync, readdirSync, statfsSync } from "node:
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { nativeContract } from "./bbc-bootstrap.js";
 import { remoteConfig } from "../coordinator/bbc-client.js";
 
 type Check = { name:string; ok:boolean; remediation:string; optional?:boolean };
@@ -32,7 +33,7 @@ export async function bbcPreflight(env:NodeJS.ProcessEnv=process.env, platform=p
   try{if(model){const st=lstatSync(model);modelOk=st.isFile()?st.size>0:st.isDirectory()&&readdirSync(model).some(n=>/\.bin$/i.test(n)&&lstatSync(join(model,n)).size>0);}}catch{}
   add("whisper_model",modelOk,"Configure BBC_WHISPER_MODEL to a verified locally installed compatible model; inspect official model provenance.",true);
   const validator=env.BBC_ELP_NATIVE_VALIDATOR;
-  add("elp_native_validator",Boolean(validator&&probe(validator,["--help"])),"Locate the actual ELP native validation entrypoint; configure BBC_ELP_NATIVE_VALIDATOR to an executable wrapper with --help. Run real native validation on the job or hand off at that stage.",true);
+  add("elp_native_validator",Boolean((env.BBC_ELP_PROJECT_ROOT&&nativeContract(env))||(validator&&probe(validator,["--help"]))),"Run bootstrap to discover the real ELP Dart VM engine. Configure BBC_ELP_PROJECT_ROOT and Dart dependencies or an existing native validator. Tool detection is not job acceptance.",true);
   let rootOk=false,free=0;
   try{const root=env.BBC_WORKFLOW_ARTIFACT_DIRECTORY;if(root&&isAbsolute(root)){let existing=resolve(root);while(true){try{const st=lstatSync(existing);if(!st.isDirectory()||st.isSymbolicLink())break;accessSync(existing,constants.W_OK);const fs=statfsSync(existing);free=fs.bavail*fs.bsize;rootOk=free>=256*1024*1024;break;}catch(error){if((error as NodeJS.ErrnoException).code!=="ENOENT")break;const parent=dirname(existing);if(parent===existing)break;existing=parent;}}}}catch{}
   add("artifact_storage",rootOk,"Configure an absolute writable BBC_WORKFLOW_ARTIFACT_DIRECTORY with adequate free space.");
@@ -54,7 +55,7 @@ export async function bbcPreflight(env:NodeJS.ProcessEnv=process.env, platform=p
     const response=await request(config.baseUrl+"/api/v1/workers/"+encodeURIComponent(config.workerId),{headers:{authorization:"Bearer "+config.token},signal:AbortSignal.timeout(4000),redirect:"error"});
     if(!response.ok)throw Error();
     const own=await response.json() as {worker_id:string;capabilities:string[];tool_capabilities?:string[]};
-    if(own.worker_id!==config.workerId||!Array.isArray(own.capabilities)||!Array.isArray(own.tool_capabilities))throw Error();
+    if(own.worker_id!==config.workerId||!Array.isArray(own.capabilities)||!Array.isArray(own.tool_capabilities)||!own.capabilities.includes("bbc.pipeline"))throw Error();
     add("worker_authorization",true,"");
   }catch{add("worker_authorization",false,"Ask the authorized Coordinator administrator to verify this independent BBC Worker registration/credential; store only the Worker token locally via DPAPI/Keychain.");return result("BLOCKED",{schema_version:schema});}
   return result(checks.some(c=>!c.ok&&!c.optional)?"SETUP_REQUIRED":"READY",{schema_version:schema,artifact_free_bytes:free,stage_tool_gaps:checks.filter(c=>c.optional&&!c.ok).map(c=>c.name),note:"Tool detection is not validation. Check job-stage tools before working; preserve checkpoint and release if unavailable."});

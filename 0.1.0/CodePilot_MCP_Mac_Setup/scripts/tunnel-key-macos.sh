@@ -9,6 +9,14 @@ if [[ "$secret_id" == 'postman' ]]; then service='CodePilot-MCP-Postman'; fi
 if [[ "$secret_id" == 'bbc-worker' ]]; then service='CodePilot-MCP-BBC-Worker'; fi
 case "$action" in
   load) exec /usr/bin/security find-generic-password -a "$(id -un)" -s "$service" -w ;;
+  save-provisioned)
+    [[ "$secret_id" == 'bbc-worker' ]] || exit 2
+    trap 'unset runtime_key' EXIT
+    IFS= read -r runtime_key
+    [[ "$runtime_key" =~ ^[A-Za-z0-9._:-]{32,512}$ ]] || exit 1
+    # No -U: a pre-existing or inaccessible credential is not replaced.
+    printf 'add-generic-password -a "%s" -s "%s" -w "%s"\n' "$(id -un)" "$service" "$runtime_key" | /usr/bin/security -i >/dev/null
+    ;;
   save)
     trap 'unset runtime_key' EXIT
     IFS= read -r -s -p "$secret_id API key (hidden; saved in macOS Keychain): " runtime_key

@@ -1,5 +1,5 @@
 param(
-    [Parameter(Mandatory = $true)][ValidateSet('save', 'load')][string]$Action,
+    [Parameter(Mandatory = $true)][ValidateSet('save', 'load', 'save-provisioned')][string]$Action,
     [Parameter(Mandatory = $true)][ValidatePattern('^(postman|boa-gbp|bbc-worker|tunnel_[a-z0-9_]{16,80})$')][string]$SecretId,
     [Parameter(Mandatory = $false, ValueFromPipeline = $true)][System.Security.SecureString]$ProvisionedWorkerCredential
 )
@@ -10,8 +10,15 @@ $stage = 'read secure input'
 $secretRoot = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'CodePilotMCP\secrets'
 $secretPath = Join-Path $secretRoot ($SecretId + '.xml')
 try {
-    if ($Action -eq 'save') {
-        if ($null -ne $ProvisionedWorkerCredential) {
+    if ($Action -eq 'save' -or $Action -eq 'save-provisioned') {
+        if ($Action -eq 'save-provisioned') {
+            if ($SecretId -ne 'bbc-worker' -or (Test-Path -LiteralPath $secretPath)) { throw 'Existing or invalid Worker credential; administrator review required.' }
+            $value = [Console]::ReadLine()
+            try {
+                if ($value -notmatch '^[A-Za-z0-9._:-]{32,512}$') { throw 'Invalid provisioned credential.' }
+                $secureValue = ConvertTo-SecureString $value -AsPlainText -Force
+            } finally { $value = $null }
+        } elseif ($null -ne $ProvisionedWorkerCredential) {
             if ($SecretId -ne 'bbc-worker') { throw 'Provisioned credential input is restricted to BBC Worker enrollment.' }
             $secureValue = $ProvisionedWorkerCredential.Copy()
         } else {
@@ -22,7 +29,7 @@ try {
         $stage = 'prepare secure storage'
         New-Item -ItemType Directory -Path $secretRoot -Force | Out-Null
         $credential = New-Object System.Management.Automation.PSCredential('CodePilot-Tunnel', $secureValue)
-        $temporary = $secretPath + '.tmp'
+        $temporary = $secretPath + '.' + [Guid]::NewGuid().ToString('N') + '.tmp'
         try {
             $stage = 'encrypt credential'
             $credential | Export-Clixml -LiteralPath $temporary
@@ -33,7 +40,7 @@ try {
             & $icacls $temporary '/inheritance:r' '/grant:r' "$($currentUser):(F)" 'SYSTEM:(F)' | Out-Null
             if ($LASTEXITCODE -ne 0) { throw 'Windows ACL utility failed.' }
             $stage = 'finalize secure storage'
-            Move-Item -LiteralPath $temporary -Destination $secretPath -Force
+            if ($Action -eq 'save-provisioned') { [IO.File]::Move($temporary, $secretPath) } else { Move-Item -LiteralPath $temporary -Destination $secretPath -Force }
         }
         finally {
             if (Test-Path -LiteralPath $temporary) { Remove-Item -LiteralPath $temporary -Force }

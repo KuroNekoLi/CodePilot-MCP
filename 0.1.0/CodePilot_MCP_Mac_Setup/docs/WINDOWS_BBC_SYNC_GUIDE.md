@@ -105,3 +105,14 @@ VPS 管理者使用既有 Coordinator Admin API（Admin Token 僅留在受控終
 未設定中央時預設拒絕認領，不建立本機 BBC Ledger。只有明確設定 BBC_WORKFLOW_MODE=legacy、沒有中央 URL 且 REQUIRE_COORDINATOR 未啟用，才使用相容流程。
 
 PATH 不足時可在 Launcher env 設定 YT_DLP_PATH、FFMPEG_PATH、FFPROBE_PATH、PYTHON_PATH、BBC_WHISPER_PATH、BBC_WHISPER_MODEL、BBC_ELP_NATIVE_VALIDATOR。Native Validator 設為真正可執行的驗證入口（支援 --help），偵測結果不等於原生驗收。Whisper 模型須確認來源與相容性；缺少階段工具時保存 checkpoint 並交回。
+
+
+## Full Trust 自動初始化
+
+正常使用 action=run；action=bootstrap 只準備環境、不認領，action=preflight 只讀。已存憑證優先驗證重用；缺少時僅使用管理者預先配置的獨立註冊入口。Full Trust 不等於 VPS Admin；一般 SSH 通道也不等於委派註冊。不要要求 Agent 搜尋或擷取 Admin Token。
+
+管理者可在受信任的管理端部署 scripts/bbc-worker-enrollment-provider.mjs，重用現有 POST /api/v1/admin/workers。管理端自行配置原有中央 URL/admin 授權及 BBC_ENROLLMENT_ASSIGNED_WORKER_ID、BBC_ENROLLMENT_ASSIGNED_DEVICE_ID、BBC_ENROLLMENT_ASSIGNED_PLATFORM，將入口限制為該裝置的已認證呼叫（例如專用 SSH key 的 forced command，禁止其他指令、PTY、轉發及 agent forwarding）。管理端入口需要已 build 的 dist；不要在 Worker 上配置管理憑證。每個裝置分別委派，不能共享身份。管理端腳本只能向授權 Worker 回傳自己的 Worker Credential，固定 bbc.pipeline，不允許任意指定身分/能力/中央目的地。
+
+在 Worker Launcher env 由管理者設定 BBC_WORKER_ENROLLMENT_PROVIDER（受信任的本機絕對路徑可執行入口），或 BBC_WORKER_ENROLLMENT_SSH_HOST 與 BBC_WORKER_ENROLLMENT_SSH_IDENTITY（專用已核准 SSH 身分，非普通 VPS Shell）。入口由 stdin 收到 JSON：coordinator_url、platform、可選 worker_id；成功回傳僅包含 worker_id 與 credential 的 JSON。這是受保護的程序通道，不可在聊天或 log 顯示。未配置入口時回傳 ADMIN_ENROLLMENT_PROVIDER_REQUIRED，不自行推測或繞過。若憑證或授權遭撤銷，停止並請管理端檢查；不自動輪替。新核發憑證會先經正式 Worker API 驗證，再以 DPAPI/Keychain 非覆蓋模式保存。設定競爭或中斷後需確認已保存憑證與 Worker ID，勿重複核發。
+
+Bootstrap 自動辨識現有 ELP repo 與 Dart SDK；可明確配置 BBC_ELP_PROJECT_ROOT、BBC_ELP_DART_PATH。若缺專案或依賴，Full Trust Agent 依獲授權的 repo 與官方依賴指引安裝，不需要另一輪 CodePilot 授權。正式 native document validation 使用 node scripts/bbc-native-validate.mjs <SRT> <learning JSON>，驗證精確 SHA-256；不等同於 native UI/播放驗收。未獲授權的私有 repo 或依賴仍須合法存取權限。

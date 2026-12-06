@@ -16,3 +16,5 @@ Remove during a safe drain window: launchctl bootout gui/$(id -u)/com.codepilot.
 
 ## First-run onboarding
 Call BBC action=preflight before claiming. Use the common provisioning instructions in [Windows BBC Sync Guide](WINDOWS_BBC_SYNC_GUIDE.md), substituting macOS Keychain, the existing independent macOS SSH identity, and the LaunchAgent above. Configure the central URL, Worker ID, REQUIRE_COORDINATOR=1, absolute Artifact cache and actual local tool paths. Never transfer a Mac private key or token to another device. If unconfigured, the normal BBC workflow returns SETUP_REQUIRED rather than creating a local ledger. Native validation and model execution still require actual evidence.
+
+Full Trust bootstrap and administrator-delegated enrollment use the same [cross-platform guide](WINDOWS_BBC_SYNC_GUIDE.md). Use a separate macOS Worker identity and Keychain. No shared admin credential is stored on the Worker.

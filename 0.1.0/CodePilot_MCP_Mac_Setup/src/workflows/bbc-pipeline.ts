@@ -5,6 +5,8 @@ import { chmodSync, closeSync, lstatSync, mkdirSync, openSync, readFileSync, rea
 import { resolve } from "node:path";
 import { execFileSync } from "node:child_process";
 import { z } from "zod";
+import { autoBootstrap } from "./bbc-bootstrap.js";
+import { centralTrust } from "../trust/manager.js";
 import { bbcPreflight } from "./bbc-preflight.js";
 import { validateBbcArtifacts } from "./bbc-quality.js";
 import { configureBbcFirebaseOwner, syncBbcJobToFirebase } from "./bbc-firebase-sync.js";
@@ -446,11 +448,11 @@ function existsNonemptyFile(path: string): boolean {
 export function registerBbcPipeline(server: McpServer) {
   server.registerTool("bbc_news_pipeline", {
     title: "BBC News Pipeline / BBC 流程",
-    description: "Call FIRST for 執行 BBC 流程、BBC 同步與相關驗收。For first use call action=preflight, then follow its platform guide and next_actions. Never start Legacy unless explicitly configured. The VPS Coordinator is the sole task, lease, checkpoint and publication authority; requests fail closed if it is unreachable and never fall back to the Mac ledger. Use publication-prepare/status for the fenced server-owned Firebase Publisher and never publish directly from a Worker in Coordinator mode. Maintenance Mode blocks new claims; existing workers may checkpoint, heartbeat and release. Local maintenance, release and recover-stage retain their guarded behavior. Without central configuration return SETUP_REQUIRED; do not create a local BBC ledger. The BBC Skill delegates DOWNLOAD work to youtube_download_workflow.",
+    description: "Call FIRST for 執行 BBC 流程、BBC 同步與相關驗收。For first use call action=run or action=bootstrap; Full Trust reuses configured enrollment authority and discovers local ELP tooling automatically. Preflight/status remain read-only. Do not infer VPS authorization from Full Trust. Never start Legacy unless explicitly configured. The VPS Coordinator is the sole task, lease, checkpoint and publication authority; requests fail closed if it is unreachable and never fall back to the Mac ledger. Use publication-prepare/status for the fenced server-owned Firebase Publisher and never publish directly from a Worker in Coordinator mode. Maintenance Mode blocks new claims; existing workers may checkpoint, heartbeat and release. Local maintenance, release and recover-stage retain their guarded behavior. Without central configuration return SETUP_REQUIRED; do not create a local BBC ledger. The BBC Skill delegates DOWNLOAD work to youtube_download_workflow.",
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
     inputSchema: z.object({
       project_id: z.string().min(1).max(100),
-      action: z.enum(["run", "skill", "preflight", "status", "discover", "validate", "configure-owner", "sync", "claim", "heartbeat", "recover", "recover-stage", "checkpoint", "advance", "release", "capabilities", "artifact-upload", "artifact-download", "artifact-list", "quality-receipt", "publication-prepare", "publication-status", "maintenance-enter", "maintenance-exit", "drain-status"]).default("run"),
+      action: z.enum(["run", "skill", "preflight", "bootstrap", "status", "discover", "validate", "configure-owner", "sync", "claim", "heartbeat", "recover", "recover-stage", "checkpoint", "advance", "release", "capabilities", "artifact-upload", "artifact-download", "artifact-list", "quality-receipt", "publication-prepare", "publication-status", "maintenance-enter", "maintenance-exit", "drain-status"]).default("run"),
       video_id: z.string().optional(), worker_id: z.string().optional(), stage: z.enum([...BBC_STAGES, "NATIVE_VALIDATION"]).optional(),
       coordinator_job_id: z.string().optional(), fencing_token: z.number().int().positive().optional(), capabilities: z.array(z.string()).optional(),
       artifact_path: z.string().optional(), artifact_sha256: z.string().optional(), artifact_type: z.string().optional(), schema_version: z.string().optional(), validator_version: z.string().optional(), dependency_hash: z.string().optional(),
@@ -472,6 +474,25 @@ export function registerBbcPipeline(server: McpServer) {
       const legacy=process.env.BBC_WORKFLOW_MODE==="legacy"&&!process.env.BBC_WORKFLOW_COORDINATOR_URL&&process.env.BBC_WORKFLOW_REQUIRE_COORDINATOR!=="1";
       const skill=await readFile(new URL(legacy?"../../skills/bbc-news-pipeline/LEGACY.md":"../../skills/bbc-news-pipeline/SKILL.md",import.meta.url),"utf8");
       return {content:[{type:"text" as const,text:skill}],structuredContent:{name:"bbc-news-pipeline",version:"0.2.0",instructions:skill}};
+    }
+    if(input.action==="bootstrap"||input.action==="run"){
+      const initial=await bbcPreflight();
+      if(input.action==="bootstrap"||(initial.status==="SETUP_REQUIRED"||initial.status==="READY"&&initial.checks.some(c=>c.name==="elp_native_validator"&&!c.ok))){
+        let grant:ReturnType<typeof centralTrust.requireGlobalFullTrust>|undefined;
+        try{grant=centralTrust.requireGlobalFullTrust();}catch{}
+        if(grant){
+          const revision=grant.revision;
+          const prepared=await autoBootstrap(()=>{if(centralTrust.requireGlobalFullTrust().revision!==revision)throw Error("TRUST_REVISION_CHANGED");});
+          const current=await bbcPreflight();
+          if(input.action==="bootstrap"||prepared.status==="BLOCKED"||current.status!=="READY"){
+            const result={...current,bootstrap:prepared};
+            return {content:[{type:"text" as const,text:JSON.stringify(result)}],structuredContent:result};
+          }
+        }else if(input.action==="bootstrap"){
+          const result={...initial,bootstrap:{status:"BLOCKED",next_actions:["Global Full Trust is required for automatic local setup. Use the platform guide for manual setup."]}};
+          return {content:[{type:"text" as const,text:JSON.stringify(result)}],structuredContent:result};
+        }
+      }
     }
     if(["preflight","run","claim","discover","status"].includes(input.action)){
       const preflight=await bbcPreflight();

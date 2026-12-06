@@ -11,7 +11,7 @@ export const projectRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..'
 const tunnelPattern = /^tunnel_[a-z0-9_]{16,80}$/;
 const safeName = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/;
 const allowedEnv = new Set([
-  'BBC_WORKFLOW_COORDINATOR_URL', 'BBC_WORKFLOW_WORKER_ID', 'BBC_WORKFLOW_ARTIFACT_DIRECTORY', 'BBC_WORKFLOW_REQUIRE_COORDINATOR', 'BBC_WORKFLOW_MODE', 'BBC_WHISPER_PATH', 'BBC_WHISPER_MODEL', 'BBC_ELP_NATIVE_VALIDATOR', 'YT_DLP_PATH', 'FFMPEG_PATH', 'FFPROBE_PATH', 'PYTHON_PATH',
+  'BBC_WORKFLOW_COORDINATOR_URL', 'BBC_WORKFLOW_WORKER_ID', 'BBC_WORKFLOW_ARTIFACT_DIRECTORY', 'BBC_WORKFLOW_REQUIRE_COORDINATOR', 'BBC_WORKFLOW_MODE', 'BBC_WHISPER_PATH', 'BBC_WHISPER_MODEL', 'BBC_ELP_NATIVE_VALIDATOR', 'BBC_ELP_PROJECT_ROOT', 'BBC_ELP_DART_PATH', 'BBC_WORKER_ENROLLMENT_PROVIDER', 'BBC_WORKER_ENROLLMENT_SSH_HOST', 'BBC_WORKER_ENROLLMENT_SSH_IDENTITY', 'YT_DLP_PATH', 'FFMPEG_PATH', 'FFPROBE_PATH', 'PYTHON_PATH',
   'CODEPILOT_MEMORY_LEXICAL_V2', 'CODEPILOT_MEMORY_FRESHNESS_V2', 'CODEPILOT_MEMORY_CONTEXT_V2', 'CODEPILOT_MEMORY_RELATIONS_V2',
   'CODEPILOT_MEMORY_SEMANTIC', 'CODEPILOT_MEMORY_EMBEDDING_MANIFEST',
 
@@ -79,6 +79,7 @@ export function validateConfig(config, requireTunnel = true) {
       }
       if (key === 'BBC_WORKFLOW_WORKER_ID' && !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,159}$/.test(value)) throw new Error('Invalid BBC Worker ID.');
       if (key === 'BBC_WORKFLOW_ARTIFACT_DIRECTORY' && !isAbsolute(value)) throw new Error('BBC artifact directory must be absolute.');
+      if (['BBC_ELP_PROJECT_ROOT','BBC_ELP_DART_PATH','BBC_WORKER_ENROLLMENT_PROVIDER','BBC_WORKER_ENROLLMENT_SSH_IDENTITY'].includes(key) && !isAbsolute(value)) throw new Error('BBC setup paths must be absolute.');
       if (key === 'BBC_WORKFLOW_MODE' && !['coordinator', 'legacy'].includes(value)) throw new Error('Invalid BBC workflow mode.');
       if (key === 'BBC_WORKFLOW_REQUIRE_COORDINATOR' && !['0', '1'].includes(value)) throw new Error('BBC Coordinator requirement must be 0 or 1.');
     }
