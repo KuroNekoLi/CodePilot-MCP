@@ -75,7 +75,7 @@ Gateway 重啟後須保持中央配置；確認 process_running、healthy、read
 
 在 ChatGPT 選擇 CodePilot MCP - Windows，先呼叫 action=preflight，依回傳的 SETUP_REQUIRED / UPDATE_REQUIRED / BLOCKED 及 next_actions 修復；READY 後要求查詢 BBC 中央狀態（`bbc_news_pipeline action=status`）。必須讀到 authority=vps-coordinator；中央不可用、未認證、Maintenance 中或 schema 過期就停止認領，修復連線後再接續。
 
-確認無誤後，只需輸入「BBC 同步」。每次依 Coordinator 租約認領任務，下載共享 Artifact、驗證 SHA-256、沿用 Checkpoint、定期 Heartbeat，完成原音與字幕／教材語意複核、L5 和 ELP Native Validation。依既有 server-owned Publisher 發布並讀回 Firebase，再由中央更新 COMPLETED/CSV。
+確認無誤後，只需輸入「BBC 同步」。每次依 Coordinator 租約認領任務，下載共享 Artifact、驗證 SHA-256、沿用 Checkpoint、定期 Heartbeat，完成原音與字幕／教材語意複核、L5 和 ELP Native Validation。依既有 server-owned Publisher 發布並讀回 Firebase，再由中央更新 COMPLETED/CSV。確認 Publication/Readback、中央 COMPLETED 與 CSV 均驗收通過後，刪除該 Video ID 專屬的本機生成目錄和暫存檔；仍在執行或可恢復的任務及其他使用者檔案須保留。
 
 不需要 Mac 的 CSV、TXT、SQLite、歷史工作目錄、原始音檔或 Firebase Credential。未遷移完整的歷史任務仍隔離；不得重做已完成的可信工作。Mac 可關機，前提是 Windows 的 SSH、Runtime 與中央共享產物均已就緒。
 
