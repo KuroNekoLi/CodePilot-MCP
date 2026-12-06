@@ -15,6 +15,7 @@ const serviceAccountToken=publisherConfigured&&serviceAccountFile?createFirebase
 const firebaseTarget:BbcFirebaseTarget|undefined=publisherConfigured?{project:targetVars[0]!,bucket:targetVars[1]!,uid:targetVars[2]!,
   ...(process.env.COORDINATOR_FIREBASE_FIRESTORE_BASE?{firestoreBase:process.env.COORDINATOR_FIREBASE_FIRESTORE_BASE}:{}),
   ...(process.env.COORDINATOR_FIREBASE_STORAGE_BASE?{storageBase:process.env.COORDINATOR_FIREBASE_STORAGE_BASE}:{}),
+  ...(process.env.COORDINATOR_FIREBASE_STORAGE_API_BASE?{storageApiBase:process.env.COORDINATOR_FIREBASE_STORAGE_API_BASE}:{}),
   ...(process.env.COORDINATOR_FIREBASE_STORAGE_UPLOAD_BASE?{storageUploadBase:process.env.COORDINATOR_FIREBASE_STORAGE_UPLOAD_BASE}:{})}:undefined;
 const server=createCoordinatorServer({databasePath:resolve(dataDirectory,"coordinator.sqlite3"),artifactDirectory:resolve(dataDirectory,"artifacts"),adminToken,
   ...(process.env.WORKFLOW_COORDINATOR_DASHBOARD_TOKEN?{dashboardToken:process.env.WORKFLOW_COORDINATOR_DASHBOARD_TOKEN}:{}),

@@ -13,7 +13,7 @@ const MAX_MEDIA = 200 * 1024 * 1024;
 const MAX_SMALL = 2 * 1024 * 1024;
 const HASH = /^[a-f0-9]{64}$/;
 
-export type BbcFirebaseTarget = { project: string; bucket: string; uid: string; firestoreBase?:string; storageBase?:string; storageUploadBase?:string };
+export type BbcFirebaseTarget = { project: string; bucket: string; uid: string; firestoreBase?:string; storageBase?:string; storageApiBase?:string; storageUploadBase?:string };
 type Config = BbcFirebaseTarget;
 type FirestoreDoc = { fields: Record<string, unknown>; updateTime?: string };
 export type BbcPublicationJob = {
@@ -122,7 +122,9 @@ class FirebaseOwnerClient {
     return url;
   }
   private storage(path: string, params?: Record<string, string>): URL {
-    const url = new URL(`${this.cfg.storageBase??"https://firebasestorage.googleapis.com"}/v0/b/${encodeURIComponent(this.cfg.bucket)}/o/${encodeURIComponent(path)}`);
+    const apiBase=this.cfg.storageApiBase?.replace(/\/+$/u,"");
+    const endpoint=apiBase?`${apiBase}/b/${encodeURIComponent(this.cfg.bucket)}/o/${encodeURIComponent(path)}`:`${this.cfg.storageBase??"https://firebasestorage.googleapis.com"}/v0/b/${encodeURIComponent(this.cfg.bucket)}/o/${encodeURIComponent(path)}`;
+    const url = new URL(endpoint);
     for (const [k, v] of Object.entries(params ?? {})) url.searchParams.set(k, v);
     return url;
   }
