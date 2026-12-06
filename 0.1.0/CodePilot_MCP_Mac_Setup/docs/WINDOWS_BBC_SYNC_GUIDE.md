@@ -34,7 +34,11 @@ Invoke-RestMethod http://127.0.0.1:18092/readyz
 
 ## 3. 取得獨立中央 Worker Credential
 
-請 VPS 管理者透過既有受控 Coordinator admin provisioning（`scripts/bbc-coordinator-bootstrap.mjs worker` 或現行正式管理入口）註冊 Windows 專屬 worker_id、device_id、platform=win32 與已確認的 capabilities。注意 bootstrap 腳本從執行機的 OS 取得 platform；若在 Mac/VPS 執行，應使用可指定 Windows platform 的正式 admin 註冊入口，不冒用 Mac 身分。不要把 admin token 發給 Worker。
+請 VPS 管理者透過既有受控 Coordinator admin provisioning（`scripts/bbc-coordinator-bootstrap.mjs worker` 或現行正式管理入口）註冊 Windows 專屬 worker_id、device_id、platform=win32 與已確認的 capabilities。完整安裝且實際具備所有本機工具的 Windows Worker，須在正式註冊請求明確使用以下能力；bootstrap 未設定時預設只有 `bbc.pipeline`，不會自動取得完整授權：
+`bbc.pipeline,youtube.download,bbc.classify,asr,subtitle.generate,subtitle.review,learning.content,elp.kit.validate,elp.native.validate,bbc.library.write`
+逐項確認 Windows 上的 downloader、ASR/model、字幕工具、ELP Kit、Native Validator 與本機教材寫入工具已可用後才核發完整清單；缺少工具就只授予實際可用能力，並將需要的階段交給相符 Worker。Bootstrap 會依執行 OS 設定 platform；Windows Worker 的正式註冊須由 Windows 上受控 provisioning 執行，或由能明確指定 `platform=win32` 的正式 Coordinator admin 入口執行，不冒用 Mac 身分。Coordinator 不允許 Worker 自行升權。不要把 admin token 發給 Worker。
+
+VPS 管理者將一次性 Worker Credential 經核准安全渠道交付後，Windows 使用者依下一段將 token 存入 DPAPI；Launcher 以該 token 驗證中央已註冊能力。不要將能力清單或 Worker ID 當成授權憑證。
 
 將一次性 Worker Credential 透過核准安全渠道交給 Windows 使用者，於本機隱藏輸入提示保存：
 

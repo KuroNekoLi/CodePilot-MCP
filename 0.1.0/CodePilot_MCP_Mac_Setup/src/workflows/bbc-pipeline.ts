@@ -450,7 +450,7 @@ export function registerBbcPipeline(server: McpServer) {
     inputSchema: z.object({
       project_id: z.string().min(1).max(100),
       action: z.enum(["run", "skill", "status", "discover", "validate", "configure-owner", "sync", "claim", "heartbeat", "recover", "recover-stage", "checkpoint", "advance", "release", "capabilities", "artifact-upload", "artifact-download", "artifact-list", "quality-receipt", "publication-prepare", "publication-status", "maintenance-enter", "maintenance-exit", "drain-status"]).default("run"),
-      video_id: z.string().optional(), worker_id: z.string().optional(), stage: z.enum(BBC_STAGES).optional(),
+      video_id: z.string().optional(), worker_id: z.string().optional(), stage: z.enum([...BBC_STAGES, "NATIVE_VALIDATION"]).optional(),
       coordinator_job_id: z.string().optional(), fencing_token: z.number().int().positive().optional(), capabilities: z.array(z.string()).optional(),
       artifact_path: z.string().optional(), artifact_sha256: z.string().optional(), artifact_type: z.string().optional(), schema_version: z.string().optional(), validator_version: z.string().optional(), dependency_hash: z.string().optional(),
       media_path: z.string().optional(), subtitle_path: z.string().optional(), learning_content_path: z.string().optional(), media_hash: z.string().optional(), subtitle_hash: z.string().optional(), learning_content_hash: z.string().optional(),
@@ -558,6 +558,7 @@ export function registerBbcPipeline(server: McpServer) {
     }
     if (input.action === "checkpoint") {
       if (!input.video_id || !input.worker_id || !input.stage || !input.stage_status) throw new Error("BBC_CHECKPOINT_FIELDS_REQUIRED");
+      if (input.stage === "NATIVE_VALIDATION") throw new Error("BBC_COORDINATOR_STAGE_REQUIRED");
       const payload: Parameters<typeof checkpointBbcJob>[0] = { video_id: input.video_id, worker_id: input.worker_id, stage: input.stage, status: input.stage_status };
       if (input.patch) payload.patch = input.patch as JobPatch;
       if (input.checkpoint) payload.checkpoint = input.checkpoint;
@@ -566,6 +567,7 @@ export function registerBbcPipeline(server: McpServer) {
     if (input.action === "advance") {
       if (!input.video_id || !input.worker_id || !input.stage) throw new Error("BBC_ADVANCE_FIELDS_REQUIRED");
       if (input.stage_status !== undefined) throw new Error("BBC_ADVANCE_STATUS_NOT_ALLOWED");
+      if (input.stage === "NATIVE_VALIDATION") throw new Error("BBC_COORDINATOR_STAGE_REQUIRED");
       if (input.stage === "FINAL_VERIFICATION") throw new Error("BBC_ADVANCE_FINAL_STAGE_NOT_SUPPORTED");
       const payload: Parameters<typeof checkpointBbcJob>[0] = { video_id: input.video_id, worker_id: input.worker_id, stage: input.stage, status: "PENDING" };
       if (input.patch) payload.patch = input.patch as JobPatch;
