@@ -399,10 +399,11 @@ export function claimNextJob(db: Database.Database, workerId: string, workflowId
   const tx = db.transaction(() => {
     if(Number((db.prepare("SELECT enabled FROM coordinator_maintenance WHERE id=1").get() as {enabled:number}).enabled)===1)throw new Error("COORDINATOR_MAINTENANCE_DRAINING");
     recoverExpired(db,now);
+    const stageRank=definition.stages.map((stage,index)=>`WHEN '${stage.id}' THEN ${index+1}`).join(" ");
     const candidates = jobKey
       ? db.prepare(`SELECT * FROM coordinator_jobs WHERE workflow_id=? AND job_key=? AND status IN ('PENDING','RETRYABLE') AND available_at_ms<=?`).all(workflowId,jobKey,now) as Array<Record<string,unknown>>
       : db.prepare(`SELECT * FROM coordinator_jobs WHERE workflow_id=? AND status IN ('PENDING','RETRYABLE') AND available_at_ms<=?
-        ORDER BY priority DESC,created_at_ms ASC LIMIT 100`).all(workflowId,now) as Array<Record<string,unknown>>;
+        ORDER BY priority DESC,CASE stage ${stageRank} ELSE 0 END DESC,CASE status WHEN 'RETRYABLE' THEN 0 ELSE 1 END,updated_at_ms ASC,job_id ASC LIMIT 100`).all(workflowId,now) as Array<Record<string,unknown>>;
     const job = candidates.find(row => {
       const checkpoint=JSON.parse(String(row.checkpoint_json)) as Record<string,unknown>;
       const migration=checkpoint.migration_provenance as Record<string,unknown>|undefined;
@@ -463,13 +464,14 @@ export function reportCheckpoint(db: Database.Database, jobId: string, lease: Le
   }
   if (input.status === "COMPLETED" && ((stage.completion_artifacts??[]).some(type=>!db.prepare("SELECT 1 FROM coordinator_artifact_refs WHERE job_id=? AND stage=? AND artifact_type=? LIMIT 1").get(jobId,row.stage,type)) ||
       (stage.completion_receipts??[]).some(type=>{const receipt=db.prepare("SELECT dependency_hash FROM coordinator_quality_receipts WHERE job_id=? AND stage=? AND receipt_type=? LIMIT 1").get(jobId,row.stage,type) as {dependency_hash:string}|undefined;return !receipt||(expected[type]!==undefined&&receipt.dependency_hash!==expected[type]);}))) throw new Error("COORDINATOR_STAGE_GATES_INCOMPLETE");
-  const nextStage = input.status === "PENDING" ? definition.stages[stageIndex+1]!.id : row.stage;
+  const currentAttempt=db.prepare("SELECT attempt,max_attempts FROM coordinator_jobs WHERE job_id=?").get(jobId) as {attempt:number;max_attempts:number};
+  const nextStatus:CoordinatorStatus=input.status==="RETRYABLE"&&currentAttempt.attempt>=currentAttempt.max_attempts?"FAILED":input.status;
+  const nextStage = nextStatus === "PENDING" ? definition.stages[stageIndex+1]!.id : row.stage;
   const nextRequiredCapabilities = definition.stages.find(candidate=>candidate.id===nextStage)!.required_capabilities??[];
-  const nextStatus = input.status;
   const release = nextStatus !== "RUNNING";
   db.prepare(`UPDATE coordinator_jobs SET stage=?,status=?,attempt=CASE WHEN ?='PENDING' THEN 0 ELSE attempt END,required_capabilities_json=?,checkpoint_json=?,lease_owner=?,lease_until_ms=?,available_at_ms=?,updated_at_ms=? WHERE job_id=? AND fencing_token=?`)
     .run(nextStage,nextStatus,nextStatus,JSON.stringify(nextRequiredCapabilities),JSON.stringify(checkpoint),release?null:lease.worker_id,release?null:row.lease_until_ms,
-      nextStatus==="RETRYABLE"?now+Math.min(60*60_000,1000*2**Math.min((db.prepare("SELECT attempt FROM coordinator_jobs WHERE job_id=?").get(jobId) as {attempt:number}).attempt,12)):now,
+      nextStatus==="RETRYABLE"?now+Math.min(60*60_000,1000*2**Math.min(currentAttempt.attempt,12)):now,
       now,jobId,lease.fencing_token);
   if (nextStatus === "COMPLETED") db.prepare("UPDATE coordinator_jobs SET lease_owner=NULL,lease_until_ms=NULL WHERE job_id=?").run(jobId);
   event(db,{workflow_id:row.workflow_id,job_id:jobId,worker_id:lease.worker_id,event_type:"CHECKPOINT_RECORDED",fencing_token:lease.fencing_token,payload:{stage:row.stage,status:nextStatus,next_stage:nextStage,patch:input.patch??{},checkpoint:input.checkpoint??{}},now});

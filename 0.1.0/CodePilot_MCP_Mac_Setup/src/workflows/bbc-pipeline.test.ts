@@ -7,7 +7,7 @@ import { join } from "node:path";
 import Database from "better-sqlite3";
 import { after, before, test } from "node:test";
 import { coordinatorJobMatchesVideo, remoteConfig, videoJobKeyCandidates } from "../coordinator/bbc-client.js";
-import { claimBbcJob, checkpointBbcJob, heartbeatBbcJob, listBbcJobs, recoverExpiredBbcJobs, releaseBbcLease, recoverBbcFirebaseStage, recordFirebaseSync, upsertDiscoveredJob, bbcDrainStatus, setBbcMaintenance, reserveBbcDeployment, releaseBbcDeployment } from "./bbc-pipeline.js";
+import { claimBbcJob, checkpointBbcJob, coordinatorValidationHashes, heartbeatBbcJob, listBbcJobs, recoverExpiredBbcJobs, releaseBbcLease, recoverBbcFirebaseStage, recordFirebaseSync, upsertDiscoveredJob, bbcDrainStatus, setBbcMaintenance, reserveBbcDeployment, releaseBbcDeployment } from "./bbc-pipeline.js";
 
 const scratch = await mkdtemp(join(tmpdir(), "bbc-pipeline-test-"));
 const priorDataDir = process.env.CODEPILOT_DATA_DIR;
@@ -22,6 +22,13 @@ test("remote claims and validation match both current and prefixed historical Vi
   assert.deepEqual(videoJobKeyCandidates("UtaAuPVTN90"), ["UtaAuPVTN90", "bbc-UtaAuPVTN90"]);
   assert.equal(coordinatorJobMatchesVideo("bbc-UtaAuPVTN90", "UtaAuPVTN90"), true);
   assert.equal(coordinatorJobMatchesVideo("other-video", "UtaAuPVTN90"), false);
+});
+
+test("Coordinator validation uses checkpoint hashes and rejects caller hash substitution",()=>{
+  const saved={media:"a".repeat(64),subtitle:"b".repeat(64),learning_content:"c".repeat(64)};
+  assert.deepEqual(coordinatorValidationHashes({hashes:saved}),saved);
+  assert.throws(()=>coordinatorValidationHashes({hashes:saved},{media:"d".repeat(64)}),/BBC_COORDINATOR_CHECKPOINT_HASH_MISMATCH/);
+  assert.throws(()=>coordinatorValidationHashes({hashes:{media:saved.media}}),/BBC_COORDINATOR_CHECKPOINT_HASHES_REQUIRED/);
 });
 
 test("production coordinator requirement fails closed when VPS URL is missing", () => {

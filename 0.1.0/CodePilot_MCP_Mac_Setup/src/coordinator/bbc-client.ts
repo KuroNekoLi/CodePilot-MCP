@@ -13,6 +13,9 @@ const STAGES = [
   "LEARNING_CONTENT_GENERATION", "CONTENT_VALIDATION", "NATIVE_VALIDATION", "LOCAL_PUBLICATION", "FIREBASE_SYNCHRONIZATION", "FINAL_VERIFICATION",
 ];
 const DEFAULT_CAPABILITIES = ["bbc.pipeline"];
+export function resolveBbcArtifactRoot(env:NodeJS.ProcessEnv=process.env,cwd=process.cwd()):string{
+  return resolve(env.BBC_WORKFLOW_ARTIFACT_DIRECTORY??join(cwd,".bbc-workflow-artifacts"));
+}
 function normalize(value:unknown):unknown{return Array.isArray(value)?value.map(normalize):value&&typeof value==="object"?Object.fromEntries(Object.keys(value as object).sort().map(key=>[key,normalize((value as Record<string,unknown>)[key])])):value;}
 export function hashCanonical(value:unknown):string{return createHash("sha256").update(JSON.stringify(normalize(value))).digest("hex");}
 export function videoJobKeyCandidates(videoId:string):string[]{
@@ -97,9 +100,10 @@ export async function runRemote(config:RemoteConfig,limit:number,requestedJobKey
   return {discovery,worker_id:config.workerId,claimed:result.job,lease_ms:300_000,central_authority:true,capability_detection_required:true};
 }
 
-export async function listRemote(config:RemoteConfig,limit:number) {
-  const result=await coordinatorRequest<{jobs:Array<Record<string,unknown>>}>(config,`/workflows/${WORKFLOW_ID}/jobs?limit=${Math.max(1,Math.min(limit,500))}`);
-  return {jobs:result.jobs,authority:"vps-coordinator"};
+export async function listRemote(config:RemoteConfig,limit:number,offset=0) {
+  const pageSize=Math.max(1,Math.min(limit,500));
+  const result=await coordinatorRequest<{jobs:Array<Record<string,unknown>>}>(config,`/workflows/${WORKFLOW_ID}/jobs?limit=${pageSize}&offset=${Math.max(0,Math.floor(offset))}`);
+  return {jobs:result.jobs,offset:Math.max(0,Math.floor(offset)),limit:pageSize,next_offset:result.jobs.length===pageSize?Math.max(0,Math.floor(offset))+pageSize:null,authority:"vps-coordinator"};
 }
 export async function getRemoteJob(config:RemoteConfig,jobId:string,fencingToken:number) {
   return coordinatorRequest<{job:Record<string,unknown>}>(config,`/jobs/${encodeURIComponent(jobId)}`,{headers:{"x-fencing-token":String(fencingToken)}});
@@ -133,7 +137,7 @@ export async function listArtifactsRemote(config:RemoteConfig,jobId:string,fenci
   return coordinatorRequest<{artifacts:Array<Record<string,unknown>>}>(config,`/jobs/${encodeURIComponent(jobId)}/artifacts`,{headers:{"x-fencing-token":String(fencingToken)}});
 }
 export async function uploadArtifactRemote(config:RemoteConfig,input:{jobId:string;fencingToken:number;filePath:string;artifactType:string;schemaVersion?:string;validatorVersion?:string;dependencyHash?:string}) {
-  const root=resolve(process.env.BBC_WORKFLOW_ARTIFACT_DIRECTORY??join(process.cwd(),".bbc-workflow-artifacts"));mkdirSync(root,{recursive:true,mode:0o700});
+  const root=resolveBbcArtifactRoot();mkdirSync(root,{recursive:true,mode:0o700});
   const target=resolve(input.filePath);if(!isAbsolute(input.filePath)||target===root||!target.startsWith(`${root}${sep}`))throw new Error("BBC_COORDINATOR_ARTIFACT_PATH_OUTSIDE_CACHE");
   const realRoot=realpathSync(root),realTarget=realpathSync(target),rel=relative(realRoot,realTarget),stat=lstatSync(realTarget);
   if(!rel||rel===".."||rel.startsWith(`..${sep}`)||!stat.isFile()||stat.isSymbolicLink()||stat.size>MAX_ARTIFACT_BYTES)throw new Error("BBC_COORDINATOR_ARTIFACT_FILE_INVALID");
@@ -147,7 +151,7 @@ export async function uploadArtifactRemote(config:RemoteConfig,input:{jobId:stri
 }
 export async function downloadArtifactRemote(config:RemoteConfig,jobId:string,fencingToken:number,sha256:string) {
   if(!/^[a-f0-9]{64}$/.test(sha256))throw new Error("BBC_COORDINATOR_ARTIFACT_HASH_INVALID");
-  const root=resolve(process.env.BBC_WORKFLOW_ARTIFACT_DIRECTORY??join(process.cwd(),".bbc-workflow-artifacts")),folder=join(root,sha256.slice(0,2)),target=join(folder,sha256);
+  const root=resolveBbcArtifactRoot(),folder=join(root,sha256.slice(0,2)),target=join(folder,sha256);
   mkdirSync(folder,{recursive:true,mode:0o700});
   const response=await fetch(`${config.baseUrl}/api/v1/jobs/${encodeURIComponent(jobId)}/artifacts/${sha256}/content`,{headers:{authorization:`Bearer ${config.token}`,"x-fencing-token":String(fencingToken)}});
   if(!response.ok)throw new Error(`BBC_COORDINATOR_ARTIFACT_DOWNLOAD_${response.status}`);

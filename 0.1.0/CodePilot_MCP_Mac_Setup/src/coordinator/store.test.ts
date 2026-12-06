@@ -46,6 +46,36 @@ test("parallel workers receive one atomic claim and a monotonically increasing f
   }finally{f.close();}
 });
 
+test("Coordinator prioritizes the furthest-progressed eligible stage",()=>{
+  const f=fixture();try{
+    registerWorkflow(f.db,BBC_COORDINATOR_WORKFLOW,NOW);
+    issueWorker(f.db,worker("mac",["bbc.pipeline"]),NOW);
+    createJobs(f.db,BBC_COORDINATOR_WORKFLOW.workflow_id,[
+      {job_key:"pending-discovery",title:"Earlier stage",stage:"DISCOVERY"},
+      {job_key:"near-complete",title:"Near completion",stage:"FINAL_VERIFICATION"},
+    ],NOW);
+    assert.equal(claimNextJob(f.db,"mac",BBC_COORDINATOR_WORKFLOW.workflow_id,30_000,NOW)?.job_key,"near-complete");
+  }finally{f.close();}
+});
+
+test("checkpoint RETRYABLE is bounded and REVIEW_REQUIRED jobs stay isolated from later claims",()=>{
+  const f=fixture();try{
+    registerWorkflow(f.db,BBC_COORDINATOR_WORKFLOW,NOW);
+    issueWorker(f.db,worker("mac",["bbc.pipeline"]),NOW);
+    createJobs(f.db,BBC_COORDINATOR_WORKFLOW.workflow_id,[
+      {job_key:"needs-review",title:"Hold for evidence",stage:"DISCOVERY",max_attempts:1},
+      {job_key:"next-video",title:"Continue batch",stage:"DISCOVERY",max_attempts:1},
+    ],NOW);
+    const first=claimNextJob(f.db,"mac",BBC_COORDINATOR_WORKFLOW.workflow_id,30_000,NOW)!;
+    const review=reportCheckpoint(f.db,first.job_id,{worker_id:"mac",fencing_token:first.fencing_token},{stage:first.stage,status:"REVIEW_REQUIRED",checkpoint:{quality_convergence:{unresolved:[{severity:"P1",cue:4,reason:"name spelling unconfirmed"}]}}},NOW+1);
+    assert.equal(review.status,"REVIEW_REQUIRED");assert.equal(review.lease_owner,null);
+    const next=claimNextJob(f.db,"mac",BBC_COORDINATOR_WORKFLOW.workflow_id,30_000,NOW+2)!;
+    assert.notEqual(next.job_id,first.job_id);
+    const failed=reportCheckpoint(f.db,next.job_id,{worker_id:"mac",fencing_token:next.fencing_token},{stage:next.stage,status:"RETRYABLE"},NOW+3);
+    assert.equal(failed.status,"FAILED");assert.equal(failed.lease_owner,null);
+  }finally{f.close();}
+});
+
 test("expired lease is recovered using coordinator time and rejects the stale worker",()=>{
   const f=fixture();try{
     issueWorker(f.db,worker("mac"),NOW);issueWorker(f.db,worker("windows"),NOW);createJobs(f.db,WORKFLOW.workflow_id,[{job_key:"bbc-video-002",title:"BBC video"}],NOW);

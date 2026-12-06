@@ -10,10 +10,13 @@ import { configureBbcFirebaseOwner, publishBbcArtifacts, syncBbcJobToFirebase } 
 
 const scratch = await mkdtemp(join(tmpdir(), "bbc-firebase-sync-"));
 const previousData = process.env.CODEPILOT_DATA_DIR;
-before(() => { process.env.CODEPILOT_DATA_DIR = scratch; });
+const previousLibrary = process.env.BBC_LIBRARY_DIRECTORY;
+before(() => { process.env.CODEPILOT_DATA_DIR = scratch; process.env.BBC_LIBRARY_DIRECTORY = scratch; });
 after(async () => {
   if (previousData === undefined) delete process.env.CODEPILOT_DATA_DIR;
   else process.env.CODEPILOT_DATA_DIR = previousData;
+  if (previousLibrary === undefined) delete process.env.BBC_LIBRARY_DIRECTORY;
+  else process.env.BBC_LIBRARY_DIRECTORY = previousLibrary;
   await rm(scratch, { recursive: true, force: true });
 });
 
@@ -28,7 +31,8 @@ test("Owner configuration stores one explicit UID privately and no credentials",
   const path = join(scratch, "firebase-owner.json");
   const contents = await readFile(path, "utf8");
   assert.deepEqual(JSON.parse(contents), { owner_uid: "configured-owner-uid" });
-  assert.equal((await stat(path)).mode & 0o777, 0o600);
+  if (process.platform !== "win32") assert.equal((await stat(path)).mode & 0o777, 0o600);
+  else assert.ok((await stat(path)).isFile());
   assert.throws(() => configureBbcFirebaseOwner({ owner_uid: "../another-owner" }), /CONFIG_INVALID/);
 });
 

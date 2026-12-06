@@ -5,7 +5,22 @@ import { createReadStream, mkdtempSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { downloadArtifactRemote } from "./bbc-client.js";
+import { downloadArtifactRemote, listRemote, resolveBbcArtifactRoot } from "./bbc-client.js";
+
+test("Coordinator artifact root resolves consistently without BBC_LIBRARY_DIRECTORY on Windows and macOS",()=>{
+  const explicit=join(tmpdir(),"bbc-central-artifacts");
+  assert.equal(resolveBbcArtifactRoot({BBC_WORKFLOW_ARTIFACT_DIRECTORY:explicit,BBC_LIBRARY_DIRECTORY:""},tmpdir()),explicit);
+  assert.equal(resolveBbcArtifactRoot({BBC_LIBRARY_DIRECTORY:""},tmpdir()),join(tmpdir(),".bbc-workflow-artifacts"));
+});
+
+test("worker status supports Coordinator pagination for exact batch counts",async t=>{
+  let requestPath="";
+  const server=createServer((request,response)=>{requestPath=request.url??"";response.writeHead(200,{"content-type":"application/json"}).end(JSON.stringify({jobs:[]}));});
+  await new Promise<void>(resolve=>server.listen(0,"127.0.0.1",resolve));t.after(()=>server.close());
+  const address=server.address();assert.ok(address&&typeof address!=="string");
+  const result=await listRemote({baseUrl:`http://127.0.0.1:${address.port}`,workerId:"worker",token:"worker-token",timeoutMs:1000},200,500);
+  assert.match(requestPath,/limit=200&offset=500/);assert.equal(result.offset,500);assert.equal(result.next_offset,null);
+});
 
 test("downloadArtifactRemote streams and verifies artifacts larger than 20 MiB", async t => {
   const directory=mkdtempSync(join(tmpdir(),"bbc-artifact-download-")),content=Buffer.alloc(21*1024*1024,0x61),size=content.length;

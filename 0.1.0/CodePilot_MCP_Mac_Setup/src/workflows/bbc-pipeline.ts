@@ -12,7 +12,7 @@ import { validateBbcArtifacts } from "./bbc-quality.js";
 import { configureBbcFirebaseOwner, syncBbcJobToFirebase } from "./bbc-firebase-sync.js";
 import { getDataDirectory } from "../storage.js";
 import { requireProjectWriteAccess } from "../workspace/registry.js";
-import { capabilityRemote, checkpointRemote, claimRemote, coordinatorJobMatchesVideo, discoverRemote, downloadArtifactRemote, getRemoteJob, hashCanonical, listArtifactsRemote, listQualityReceiptsRemote, listRemote, preparePublicationRemote, publicationStatusRemote, recoverRemote, releaseRemote, remoteConfig, renewRemote, runRemote, submitReceiptRemote, uploadArtifactRemote } from "../coordinator/bbc-client.js";
+import { capabilityRemote, checkpointRemote, claimRemote, coordinatorJobMatchesVideo, discoverRemote, downloadArtifactRemote, getRemoteJob, hashCanonical, listArtifactsRemote, listQualityReceiptsRemote, listRemote, preparePublicationRemote, publicationStatusRemote, recoverRemote, releaseRemote, remoteConfig, renewRemote, resolveBbcArtifactRoot, runRemote, submitReceiptRemote, uploadArtifactRemote } from "../coordinator/bbc-client.js";
 
 export const BBC_STAGES = ["DISCOVERY", "DOWNLOAD", "CLASSIFICATION", "TRANSCRIPTION", "SUBTITLE_GENERATION", "SUBTITLE_REVIEW", "LEARNING_CONTENT_GENERATION", "CONTENT_VALIDATION", "LOCAL_PUBLICATION", "FIREBASE_SYNCHRONIZATION", "FINAL_VERIFICATION"] as const;
 export type BbcStage = typeof BBC_STAGES[number];
@@ -445,6 +445,17 @@ function existsNonemptyFile(path: string): boolean {
   try { const info = statSync(path); return info.isFile() && info.size > 0; } catch { return false; }
 }
 
+export function coordinatorValidationHashes(checkpoint:Record<string,unknown>,provided:{media?:string;subtitle?:string;learning_content?:string}={}) {
+  const saved=checkpoint.hashes&&typeof checkpoint.hashes==="object"&&!Array.isArray(checkpoint.hashes)?checkpoint.hashes as Record<string,unknown>:{};
+  const result={media:saved.media,subtitle:saved.subtitle,learning_content:saved.learning_content};
+  for(const key of ["media","subtitle","learning_content"] as const){
+    const value=result[key];
+    if(typeof value!=="string"||!/^[a-f0-9]{64}$/i.test(value))throw new Error("BBC_COORDINATOR_CHECKPOINT_HASHES_REQUIRED");
+    if(provided[key]&&provided[key]!.toLowerCase()!==value.toLowerCase())throw new Error("BBC_COORDINATOR_CHECKPOINT_HASH_MISMATCH");
+  }
+  return result as {media:string;subtitle:string;learning_content:string};
+}
+
 export function registerBbcPipeline(server: McpServer) {
   server.registerTool("bbc_news_pipeline", {
     title: "BBC News Pipeline / BBC 流程",
@@ -461,7 +472,7 @@ export function registerBbcPipeline(server: McpServer) {
       idempotency_key: z.string().optional(), manifest_hash: z.string().optional(), publication_id: z.string().optional(),
       stage_status: z.enum(BBC_JOB_STATUSES).optional(), patch: z.record(z.string(), z.unknown()).optional(),
       checkpoint: z.record(z.string(), z.unknown()).optional(), limit: z.number().int().min(1).max(500).default(50),
-      owner_uid: z.string().optional(), maintenance_generation: z.string().optional(),
+      owner_uid: z.string().optional(), maintenance_generation: z.string().optional(), offset: z.number().int().min(0).default(0),
     }),
   }, async input => {
     await requireProjectWriteAccess(input.project_id);
@@ -507,10 +518,10 @@ export function registerBbcPipeline(server: McpServer) {
       if(input.action==="configure-owner")throw new Error("BBC_COORDINATOR_PUBLISHER_OWNS_FIREBASE_CONFIGURATION");
       if(input.action==="run"){const result=await runRemote(coordinator,Math.min(input.limit,200),input.video_id);const skillUrl=new URL("../../skills/bbc-news-pipeline/SKILL.md",import.meta.url);const {readFile}=await import("node:fs/promises");const skill=await readFile(skillUrl,"utf8");return {content:[{type:"text" as const,text:`${JSON.stringify(result)}\n\n${skill}`}],structuredContent:{...result,skill}};}
       if(input.action==="discover"){if(bbcDrainStatus().enabled)throw new Error("BBC_MAINTENANCE_DRAINING");const result=await discoverRemote(coordinator,Math.min(input.limit,200));return {content:[{type:"text" as const,text:JSON.stringify(result)}],structuredContent:result};}
-      if(input.action==="status"){const result={...(await listRemote(coordinator,input.limit)),maintenance:bbcDrainStatus()};return {content:[{type:"text" as const,text:JSON.stringify(result)}],structuredContent:result};}
+      if(input.action==="status"){const result={...(await listRemote(coordinator,input.limit,input.offset)),maintenance:bbcDrainStatus()};return {content:[{type:"text" as const,text:JSON.stringify(result)}],structuredContent:result};}
       if(input.action==="recover"){const result=await recoverRemote(coordinator);return {content:[{type:"text" as const,text:JSON.stringify(result)}],structuredContent:result};}
       if(input.action==="capabilities"){if(!input.capabilities)throw new Error("BBC_COORDINATOR_CAPABILITIES_REQUIRED");const result=await capabilityRemote(coordinator,input.capabilities);return {content:[{type:"text" as const,text:JSON.stringify(result)}],structuredContent:result};}
-      if(input.action==="validate"){if(!input.video_id||!input.coordinator_job_id||!input.fencing_token||!input.media_path||!input.subtitle_path||!input.learning_content_path)throw new Error("BBC_COORDINATOR_VALIDATION_FIELDS_REQUIRED");const remote=await getRemoteJob(coordinator,input.coordinator_job_id,input.fencing_token),remoteJob=remote.job;if(remoteJob.status!=="RUNNING"||remoteJob.lease_owner!==coordinator.workerId||remoteJob.stage!=="CONTENT_VALIDATION"||typeof remoteJob.job_key!=="string"||!coordinatorJobMatchesVideo(remoteJob.job_key,input.video_id))throw new Error("BBC_COORDINATOR_CONTENT_VALIDATION_STAGE_REQUIRED");const checkpointData=remoteJob.checkpoint as Record<string,unknown>,nonEnglish=Array.isArray(checkpointData.non_english_cue_indexes)?checkpointData.non_english_cue_indexes.filter(Number.isSafeInteger) as number[]:[];const checkpoint=await validateBbcArtifacts({video_id:input.video_id,media_path:input.media_path,subtitle_path:input.subtitle_path,learning_content_path:input.learning_content_path,media_hash:input.media_hash??null,subtitle_hash:input.subtitle_hash??null,learning_content_hash:input.learning_content_hash??null,non_english_cues:nonEnglish});if(checkpoint.ok){const dependencyHash=hashCanonical(checkpoint.hashes);const payload={...checkpoint,validator_version:"bbc-quality-v1",validated_at:new Date().toISOString()};const receipt=await submitReceiptRemote(coordinator,input.coordinator_job_id,input.fencing_token,{receiptType:"content_validation",receiptSha256:hashCanonical(payload),dependencyHash,validatorVersion:"bbc-quality-v1",payload});const result={...checkpoint,receipt};return {content:[{type:"text" as const,text:JSON.stringify(result)}],structuredContent:result};}return {content:[{type:"text" as const,text:JSON.stringify(checkpoint)}],structuredContent:checkpoint};}
+      if(input.action==="validate"){if(!input.video_id||!input.coordinator_job_id||!input.fencing_token||!input.media_path||!input.subtitle_path||!input.learning_content_path)throw new Error("BBC_COORDINATOR_VALIDATION_FIELDS_REQUIRED");const remote=await getRemoteJob(coordinator,input.coordinator_job_id,input.fencing_token),remoteJob=remote.job;if(remoteJob.status!=="RUNNING"||remoteJob.lease_owner!==coordinator.workerId||remoteJob.stage!=="CONTENT_VALIDATION"||typeof remoteJob.job_key!=="string"||!coordinatorJobMatchesVideo(remoteJob.job_key,input.video_id))throw new Error("BBC_COORDINATOR_CONTENT_VALIDATION_STAGE_REQUIRED");const checkpointData=remoteJob.checkpoint as Record<string,unknown>,hashes=coordinatorValidationHashes(checkpointData,{...(input.media_hash?{media:input.media_hash}:{}),...(input.subtitle_hash?{subtitle:input.subtitle_hash}:{}),...(input.learning_content_hash?{learning_content:input.learning_content_hash}:{})}),nonEnglish=Array.isArray(checkpointData.non_english_cue_indexes)?checkpointData.non_english_cue_indexes.filter(Number.isSafeInteger) as number[]:[];const checkpoint=await validateBbcArtifacts({video_id:input.video_id,media_path:input.media_path,subtitle_path:input.subtitle_path,learning_content_path:input.learning_content_path,media_hash:hashes.media,subtitle_hash:hashes.subtitle,learning_content_hash:hashes.learning_content,non_english_cues:nonEnglish,library_root:resolveBbcArtifactRoot()});if(checkpoint.ok){const dependencyHash=hashCanonical(checkpoint.hashes);const payload={...checkpoint,validator_version:"bbc-quality-v1",validated_at:new Date().toISOString()};const receipt=await submitReceiptRemote(coordinator,input.coordinator_job_id,input.fencing_token,{receiptType:"content_validation",receiptSha256:hashCanonical(payload),dependencyHash,validatorVersion:"bbc-quality-v1",payload});const result={...checkpoint,receipt};return {content:[{type:"text" as const,text:JSON.stringify(result)}],structuredContent:result};}return {content:[{type:"text" as const,text:JSON.stringify(checkpoint)}],structuredContent:checkpoint};}
       if(input.action==="sync")throw new Error("BBC_COORDINATOR_FIREBASE_PUBLISHER_NOT_AVAILABLE");
       if(input.action==="claim"){const result=await runRemote(coordinator,Math.min(input.limit,200),input.video_id);return {content:[{type:"text" as const,text:JSON.stringify(result)}],structuredContent:result};}
       if(input.action==="heartbeat"||input.action==="release"){if(!jobId||!token)throw new Error("BBC_COORDINATOR_LEASE_FIELDS_REQUIRED");const result=input.action==="heartbeat"?await renewRemote(coordinator,jobId,token):await releaseRemote(coordinator,jobId,token);return {content:[{type:"text" as const,text:JSON.stringify(result)}],structuredContent:result};}
