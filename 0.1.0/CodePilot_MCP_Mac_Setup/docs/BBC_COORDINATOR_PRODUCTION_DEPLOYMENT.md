@@ -27,11 +27,11 @@ node scripts/deploy-coordinator-production.mjs `
 1. 驗證現有 image、容器和 prebuilt-image Compose 設定；保存非 Coordinator 容器清單及 SQLite/Artifacts 掛載資訊。
 2. 建置目標 image，接著透過容器內受控 Admin API 啟用 Maintenance。
 3. 等待 `drained=true` 且 running count 為零。逾時時停止部署並保持 Maintenance，讓有效租約完成；不得強制終止工作。
-4. 將舊 image tag 寫入受限權限的回滾紀錄，呼叫既有 `backup-coordinator.sh` 建立 SQLite 與完整 Artifacts 備份。
+4. 將舊 image tag 寫入受限權限的回滾紀錄，先確認備份檔案系統至少有 5 GiB 可用，再把既有 `backup-coordinator.sh` 的暫存放在 `/opt/migration/backups/workflow-coordinator-production/.tmp`，建立 SQLite 與完整 Artifacts 備份。暫存不使用小容量 `/tmp` tmpfs。
 5. 原子更新正式 `.env` 中唯一的 Coordinator image tag，只對目標服務執行 `compose up -d --no-deps --no-build --pull never --force-recreate`。沒有 `down` 或刪除 volumes 的步驟。
 6. 驗證 `/healthz`、`/readyz` 的 schema v3、執行 image 的 commit label、掛載不變及其他容器 ID 不變，再以相同 generation 關閉 Maintenance。
 7. 更新後驗收失敗時，恢復保存的 image tag，只重建 Coordinator，驗證 ready 與掛載後才關閉 Maintenance。若安全回滾驗證失敗，保持 Maintenance 並停止，不碰資料卷或其他服務。
 
-Maintenance 狀態與部署鎖可讓相同 commit 的操作安全重跑；若 Maintenance 原本由其他管理者啟用，或狀態與本次部署不符，入口會拒絕接管。SQLite 與 Artifacts named volumes 由既有 Compose 定義保留，備份目錄為 `/opt/migration/backups/workflow-coordinator-production`。
+Maintenance 狀態與部署鎖可讓部署安全重跑；備份或建置失敗後，只有在原 generation 仍有效、正式容器仍使用保存的舊 image、Compose 只指向舊版或本次目標時才可續跑。若 Maintenance 原本由其他管理者啟用或狀態不符，入口會拒絕接管。SQLite 與 Artifacts named volumes 由既有 Compose 定義保留，備份目錄為 `/opt/migration/backups/workflow-coordinator-production`。
 
 部署完成只證明 Coordinator image 與服務健康，不代表 BBC Pipeline 已端到端完成。仍須由已授權 Windows Worker 接續中央租約，完成原生 ELP 驗證、server-owned Firebase 發布與讀回、Coordinator `COMPLETED` 及 CSV 投影驗收。

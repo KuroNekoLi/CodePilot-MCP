@@ -110,9 +110,14 @@ already_enabled="$(python3 -c 'import json,sys;print("yes" if json.loads(sys.arg
 if [[ "$already_enabled" == yes ]]; then
   [[ -f "$state_file" ]] || die "Maintenance is already enabled without a deployment state; refusing to take ownership"
   read -r state_commit generation state_old_image < "$state_file"
-  [[ "$state_commit" == "$commit" && -n "$generation" && "$generation" == "$(python3 -c 'import json,sys;print(json.loads(sys.argv[1]).get("generation", ""))' "$maintenance")" ]] || die "Existing maintenance state does not match this deployment"
-  [[ "$state_old_image" == "$(cat "$rollback_file" 2>/dev/null || printf '%s' "$state_old_image")" ]] || die "Rollback image record is inconsistent"
-  [[ "$old_image" == "$state_old_image" || "$old_image" == "$image" ]] || die "Current image is neither the saved rollback image nor the target"
+  [[ -n "$generation" && "$generation" == "$(python3 -c 'import json,sys;print(json.loads(sys.argv[1]).get("generation", ""))' "$maintenance")" ]] || die "Existing maintenance generation does not match deployment state"
+  [[ "$old_image" == "$state_old_image" || "$old_image" == "$image" ]] || die "Current image is neither the saved rollback image nor this target"
+  [[ "$configured_image" == "$state_old_image" || "$configured_image" == "$image" ]] || die "Compose image does not match the saved rollback image or this target"
+  if [[ -f "$rollback_file" ]]; then [[ "$state_old_image" == "$(cat "$rollback_file")" ]] || die "Rollback image record is inconsistent"; fi
+  # Resume a prior failed backup/build attempt only while production still runs
+  # the saved rollback image. The fenced Maintenance generation remains owned.
+  printf '%s %s %s\n' "$commit" "$generation" "$state_old_image" > "$state_file"
+  chmod 600 "$state_file"
   old_image="$state_old_image"
 else
   maintenance="$(maintenance_set true)"
@@ -150,8 +155,13 @@ trap on_error ERR
 wait_drained
 printf '%s\n' "$old_image" > "$rollback_file"
 chmod 600 "$rollback_file"
+backup_tmp=/opt/migration/backups/workflow-coordinator-production/.tmp
+install -d -m 700 "$backup_tmp"
+available_bytes="$(df -PB1 "$backup_tmp" | awk 'NR==2 {print $4}')"
+[[ "$available_bytes" =~ ^[0-9]+$ ]] && (( available_bytes >= 5 * 1024 * 1024 * 1024 )) || die "Insufficient filesystem space for consistent Coordinator backup"
 COORDINATOR_CONTAINER_NAME="$container" \
 COORDINATOR_BACKUP_DIR=/opt/migration/backups/workflow-coordinator-production \
+TMPDIR="$backup_tmp" \
   bash "$base/backup-coordinator.sh"
 set_env_image "$image"
 updated=1
