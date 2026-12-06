@@ -5,6 +5,7 @@ import { chmodSync, closeSync, lstatSync, mkdirSync, openSync, readFileSync, rea
 import { resolve } from "node:path";
 import { execFileSync } from "node:child_process";
 import { z } from "zod";
+import { bbcPreflight } from "./bbc-preflight.js";
 import { validateBbcArtifacts } from "./bbc-quality.js";
 import { configureBbcFirebaseOwner, syncBbcJobToFirebase } from "./bbc-firebase-sync.js";
 import { getDataDirectory } from "../storage.js";
@@ -445,11 +446,11 @@ function existsNonemptyFile(path: string): boolean {
 export function registerBbcPipeline(server: McpServer) {
   server.registerTool("bbc_news_pipeline", {
     title: "BBC News Pipeline / BBC 流程",
-    description: "Call FIRST for 執行 BBC 流程、BBC 同步與相關驗收。When BBC_WORKFLOW_COORDINATOR_URL is configured, the VPS Coordinator is the sole task, lease, checkpoint and publication authority; requests fail closed if it is unreachable and never fall back to the Mac ledger. Use publication-prepare/status for the fenced server-owned Firebase Publisher and never publish directly from a Worker in Coordinator mode. Maintenance Mode blocks new claims; existing workers may checkpoint, heartbeat and release. Local maintenance, release and recover-stage retain their guarded behavior. Without Coordinator configuration, the existing local workflow remains available. The BBC Skill delegates DOWNLOAD work to youtube_download_workflow.",
+    description: "Call FIRST for 執行 BBC 流程、BBC 同步與相關驗收。For first use call action=preflight, then follow its platform guide and next_actions. Never start Legacy unless explicitly configured. The VPS Coordinator is the sole task, lease, checkpoint and publication authority; requests fail closed if it is unreachable and never fall back to the Mac ledger. Use publication-prepare/status for the fenced server-owned Firebase Publisher and never publish directly from a Worker in Coordinator mode. Maintenance Mode blocks new claims; existing workers may checkpoint, heartbeat and release. Local maintenance, release and recover-stage retain their guarded behavior. Without central configuration return SETUP_REQUIRED; do not create a local BBC ledger. The BBC Skill delegates DOWNLOAD work to youtube_download_workflow.",
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
     inputSchema: z.object({
       project_id: z.string().min(1).max(100),
-      action: z.enum(["run", "skill", "status", "discover", "validate", "configure-owner", "sync", "claim", "heartbeat", "recover", "recover-stage", "checkpoint", "advance", "release", "capabilities", "artifact-upload", "artifact-download", "artifact-list", "quality-receipt", "publication-prepare", "publication-status", "maintenance-enter", "maintenance-exit", "drain-status"]).default("run"),
+      action: z.enum(["run", "skill", "preflight", "status", "discover", "validate", "configure-owner", "sync", "claim", "heartbeat", "recover", "recover-stage", "checkpoint", "advance", "release", "capabilities", "artifact-upload", "artifact-download", "artifact-list", "quality-receipt", "publication-prepare", "publication-status", "maintenance-enter", "maintenance-exit", "drain-status"]).default("run"),
       video_id: z.string().optional(), worker_id: z.string().optional(), stage: z.enum([...BBC_STAGES, "NATIVE_VALIDATION"]).optional(),
       coordinator_job_id: z.string().optional(), fencing_token: z.number().int().positive().optional(), capabilities: z.array(z.string()).optional(),
       artifact_path: z.string().optional(), artifact_sha256: z.string().optional(), artifact_type: z.string().optional(), schema_version: z.string().optional(), validator_version: z.string().optional(), dependency_hash: z.string().optional(),
@@ -466,12 +467,23 @@ export function registerBbcPipeline(server: McpServer) {
       const result = input.action === "drain-status" ? bbcDrainStatus() : setBbcMaintenance(input.action === "maintenance-enter", input.maintenance_generation);
       return { content: [{ type: "text" as const, text: JSON.stringify(result) }], structuredContent: result };
     }
+    if(input.action==="skill"){
+      const {readFile}=await import("node:fs/promises");
+      const legacy=process.env.BBC_WORKFLOW_MODE==="legacy"&&!process.env.BBC_WORKFLOW_COORDINATOR_URL&&process.env.BBC_WORKFLOW_REQUIRE_COORDINATOR!=="1";
+      const skill=await readFile(new URL(legacy?"../../skills/bbc-news-pipeline/LEGACY.md":"../../skills/bbc-news-pipeline/SKILL.md",import.meta.url),"utf8");
+      return {content:[{type:"text" as const,text:skill}],structuredContent:{name:"bbc-news-pipeline",version:"0.2.0",instructions:skill}};
+    }
+    if(["preflight","run","claim","discover","status"].includes(input.action)){
+      const preflight=await bbcPreflight();
+      if(input.action==="preflight" || (preflight.status!=="READY" && (input.action!=="status" || preflight.status!=="SETUP_REQUIRED" || !("schema_version" in preflight)))){
+        return {content:[{type:"text" as const,text:JSON.stringify(preflight)}],structuredContent:preflight};
+      }
+    }
     const coordinator = remoteConfig();
     if (coordinator && bbcDrainStatus().enabled && ["run", "claim", "discover"].includes(input.action)) throw new Error("BBC_MAINTENANCE_DRAINING");
     if(coordinator){
       const jobId=input.coordinator_job_id,token=input.fencing_token;
-      if(input.action==="skill"){const skillUrl=new URL("../../skills/bbc-news-pipeline/SKILL.md",import.meta.url);const {readFile}=await import("node:fs/promises");const skill=await readFile(skillUrl,"utf8");return {content:[{type:"text" as const,text:skill}],structuredContent:{name:"bbc-news-pipeline",version:"0.1.0",instructions:skill}};}
-      if(input.action==="configure-owner"){if(!input.owner_uid)throw new Error("BBC_FIREBASE_OWNER_CONFIG_FIELDS_REQUIRED");const result=configureBbcFirebaseOwner({owner_uid:input.owner_uid});return {content:[{type:"text" as const,text:JSON.stringify(result)}],structuredContent:result};}
+      if(input.action==="configure-owner")throw new Error("BBC_COORDINATOR_PUBLISHER_OWNS_FIREBASE_CONFIGURATION");
       if(input.action==="run"){const result=await runRemote(coordinator,Math.min(input.limit,200),input.video_id);const skillUrl=new URL("../../skills/bbc-news-pipeline/SKILL.md",import.meta.url);const {readFile}=await import("node:fs/promises");const skill=await readFile(skillUrl,"utf8");return {content:[{type:"text" as const,text:`${JSON.stringify(result)}\n\n${skill}`}],structuredContent:{...result,skill}};}
       if(input.action==="discover"){if(bbcDrainStatus().enabled)throw new Error("BBC_MAINTENANCE_DRAINING");const result=await discoverRemote(coordinator,Math.min(input.limit,200));return {content:[{type:"text" as const,text:JSON.stringify(result)}],structuredContent:result};}
       if(input.action==="status"){const result={...(await listRemote(coordinator,input.limit)),maintenance:bbcDrainStatus()};return {content:[{type:"text" as const,text:JSON.stringify(result)}],structuredContent:result};}
@@ -537,7 +549,7 @@ export function registerBbcPipeline(server: McpServer) {
       const result = { recovered_jobs, listed: discovery.listed, new_video_ids: discovery.new_video_ids, legacy_incomplete_count: discovery.history_video_ids.length,
         pending_count: discovery.pending_jobs.length, status_counts: counts, pending_jobs: discovery.pending_jobs.slice(0, 25).map(job => ({video_id:job.video_id,title:job.title,current_stage:job.current_stage,stage_status:job.stage_status})),
         truncated: discovery.pending_jobs.length > 25, listing_source: discovery.listing_source };
-      const skillUrl = new URL("../../skills/bbc-news-pipeline/SKILL.md", import.meta.url);
+      const skillUrl = new URL("../../skills/bbc-news-pipeline/LEGACY.md", import.meta.url);
       const { readFile } = await import("node:fs/promises"); const skill = await readFile(skillUrl, "utf8");
       return { content: [{ type: "text" as const, text: `${JSON.stringify(result)}\n\n${skill}` }], structuredContent: { ...result, skill } };
     }
@@ -578,7 +590,7 @@ export function registerBbcPipeline(server: McpServer) {
       if (!input.video_id || !input.worker_id) throw new Error("BBC_HEARTBEAT_FIELDS_REQUIRED");
       const result = heartbeatBbcJob(input.video_id, input.worker_id); return { content: [{ type: "text" as const, text: JSON.stringify(result) }], structuredContent: result };
     }
-    const skillUrl = new URL("../../skills/bbc-news-pipeline/SKILL.md", import.meta.url);
+    const skillUrl = new URL("../../skills/bbc-news-pipeline/LEGACY.md", import.meta.url);
     const { readFile } = await import("node:fs/promises"); const skill = await readFile(skillUrl, "utf8");
     return { content: [{ type: "text" as const, text: skill }], structuredContent: { name: "bbc-news-pipeline", version: "0.1.0", path: skillUrl.pathname, instructions: skill } };
   });

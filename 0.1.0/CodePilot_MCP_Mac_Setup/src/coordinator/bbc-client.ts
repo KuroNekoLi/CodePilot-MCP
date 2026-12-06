@@ -24,13 +24,13 @@ export type RemoteConfig = { baseUrl: string; workerId: string; token: string; t
 export function remoteConfig(env: NodeJS.ProcessEnv = process.env): RemoteConfig | null {
   const base = env.BBC_WORKFLOW_COORDINATOR_URL?.trim();
   if (!base) {
-    if (env.BBC_WORKFLOW_REQUIRE_COORDINATOR === "1") throw new Error("BBC_COORDINATOR_CONFIGURATION_REQUIRED");
-    return null;
+    if (env.BBC_WORKFLOW_MODE === "legacy" && env.BBC_WORKFLOW_REQUIRE_COORDINATOR !== "1") return null;
+    throw new Error("BBC_COORDINATOR_CONFIGURATION_REQUIRED");
   }
   const workerId = env.BBC_WORKFLOW_WORKER_ID?.trim(), token = env.BBC_WORKFLOW_WORKER_TOKEN?.trim();
   if (!workerId || !token) throw new Error("BBC_COORDINATOR_WORKER_CREDENTIALS_REQUIRED");
   const url = new URL(base);
-  if (url.protocol !== "https:" && !["localhost", "127.0.0.1", "::1"].includes(url.hostname)) throw new Error("BBC_COORDINATOR_HTTPS_REQUIRED");
+  if (url.protocol !== "https:" && !(url.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname))) throw new Error("BBC_COORDINATOR_HTTPS_REQUIRED");
   if (url.username || url.password || url.search || url.hash) throw new Error("BBC_COORDINATOR_URL_INVALID");
   return { baseUrl: url.toString().replace(/\/$/, ""), workerId, token, timeoutMs: 20_000 };
 }
@@ -39,7 +39,7 @@ export async function coordinatorRequest<T>(config: RemoteConfig, path: string, 
   const controller = new AbortController(), timer = setTimeout(() => controller.abort(), config.timeoutMs);
   try {
     const response = await fetch(`${config.baseUrl}/api/v1${path}`, {
-      ...init, signal: controller.signal,
+      ...init, redirect: "error", signal: controller.signal,
       headers: { authorization: `Bearer ${config.token}`, accept: "application/json", ...(init.body ? { "content-type": "application/json" } : {}), ...(init.headers as Record<string,string> | undefined) },
     });
     const body = await response.text();

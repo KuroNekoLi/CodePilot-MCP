@@ -25,7 +25,9 @@ test("remote claims and validation match both current and prefixed historical Vi
 });
 
 test("production coordinator requirement fails closed when VPS URL is missing", () => {
-  assert.equal(remoteConfig({}), null);
+  assert.throws(() => remoteConfig({}), /BBC_COORDINATOR_CONFIGURATION_REQUIRED/);
+  assert.equal(remoteConfig({BBC_WORKFLOW_MODE:"legacy"}), null);
+  assert.throws(() => remoteConfig({BBC_WORKFLOW_MODE:"legacy",BBC_WORKFLOW_REQUIRE_COORDINATOR:"1"}), /BBC_COORDINATOR_CONFIGURATION_REQUIRED/);
   assert.throws(() => remoteConfig({ BBC_WORKFLOW_REQUIRE_COORDINATOR: "1" }), /BBC_COORDINATOR_CONFIGURATION_REQUIRED/);
   assert.throws(() => remoteConfig({ BBC_WORKFLOW_COORDINATOR_URL: "http://127.0.0.1:18092", BBC_WORKFLOW_REQUIRE_COORDINATOR: "1" }), /BBC_COORDINATOR_WORKER_CREDENTIALS_REQUIRED/);
 });

@@ -1,6 +1,7 @@
 param(
     [Parameter(Mandatory = $true)][ValidateSet('save', 'load')][string]$Action,
-    [Parameter(Mandatory = $true)][ValidatePattern('^(postman|boa-gbp|bbc-worker|tunnel_[a-z0-9_]{16,80})$')][string]$SecretId
+    [Parameter(Mandatory = $true)][ValidatePattern('^(postman|boa-gbp|bbc-worker|tunnel_[a-z0-9_]{16,80})$')][string]$SecretId,
+    [Parameter(Mandatory = $false, ValueFromPipeline = $true)][System.Security.SecureString]$ProvisionedWorkerCredential
 )
 $ErrorActionPreference = 'Stop'
 $secureValue = $null
@@ -10,7 +11,12 @@ $secretRoot = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) '
 $secretPath = Join-Path $secretRoot ($SecretId + '.xml')
 try {
     if ($Action -eq 'save') {
-        $secureValue = Read-Host "$SecretId API key (hidden; saved with Windows current-user DPAPI)" -AsSecureString
+        if ($null -ne $ProvisionedWorkerCredential) {
+            if ($SecretId -ne 'bbc-worker') { throw 'Provisioned credential input is restricted to BBC Worker enrollment.' }
+            $secureValue = $ProvisionedWorkerCredential.Copy()
+        } else {
+            $secureValue = Read-Host "$SecretId API key (hidden; saved with Windows current-user DPAPI)" -AsSecureString
+        }
         $stage = 'validate secure input'
         if ($secureValue.Length -eq 0) { throw 'No key was entered.' }
         $stage = 'prepare secure storage'

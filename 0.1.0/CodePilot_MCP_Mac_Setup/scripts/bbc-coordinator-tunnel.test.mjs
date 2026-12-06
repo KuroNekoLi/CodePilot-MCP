@@ -36,3 +36,12 @@ test('unhealthy managed child is replaced, only own child can be stopped', async
   assert.equal(starts, 2);
   assert.equal(stops, 2);
 });
+
+
+test('Windows supervisor uses Windows absolute paths, NUL config and loopback forwarding', () => {
+  const args=tunnelArgs({host:'worker@example.com',key:'C:/Users/test user/.ssh/bbc',platform:'win32'});
+  assert.equal(args[1],'NUL');
+  assert.ok(args.includes('C:/Users/test user/.ssh/bbc'));
+  assert.ok(args.includes('127.0.0.1:18092:127.0.0.1:18092'));
+  assert.throws(()=>tunnelArgs({host:'worker@example.com',key:'relative',platform:'win32'}));
+});

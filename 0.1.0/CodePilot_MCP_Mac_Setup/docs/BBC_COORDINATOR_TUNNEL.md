@@ -12,3 +12,7 @@ The Gateway startup check reports readiness to stderr; BBC requests still use th
 
 Check: launchctl print gui/$(id -u)/com.codepilot.bbc-coordinator-tunnel
 Remove during a safe drain window: launchctl bootout gui/$(id -u)/com.codepilot.bbc-coordinator-tunnel, then remove the matching plist under ~/Library/LaunchAgents.
+
+
+## First-run onboarding
+Call BBC action=preflight before claiming. Use the common provisioning instructions in [Windows BBC Sync Guide](WINDOWS_BBC_SYNC_GUIDE.md), substituting macOS Keychain, the existing independent macOS SSH identity, and the LaunchAgent above. Configure the central URL, Worker ID, REQUIRE_COORDINATOR=1, absolute Artifact cache and actual local tool paths. Never transfer a Mac private key or token to another device. If unconfigured, the normal BBC workflow returns SETUP_REQUIRED rather than creating a local ledger. Native validation and model execution still require actual evidence.

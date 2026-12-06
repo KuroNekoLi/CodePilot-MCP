@@ -25,7 +25,7 @@
     "test:all": "npm run build && node scripts/test-all.mjs",
     "test:youtube-download": "python3 skills/youtube-download/test_workflow.py",
     "test:learning-content": "python3 skills/learning-content/test_workflow.py",
-    "test:bbc-pipeline": "npm run build && node --test --test-concurrency=1 dist/coordinator/bbc-client.test.js dist/workflows/bbc-pipeline.test.js dist/workflows/bbc-quality.test.js dist/workflows/bbc-firebase-sync.test.js",
+    "test:bbc-pipeline": "npm run build && node --test --test-concurrency=1 dist/coordinator/bbc-client.test.js dist/workflows/bbc-preflight.test.js dist/workflows/bbc-pipeline.test.js dist/workflows/bbc-quality.test.js dist/workflows/bbc-firebase-sync.test.js",
     "coordinator:start": "node dist/coordinator/main.js",
     "coordinator:bootstrap": "node scripts/bbc-coordinator-bootstrap.mjs",
     "coordinator:backup-db": "node dist/coordinator/backup-db.js",

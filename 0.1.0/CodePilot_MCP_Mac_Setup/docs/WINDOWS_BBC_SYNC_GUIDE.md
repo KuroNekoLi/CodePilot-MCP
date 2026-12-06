@@ -4,7 +4,7 @@
 
 ## 1. 安裝 Windows Runtime
 
-使用包含本文件與 BBC Worker 憑證修正的 CodePilot 版本（合併至 main 前使用對應分支）。參考 [共用安裝指引](CROSS_PLATFORM_SETUP.md) 與 [Windows Agent Setup Prompt](WINDOWS_AGENT_SETUP_PROMPT.md)，在 Windows 使用獨立的 OpenAI Secure MCP Tunnel、Runtime key、Connector，先完成 hello 及 ready 驗證。
+使用最新已驗收 main；先安全更新 Gateway 並刷新 Connector，確認工具有 action=preflight。參考 [共用安裝指引](CROSS_PLATFORM_SETUP.md) 與 [Windows Agent Setup Prompt](WINDOWS_AGENT_SETUP_PROMPT.md)，在 Windows 使用獨立的 OpenAI Secure MCP Tunnel、Runtime key、Connector，先完成 hello 及 ready 驗證。
 
 在專案的 `0.1.0/CodePilot_MCP_Mac_Setup` 目錄使用 Node.js 22+、Git、npm；確認 Windows OpenSSH Client、FFmpeg/ffprobe、yt-dlp、實際可用的 ASR 工具與模型、Python 及 ELP Kit/Native Validator。工具清單是本機能力偵測資訊，不是階段授權或品質收據。缺少必要工具時，保存 Checkpoint 並交回其他 Worker；不得偽造收據。
 
@@ -30,7 +30,7 @@ ssh.exe -N -T -i $Key -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChe
 Invoke-RestMethod http://127.0.0.1:18092/readyz
 ```
 
-必須回報 ready。此為連線健康檢查，不等於 Worker 已驗證。Windows 自動重連/登入啟動可日後用 Task Scheduler 實作，本次不宣稱已安裝。Mac LaunchAgent 不適用於 Windows。
+必須回報 ready。此為連線健康檢查，不等於 Worker 已驗證。Windows 可使用共用 Supervisor：完成公鑰核准、known_hosts 與 SSH 認證後，執行 node scripts/bbc-coordinator-tunnel.mjs install <user@host> <absolute-key-path> 18092。它透過目前登入使用者的 Task Scheduler 啟動並在執行期間自動重連；保留嚴格 host key 驗證。必須實機核對排程與 readyz，不視為已驗收。Mac LaunchAgent 不適用於 Windows。
 
 ## 3. 取得獨立中央 Worker Credential
 
@@ -73,7 +73,7 @@ Gateway 重啟後須保持中央配置；確認 process_running、healthy、read
 
 ## 5. 首次使用與驗收
 
-在 ChatGPT 選擇 CodePilot MCP - Windows，先要求查詢 BBC 中央狀態（`bbc_news_pipeline action=status`）。必須讀到 authority=vps-coordinator；中央不可用、未認證、Maintenance 中或 schema 過期就停止認領，修復連線後再接續。
+在 ChatGPT 選擇 CodePilot MCP - Windows，先呼叫 action=preflight，依回傳的 SETUP_REQUIRED / UPDATE_REQUIRED / BLOCKED 及 next_actions 修復；READY 後要求查詢 BBC 中央狀態（`bbc_news_pipeline action=status`）。必須讀到 authority=vps-coordinator；中央不可用、未認證、Maintenance 中或 schema 過期就停止認領，修復連線後再接續。
 
 確認無誤後，只需輸入「BBC 同步」。每次依 Coordinator 租約認領任務，下載共享 Artifact、驗證 SHA-256、沿用 Checkpoint、定期 Heartbeat，完成原音與字幕／教材語意複核、L5 和 ELP Native Validation。依既有 server-owned Publisher 發布並讀回 Firebase，再由中央更新 COMPLETED/CSV。
 
@@ -99,3 +99,9 @@ Gateway 重啟後須保持中央配置；確認 process_running、healthy、read
 VPS 管理者使用既有 Coordinator Admin API（Admin Token 僅留在受控終端）先 `GET /api/v1/admin/maintenance`，再 `POST /api/v1/admin/maintenance`，body 為 `{"enabled":true}`。此後新 Worker／Publisher 認領回 503 或空結果；已持有租約的 Worker 可續 Heartbeat、Checkpoint 並交回租約，已開始的 Publisher 可完成。重複讀取維護狀態，直到 `drained=true` 且 `running_count=0` 才更新服務。部署後以回傳的 `generation` 呼叫 `POST /api/v1/admin/maintenance`，body 為 `{"enabled":false,"generation":"<returned-generation>"}`。錯誤 generation 或仍有執行中的工作會被拒絕；不得直接改 SQLite。從 Coordinator schema v2 首次升級時，啟動會自動啟用持久 Safe Drain，避免新程式 ready 後立即接新工作；確認 `drained=true` 才用回傳 generation 開放認領。`action=maintenance-enter` 是本機暫停，不能替代這個中央 Safe Drain。
 
 正式驗收以實體 Windows 不依賴 Mac 歷史目錄的恢復、品質與遠端讀回證據為準；本文不代表該驗收已完成。
+
+## Preflight 與正式模式
+
+未設定中央時預設拒絕認領，不建立本機 BBC Ledger。只有明確設定 BBC_WORKFLOW_MODE=legacy、沒有中央 URL 且 REQUIRE_COORDINATOR 未啟用，才使用相容流程。
+
+PATH 不足時可在 Launcher env 設定 YT_DLP_PATH、FFMPEG_PATH、FFPROBE_PATH、PYTHON_PATH、BBC_WHISPER_PATH、BBC_WHISPER_MODEL、BBC_ELP_NATIVE_VALIDATOR。Native Validator 設為真正可執行的驗證入口（支援 --help），偵測結果不等於原生驗收。Whisper 模型須確認來源與相容性；缺少階段工具時保存 checkpoint 並交回。

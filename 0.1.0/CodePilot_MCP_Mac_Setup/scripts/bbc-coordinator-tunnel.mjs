@@ -1,7 +1,7 @@
 import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { isAbsolute, join, resolve } from 'node:path';
+import { isAbsolute, join, resolve, win32 } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 
@@ -15,14 +15,14 @@ export function coordinatorReadiness(env, execute = spawnSync) {
     const url = new URL(base);
     if (!['http:', 'https:'].includes(url.protocol) || (url.protocol === 'http:' && !['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname)) || url.username || url.password || url.search || url.hash) return 'unavailable';
     url.pathname = url.pathname.replace(/\/$/, '') + '/readyz';
-    const result = execute('/usr/bin/curl', ['--fail', '--silent', '--max-time', '3', '--noproxy', '*', url.href], { encoding: 'utf8', timeout: 4000, stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 8192 });
+    const result = execute(process.platform === 'win32' ? 'curl.exe' : '/usr/bin/curl', ['--fail', '--silent', '--max-time', '3', '--noproxy', '*', url.href], { encoding: 'utf8', timeout: 4000, stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 8192 });
     return result.status === 0 && JSON.parse(result.stdout).status === 'ready' ? 'ready' : 'unavailable';
   } catch { return 'unavailable'; }
 }
 
-export function tunnelArgs({ host, key, port = 18092 }) {
-  if (!/^[A-Za-z0-9_][A-Za-z0-9_.-]*@[A-Za-z0-9][A-Za-z0-9.-]*$/.test(host || '') || !isAbsolute(key || '') || /[\r\n\0]/.test(key) || !Number.isInteger(port) || port < 1024 || port > 65535) throw new Error('Invalid Coordinator SSH configuration.');
-  return ['-F', '/dev/null', '-N', '-T', '-i', key, '-o', 'BatchMode=yes', '-o', 'IdentitiesOnly=yes', '-o', 'StrictHostKeyChecking=yes', '-o', 'ExitOnForwardFailure=yes', '-o', 'ConnectTimeout=10', '-o', 'ServerAliveInterval=30', '-o', 'ServerAliveCountMax=3', '-L', `127.0.0.1:${port}:127.0.0.1:${port}`, host];
+export function tunnelArgs({ host, key, port = 18092, platform = process.platform }) {
+  if (!/^[A-Za-z0-9_][A-Za-z0-9_.-]*@[A-Za-z0-9][A-Za-z0-9.-]*$/.test(host || '') || !(platform === 'win32' ? win32.isAbsolute(key || '') : isAbsolute(key || '')) || /[\r\n\0]/.test(key) || !Number.isInteger(port) || port < 1024 || port > 65535) throw new Error('Invalid Coordinator SSH configuration.');
+  return ['-F', platform === 'win32' ? 'NUL' : '/dev/null', '-N', '-T', '-i', key, '-o', 'BatchMode=yes', '-o', 'IdentitiesOnly=yes', '-o', 'StrictHostKeyChecking=yes', '-o', 'ExitOnForwardFailure=yes', '-o', 'ConnectTimeout=10', '-o', 'ServerAliveInterval=30', '-o', 'ServerAliveCountMax=3', '-L', `127.0.0.1:${port}:127.0.0.1:${port}`, host];
 }
 
 // Do not kill an existing forward owned by another process. Reuse it while ready;
@@ -49,7 +49,7 @@ export async function supervise({ probe, start, wait = sleep, stopped = () => fa
 }
 
 function startSsh(args) {
-  const child = spawn('/usr/bin/ssh', args, { stdio: 'ignore' });
+  const child = spawn(process.platform === 'win32' ? 'ssh.exe' : '/usr/bin/ssh', args, { stdio: 'ignore', windowsHide: true });
   let active = true;
   child.once('error', () => { active = false; });
   child.once('exit', () => { active = false; });
@@ -62,12 +62,43 @@ export function launchAgentPlist(programArgs) {
 }
 
 async function main() {
-  if (process.platform !== 'darwin') throw new Error('This supervisor is for macOS.');
+  if (!['darwin','win32'].includes(process.platform)) throw new Error('This supervisor is for macOS and Windows.');
   const [action, host, key, portValue = '18092'] = process.argv.slice(2);
   const port = Number(portValue);
   if (!['install', 'run'].includes(action)) throw new Error('Usage: bbc-coordinator-tunnel.mjs install <user@host> <absolute SSH key path> [port]');
   const args = tunnelArgs({ host, key, port });
   if (!existsSync(key)) throw new Error('Configured SSH identity file is missing.');
+  if (action === 'install' && process.platform === 'win32') {
+    const support = join(process.env.LOCALAPPDATA || join(homedir(),'AppData','Local'),'CodePilotMCP');
+    const installed = join(support,'bbc-coordinator-tunnel.mjs');
+    const task = 'CodePilotMCP-BBC-Coordinator-Tunnel';
+    const source = readFileSync(fileURLToPath(import.meta.url),'utf8');
+    const quote = value => '"' + value + '"';
+    const program = [process.execPath, installed, 'run', host, key, String(port)];
+    if(program.some(value => /["\r\n\0]/.test(value))) throw new Error('Unsafe task argument.');
+    const query=spawnSync('schtasks.exe',['/Query','/TN',task],{windowsHide:true,stdio:'ignore'});
+    if(query.status===0) {
+      if(existsSync(installed)&&readFileSync(installed,'utf8')===source) { console.log('Existing Coordinator task found; verify its configured identity/arguments via Task Scheduler before reuse.'); return; }
+      throw new Error('Existing Coordinator task differs; inspect and update under approved maintenance.');
+    }
+    mkdirSync(support,{recursive:true});
+    if(existsSync(installed)&&readFileSync(installed,'utf8')!==source) throw new Error('Existing supervisor file differs.');
+    if(!existsSync(installed))writeFileSync(installed,source,{flag:'wx'});
+    const ps = [
+      '$ErrorActionPreference = "Stop"',
+      '$me = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name',
+      '$action = New-ScheduledTaskAction -Execute $env:BBC_TASK_NODE -Argument $env:BBC_TASK_ARGS',
+      '$trigger = New-ScheduledTaskTrigger -AtLogOn -User $me',
+      '$principal = New-ScheduledTaskPrincipal -UserId $me -LogonType Interactive -RunLevel Limited',
+      '$settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1) -MultipleInstances IgnoreNew -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries',
+      'Register-ScheduledTask -TaskName $env:BBC_TASK_NAME -Action $action -Trigger $trigger -Principal $principal -Settings $settings | Out-Null',
+      'Start-ScheduledTask -TaskName $env:BBC_TASK_NAME'
+    ].join('; ');
+    const created=spawnSync('powershell.exe',['-NoProfile','-NonInteractive','-Command',ps],{windowsHide:true,stdio:'ignore',env:{...process.env,BBC_TASK_NODE:program[0],BBC_TASK_ARGS:program.slice(1).map(quote).join(' '),BBC_TASK_NAME:task},timeout:30000});
+    if(created.status!==0)throw new Error('Task Scheduler registration/start failed; inspect current user permissions and existing task before retry.');
+    console.log('Coordinator tunnel scheduled at Windows user logon. Verify /readyz before use.');
+    return;
+  }
   if (action === 'install') {
     const dir = join(homedir(), 'Library', 'LaunchAgents');
     const path = join(dir, label + '.plist');

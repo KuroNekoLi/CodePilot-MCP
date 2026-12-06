@@ -11,7 +11,7 @@ export const projectRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..'
 const tunnelPattern = /^tunnel_[a-z0-9_]{16,80}$/;
 const safeName = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/;
 const allowedEnv = new Set([
-  'BBC_WORKFLOW_COORDINATOR_URL', 'BBC_WORKFLOW_WORKER_ID', 'BBC_WORKFLOW_ARTIFACT_DIRECTORY', 'BBC_WORKFLOW_REQUIRE_COORDINATOR',
+  'BBC_WORKFLOW_COORDINATOR_URL', 'BBC_WORKFLOW_WORKER_ID', 'BBC_WORKFLOW_ARTIFACT_DIRECTORY', 'BBC_WORKFLOW_REQUIRE_COORDINATOR', 'BBC_WORKFLOW_MODE', 'BBC_WHISPER_PATH', 'BBC_WHISPER_MODEL', 'BBC_ELP_NATIVE_VALIDATOR', 'YT_DLP_PATH', 'FFMPEG_PATH', 'FFPROBE_PATH', 'PYTHON_PATH',
   'CODEPILOT_MEMORY_LEXICAL_V2', 'CODEPILOT_MEMORY_FRESHNESS_V2', 'CODEPILOT_MEMORY_CONTEXT_V2', 'CODEPILOT_MEMORY_RELATIONS_V2',
   'CODEPILOT_MEMORY_SEMANTIC', 'CODEPILOT_MEMORY_EMBEDDING_MANIFEST',
 
@@ -74,11 +74,12 @@ export function validateConfig(config, requireTunnel = true) {
       }
       if (key === 'BBC_WORKFLOW_COORDINATOR_URL') {
         const url = new URL(value);
-        if (url.protocol !== 'https:' && !['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)) throw new Error('BBC Coordinator URL must use HTTPS or a loopback SSH tunnel.');
+        if (url.protocol !== 'https:' && !(url.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname))) throw new Error('BBC Coordinator URL must use HTTPS or a loopback SSH tunnel.');
         if (url.username || url.password || url.search || url.hash) throw new Error('BBC Coordinator URL must not contain credentials or query data.');
       }
       if (key === 'BBC_WORKFLOW_WORKER_ID' && !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,159}$/.test(value)) throw new Error('Invalid BBC Worker ID.');
       if (key === 'BBC_WORKFLOW_ARTIFACT_DIRECTORY' && !isAbsolute(value)) throw new Error('BBC artifact directory must be absolute.');
+      if (key === 'BBC_WORKFLOW_MODE' && !['coordinator', 'legacy'].includes(value)) throw new Error('Invalid BBC workflow mode.');
       if (key === 'BBC_WORKFLOW_REQUIRE_COORDINATOR' && !['0', '1'].includes(value)) throw new Error('BBC Coordinator requirement must be 0 or 1.');
     }
   }
@@ -289,7 +290,7 @@ export async function main(args = process.argv.slice(2)) {
   if (['start', 'cli'].includes(action) && ['darwin', 'win32'].includes(process.platform) && (env.BBC_WORKFLOW_COORDINATOR_URL || env.BBC_WORKFLOW_REQUIRE_COORDINATOR === '1') && !env.BBC_WORKFLOW_WORKER_TOKEN) {
     try { env.BBC_WORKFLOW_WORKER_TOKEN = keyAction('load', config, 'bbc-worker'); } catch { /* BBC Coordinator is optional until configured. */ }
   }
-  if (action === 'start' && process.platform === 'darwin') {
+  if (action === 'start' && ['darwin','win32'].includes(process.platform)) {
     const readiness = coordinatorReadiness(env);
     if (readiness !== 'not-configured') {
       env.BBC_WORKFLOW_REQUIRE_COORDINATOR = '1';
