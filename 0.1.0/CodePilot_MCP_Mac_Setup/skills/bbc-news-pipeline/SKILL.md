@@ -26,7 +26,7 @@ VPS Coordinator is the sole authority. Registered bbc.pipeline Worker may execut
 9. NATIVE_VALIDATION — execute the ELP Dart VM via node scripts/bbc-native-validate.mjs <reviewed.srt> <reviewed.learning.json> (requires configured/discovered ELP repo and Dart). A successful exact-hash result is native document validation, not playback/import UI acceptance or semantic review; never treat preflight or the bundled JS Kit as native acceptance. Preserve receipt tied to exact hashes; if tool missing hand off safely.
 10. LOCAL_PUBLICATION — prepare verified artifacts and central references, do not publish into Mac iCloud or a local authoritative library.
 11. FIREBASE_SYNCHRONIZATION — use publication-prepare/status with exact manifest, idempotency and live fencing; only server-owned Publisher writes Firebase. No direct action=sync or local ADC. Preserve publication/readback receipts, don't duplicate a verified publication.
-12. FINAL_VERIFICATION — verify actual Publisher receipt, matching hashes, central completion and CSV projection. No unverified COMPLETED.
+12. FINAL_VERIFICATION — verify actual Publisher receipt, matching hashes, central completion and CSV projection. No unverified COMPLETED. After remote Readback and CSV both pass and the Coordinator marks the job COMPLETED, delete only that Video ID's generated local working directory and scratch files; retain local artifacts for active or resumable jobs and unrelated user files.
 
 ## Compatibility
 Only an explicitly configured BBC_WORKFLOW_MODE=legacy with no central URL and REQUIRE_COORDINATOR not enabled may use LEGACY.md. Normal production use is Coordinator-only even with no environment configuration. Do not automatically enable legacy.
