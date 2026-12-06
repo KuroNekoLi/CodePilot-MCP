@@ -206,7 +206,9 @@ async function executePublication(db:ReturnType<typeof openCoordinatorDatabase>,
     const raw=error instanceof Error?error.message:"COORDINATOR_PUBLICATION_FAILED";
     const safe=raw.replace(/[^A-Z0-9_]/g,"_").slice(0,100)||"COORDINATOR_PUBLICATION_FAILED";
     try{failPublication(db,row,owner,safe);}catch{}
-    console.error(JSON.stringify({event:"coordinator_publication_failed",publication_id:row.publication_id,error_code:safe}));
+    const errorName=error instanceof Error&&/^[A-Za-z][A-Za-z0-9]{0,39}$/.test(error.name)?error.name:"UnknownError";
+    const stackLocation=error instanceof Error?error.stack?.split("\n")[1]?.trim().replace(/[^A-Za-z0-9_./:() -]/g,"_").slice(0,160):undefined;
+    console.error(JSON.stringify({event:"coordinator_publication_failed",publication_id:row.publication_id,error_code:safe,error_name:errorName,...(stackLocation?{stack_location:stackLocation}:{})}));
   }finally{clearInterval(leaseTimer);if(tempRoot)await rm(tempRoot,{recursive:true,force:true});}
 }
 export function createCoordinatorServer(options:CoordinatorServerOptions):Server {
