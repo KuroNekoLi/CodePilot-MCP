@@ -138,6 +138,39 @@ test("workers cannot grant themselves capabilities or create jobs beyond the ini
   }finally{await f.close();}
 });
 
+test("BBC Worker tool inventory is self-updatable without changing other workflow grants",async()=>{
+  const f=await fixture();try{
+    const bbcWorkflow={workflow_id:"bbc-pipeline-v1",version:"1.0.0",stages:[{id:"DISCOVERY",completion_artifacts:[],completion_receipts:[]},{id:"NATIVE_VALIDATION",required_capabilities:["elp.native.validate"],completion_artifacts:[],completion_receipts:[]}]};
+    const otherWorkflow={workflow_id:"other-workflow",version:"1.0.0",stages:[{id:"DISCOVERY",required_capabilities:["elp.native.validate"],completion_artifacts:[],completion_receipts:[]}]};
+    await json(f.base,"/api/v1/admin/workflows",admin("POST",bbcWorkflow));await json(f.base,"/api/v1/admin/workflows",admin("POST",otherWorkflow));
+    const identity={worker_id:"worker-bbc-tools",device_id:"device-bbc-tools",runtime_id:"codepilot",session_id:"session-bbc-tools",instance_id:"instance-bbc-tools",platform:"darwin",capabilities:["bbc.pipeline","asr"]};
+    const created=await json(f.base,"/api/v1/admin/workers",{...admin("POST",identity),headers:{...admin("POST",identity).headers,"idempotency-key":"worker-bbc-tools"}});assert.equal(created.response.status,201);const token=created.body.token as string;
+    const update=await json(f.base,"/api/v1/workers/worker-bbc-tools/capabilities",worker(token,"PUT",{capabilities:["bbc.pipeline","asr","elp.native.validate","subtitle.generate"]}));assert.equal(update.response.status,200);
+    const state=await json(f.base,"/api/v1/workers/worker-bbc-tools",worker(token,"GET"));assert.deepEqual(state.body.capabilities,["asr","bbc.pipeline"]);assert.deepEqual(state.body.tool_capabilities,["asr","elp.native.validate","subtitle.generate"]);
+    const forbiddenUpdate=await json(f.base,"/api/v1/workers/worker-bbc-tools/capabilities",worker(token,"PUT",{capabilities:["bbc.pipeline","firebase.publish"]}));assert.equal(forbiddenUpdate.response.status,403);
+    const otherJobs=await json(f.base,"/api/v1/workflows/other-workflow/jobs",{...worker(token,"POST",{jobs:[{job_key:"other-123456",title:"Other workflow"}]}),headers:{...worker(token,"POST",{}).headers,"idempotency-key":"other-job"}});assert.equal(otherJobs.body.jobs.length,1);
+    const otherClaim=await json(f.base,"/api/v1/workflows/other-workflow/jobs/claim",{...worker(token,"POST",{}),headers:{...worker(token,"POST",{}).headers,"idempotency-key":"other-claim"}});assert.equal(otherClaim.body.job,null);
+    const bbcClaim=await json(f.base,"/api/v1/workflows/bbc-pipeline-v1/jobs",{...worker(token,"POST",{jobs:[{job_key:"bbc-123456",title:"BBC item"}]}),headers:{...worker(token,"POST",{}).headers,"idempotency-key":"bbc-job"}});assert.equal(bbcClaim.body.jobs.length,1);
+    const claim=await json(f.base,"/api/v1/workflows/bbc-pipeline-v1/jobs/claim",{...worker(token,"POST",{}),headers:{...worker(token,"POST",{}).headers,"idempotency-key":"bbc-claim"}});assert.equal(claim.body.job.stage,"DISCOVERY");
+  }finally{await f.close();}
+});
+
+test("Coordinator maintenance durably drains claims and requires a fenced exit",async()=>{
+  const f=await fixture();try{
+    await json(f.base,"/api/v1/admin/workflows",admin("POST",workflow));
+    const identity={worker_id:"worker-drain",device_id:"device-drain",runtime_id:"codepilot",session_id:"session-drain",instance_id:"instance-drain",platform:"darwin",capabilities:["bbc.pipeline"]};
+    const created=await json(f.base,"/api/v1/admin/workers",{...admin("POST",identity),headers:{...admin("POST",identity).headers,"idempotency-key":"worker-drain"}}),token=created.body.token as string;
+    await json(f.base,"/api/v1/workflows/bbc-pipeline-test/jobs",{...worker(token,"POST",{jobs:[{job_key:"drain-video-1",title:"Drain test"}]}),headers:{...worker(token,"POST",{}).headers,"idempotency-key":"drain-job"}});
+    const entered=await json(f.base,"/api/v1/admin/maintenance",admin("POST",{enabled:true}));assert.equal(entered.response.status,200);assert.equal(entered.body.drained,true);
+    const blocked=await json(f.base,"/api/v1/workflows/bbc-pipeline-test/jobs/claim",{...worker(token,"POST",{}),headers:{...worker(token,"POST",{}).headers,"idempotency-key":"drain-blocked-claim"}});assert.equal(blocked.response.status,503);
+    const wrongExit=await json(f.base,"/api/v1/admin/maintenance",admin("POST",{enabled:false,generation:"wrong"}));assert.equal(wrongExit.response.status,409);
+    const exited=await json(f.base,"/api/v1/admin/maintenance",admin("POST",{enabled:false,generation:entered.body.generation}));assert.equal(exited.response.status,200);assert.equal(exited.body.enabled,false);
+    const claim=await json(f.base,"/api/v1/workflows/bbc-pipeline-test/jobs/claim",{...worker(token,"POST",{}),headers:{...worker(token,"POST",{}).headers,"idempotency-key":"drain-claim"}});assert.equal(claim.response.status,200);assert.equal(claim.body.job.lease_owner,"worker-drain");
+    const draining=await json(f.base,"/api/v1/admin/maintenance",admin("POST",{enabled:true}));assert.equal(draining.body.running_count,1);assert.equal(draining.body.drained,false);
+    const earlyExit=await json(f.base,"/api/v1/admin/maintenance",admin("POST",{enabled:false,generation:draining.body.generation}));assert.equal(earlyExit.response.status,409);
+  }finally{await f.close();}
+});
+
 test("worker cannot forge publisher readback and publish requests fail closed without server publisher",async()=>{
   const f=await fixture();try{
     await json(f.base,"/api/v1/admin/workflows",admin("POST",workflow));

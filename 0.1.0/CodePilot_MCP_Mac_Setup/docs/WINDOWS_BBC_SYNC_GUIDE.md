@@ -6,7 +6,7 @@
 
 使用包含本文件與 BBC Worker 憑證修正的 CodePilot 版本（合併至 main 前使用對應分支）。參考 [共用安裝指引](CROSS_PLATFORM_SETUP.md) 與 [Windows Agent Setup Prompt](WINDOWS_AGENT_SETUP_PROMPT.md)，在 Windows 使用獨立的 OpenAI Secure MCP Tunnel、Runtime key、Connector，先完成 hello 及 ready 驗證。
 
-在專案的 `0.1.0/CodePilot_MCP_Mac_Setup` 目錄使用 Node.js 22+、Git、npm；確認 Windows OpenSSH Client、FFmpeg/ffprobe、yt-dlp、實際可用的 ASR 工具與模型、Python 及 ELP Kit/Native Validator（依分配階段）均已準備好。只登錄本機已驗證的 capabilities；缺少原生驗證工具時，將任務保存並交回有該能力的 Worker，不偽造收據。
+在專案的 `0.1.0/CodePilot_MCP_Mac_Setup` 目錄使用 Node.js 22+、Git、npm；確認 Windows OpenSSH Client、FFmpeg/ffprobe、yt-dlp、實際可用的 ASR 工具與模型、Python 及 ELP Kit/Native Validator。工具清單是本機能力偵測資訊，不是階段授權或品質收據。缺少必要工具時，保存 Checkpoint 並交回其他 Worker；不得偽造收據。
 
 ## 2. 建立 Windows 專屬 SSH 連線
 
@@ -34,9 +34,9 @@ Invoke-RestMethod http://127.0.0.1:18092/readyz
 
 ## 3. 取得獨立中央 Worker Credential
 
-請 VPS 管理者透過既有受控 Coordinator admin provisioning（`scripts/bbc-coordinator-bootstrap.mjs worker` 或現行正式管理入口）註冊 Windows 專屬 worker_id、device_id、platform=win32 與已確認的 capabilities。完整安裝且實際具備所有本機工具的 Windows Worker，須在正式註冊請求明確使用以下能力；bootstrap 未設定時預設只有 `bbc.pipeline`，不會自動取得完整授權：
-`bbc.pipeline,youtube.download,bbc.classify,asr,subtitle.generate,subtitle.review,learning.content,elp.kit.validate,elp.native.validate,bbc.library.write`
-逐項確認 Windows 上的 downloader、ASR/model、字幕工具、ELP Kit、Native Validator 與本機教材寫入工具已可用後才核發完整清單；缺少工具就只授予實際可用能力，並將需要的階段交給相符 Worker。Bootstrap 會依執行 OS 設定 platform；Windows Worker 的正式註冊須由 Windows 上受控 provisioning 執行，或由能明確指定 `platform=win32` 的正式 Coordinator admin 入口執行，不冒用 Mac 身分。Coordinator 不允許 Worker 自行升權。不要把 admin token 發給 Worker。
+請 VPS 管理者透過既有受控 Coordinator admin provisioning（`scripts/bbc-coordinator-bootstrap.mjs worker` 或正式管理入口）註冊 Windows 專屬 worker_id、device_id 與 platform=win32。BBC Worker 的 `bbc.pipeline` 是完整 BBC Workflow 授權；bootstrap 預設即使用此範圍，不需要逐項核准階段能力。它不授予 Coordinator 管理員或其他 Workflow 權限，也不允許 Worker 發布 Firebase。
+
+註冊後，透過 BBC Skill 的 `action=capabilities` 更新本機實際偵測到的工具，例如 `youtube.download,asr,subtitle.generate,subtitle.review,learning.content,elp.kit.validate,elp.native.validate,bbc.classify,bbc.library.write`。這些值只供工具可用性檢查及任務分配最佳化；Coordinator 仍要求每個階段實際產出 Artifact、Quality Receipt 與 ELP Native Validation 證據。若某工具不存在，保存 Checkpoint 並交回可接續的 Worker。Bootstrap 會依執行 OS 設定 platform；Windows Worker 的正式註冊須由 Windows 上受控 provisioning 執行，或由能明確指定 `platform=win32` 的正式 Coordinator admin 入口執行，不冒用 Mac 身分。不要把 admin token 發給 Worker。
 
 VPS 管理者將一次性 Worker Credential 經核准安全渠道交付後，Windows 使用者依下一段將 token 存入 DPAPI；Launcher 以該 token 驗證中央已註冊能力。不要將能力清單或 Worker ID 當成授權憑證。
 
@@ -93,5 +93,9 @@ Gateway 重啟後須保持中央配置；確認 process_running、healthy、read
 | BBC_MAINTENANCE_DRAINING | 由正式管理入口確認維護狀態，不自行改 SQLite。 |
 | 原生驗證能力缺失 | 保存 Checkpoint，依正式租約流程交給已具能力的 Worker。 |
 | 發布工具未出現 | 更新 Windows Runtime，刷新對應 Windows Connector。 |
+
+## 7. Coordinator Safe Drain 部署操作
+
+VPS 管理者使用既有 Coordinator Admin API（Admin Token 僅留在受控終端）先 `GET /api/v1/admin/maintenance`，再 `POST /api/v1/admin/maintenance`，body 為 `{"enabled":true}`。此後新認領回 503；既有 Worker 可續 Heartbeat、Checkpoint 並交回租約。重複讀取維護狀態，直到 `drained=true` 且 `running_count=0` 才更新服務。部署後以回傳的 `generation` 呼叫 `POST /api/v1/admin/maintenance`，body 為 `{"enabled":false,"generation":"<returned-generation>"}`。錯誤 generation 或仍有執行中的工作會被拒絕；不得直接改 SQLite。`action=maintenance-enter` 是本機暫停，不能替代這個中央 Safe Drain。
 
 正式驗收以實體 Windows 不依賴 Mac 歷史目錄的恢復、品質與遠端讀回證據為準；本文不代表該驗收已完成。

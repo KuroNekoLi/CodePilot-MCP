@@ -21,6 +21,51 @@ export type PublicationTarget = { project:string; bucket:string; uid:string; mat
 const ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,159}$/;
 const HASH = /^[a-f0-9]{64}$/;
 const capabilityPattern = /^[a-z][a-z0-9._-]{0,79}$/;
+export const BBC_WORKFLOW_ID = "bbc-pipeline-v1";
+export const BBC_WORKFLOW_AUTHORIZATION = "bbc.pipeline";
+export const BBC_WORKER_TOOL_CAPABILITIES = new Set([
+  "youtube.download", "bbc.classify", "asr", "subtitle.generate", "subtitle.review",
+  "learning.content", "elp.kit.validate", "elp.native.validate", "bbc.library.write",
+]);
+
+export function hasBbcWorkflowAccess(capabilities: string[]): boolean {
+  return capabilities.includes(BBC_WORKFLOW_AUTHORIZATION) || capabilities.some(capability=>BBC_WORKER_TOOL_CAPABILITIES.has(capability));
+}
+
+export function canUpdateWorkerCapabilities(current: string[], requested: string[]): boolean {
+  if (!hasBbcWorkflowAccess(current)) return requested.every(capability=>current.includes(capability));
+  const currentOther=current.filter(capability=>capability!==BBC_WORKFLOW_AUTHORIZATION&&!BBC_WORKER_TOOL_CAPABILITIES.has(capability)).sort();
+  const requestedOther=requested.filter(capability=>capability!==BBC_WORKFLOW_AUTHORIZATION&&!BBC_WORKER_TOOL_CAPABILITIES.has(capability)).sort();
+  return JSON.stringify(currentOther)===JSON.stringify(requestedOther) &&
+    requested.every(capability=>capability===BBC_WORKFLOW_AUTHORIZATION||BBC_WORKER_TOOL_CAPABILITIES.has(capability)||current.includes(capability)) &&
+    current.includes(BBC_WORKFLOW_AUTHORIZATION)===requested.includes(BBC_WORKFLOW_AUTHORIZATION);
+}
+
+export function getCoordinatorMaintenance(db:Database.Database){
+  const row=db.prepare("SELECT enabled,generation,updated_at_ms FROM coordinator_maintenance WHERE id=1").get() as {enabled:number;generation:string;updated_at_ms:number};
+  const running_job_count=Number((db.prepare("SELECT COUNT(*) AS count FROM coordinator_jobs WHERE status='RUNNING'").get() as {count:number}).count);
+  const publishing_count=Number((db.prepare("SELECT COUNT(*) AS count FROM coordinator_publications WHERE state IN ('PUBLISHING','VERIFYING') AND publisher_lease_until_ms>?").get(Date.now()) as {count:number}).count);
+  const running_count=running_job_count+publishing_count;
+  return {enabled:row.enabled===1,generation:row.generation,updated_at_ms:row.updated_at_ms,running_count,running_job_count,publishing_count,drained:row.enabled===1&&running_count===0};
+}
+
+export function setCoordinatorMaintenance(db:Database.Database,enabled:boolean,generation?:string,now=Date.now()){
+  return db.transaction(()=>{
+    const current=getCoordinatorMaintenance(db);
+    if(enabled){
+      if(current.enabled)return current;
+      const next=randomUUID();db.prepare("UPDATE coordinator_maintenance SET enabled=1,generation=?,updated_at_ms=? WHERE id=1").run(next,now);
+      event(db,{workflow_id:"system",event_type:"COORDINATOR_MAINTENANCE_ENTER",payload:{generation:next},now});
+      return getCoordinatorMaintenance(db);
+    }
+    if(!current.enabled)return current;
+    if(generation!==current.generation)throw new Error("COORDINATOR_MAINTENANCE_GENERATION_MISMATCH");
+    if(current.running_count>0)throw new Error("COORDINATOR_MAINTENANCE_NOT_DRAINED");
+    db.prepare("UPDATE coordinator_maintenance SET enabled=0,updated_at_ms=? WHERE id=1").run(now);
+    event(db,{workflow_id:"system",event_type:"COORDINATOR_MAINTENANCE_EXIT",payload:{generation:current.generation},now});
+    return getCoordinatorMaintenance(db);
+  }).immediate();
+}
 
 export function openCoordinatorDatabase(path: string): Database.Database {
   const target = resolve(path);
@@ -39,7 +84,7 @@ export function openCoordinatorDatabase(path: string): Database.Database {
   db.pragma("foreign_keys = ON");
   db.pragma("busy_timeout = 5000");
   const schemaVersion = Number(db.pragma("user_version", { simple: true }));
-  if (schemaVersion > 2) { db.close(); throw new Error("COORDINATOR_DATABASE_VERSION_UNSUPPORTED"); }
+  if (schemaVersion > 3) { db.close(); throw new Error("COORDINATOR_DATABASE_VERSION_UNSUPPORTED"); }
   db.exec(`
     CREATE TABLE IF NOT EXISTS coordinator_workflows (
       workflow_id TEXT PRIMARY KEY, version TEXT NOT NULL, stages_json TEXT NOT NULL,
@@ -48,7 +93,7 @@ export function openCoordinatorDatabase(path: string): Database.Database {
     CREATE TABLE IF NOT EXISTS coordinator_workers (
       worker_id TEXT PRIMARY KEY, device_id TEXT NOT NULL, runtime_id TEXT NOT NULL,
       session_id TEXT NOT NULL, instance_id TEXT NOT NULL, platform TEXT NOT NULL,
-      capabilities_json TEXT NOT NULL, token_hash TEXT NOT NULL UNIQUE,
+      capabilities_json TEXT NOT NULL, tool_capabilities_json TEXT NOT NULL DEFAULT '[]', token_hash TEXT NOT NULL UNIQUE,
       last_seen_ms INTEGER NOT NULL, revoked_at_ms INTEGER
     ) STRICT;
     CREATE TABLE IF NOT EXISTS coordinator_jobs (
@@ -110,9 +155,21 @@ export function openCoordinatorDatabase(path: string): Database.Database {
       request_hash TEXT NOT NULL CHECK(length(request_hash)=64), response_json TEXT NOT NULL,
       created_at_ms INTEGER NOT NULL, PRIMARY KEY(scope, idempotency_key)
     ) STRICT;
+    CREATE TABLE IF NOT EXISTS coordinator_maintenance (
+      id INTEGER PRIMARY KEY CHECK(id=1), enabled INTEGER NOT NULL CHECK(enabled IN (0,1)),
+      generation TEXT NOT NULL, updated_at_ms INTEGER NOT NULL
+    ) STRICT;
+    INSERT OR IGNORE INTO coordinator_maintenance VALUES(1,0,'initial',0);
   `);
   if (schemaVersion === 1) migratePublicationV1ToV2(db);
-  if (schemaVersion === 0) db.pragma("user_version = 2");
+  const workerColumns=db.prepare("PRAGMA table_info(coordinator_workers)").all() as Array<{name:string}>;
+  if(!workerColumns.some(column=>column.name==="tool_capabilities_json")){
+    db.exec("ALTER TABLE coordinator_workers ADD COLUMN tool_capabilities_json TEXT NOT NULL DEFAULT '[]'");
+    const workers=db.prepare("SELECT worker_id,capabilities_json FROM coordinator_workers").all() as Array<{worker_id:string;capabilities_json:string}>;
+    const update=db.prepare("UPDATE coordinator_workers SET tool_capabilities_json=? WHERE worker_id=?");
+    db.transaction(()=>{for(const worker of workers){const capabilities=JSON.parse(worker.capabilities_json) as string[];update.run(JSON.stringify(capabilities.filter(capability=>BBC_WORKER_TOOL_CAPABILITIES.has(capability))),worker.worker_id);}})();
+  }
+  if (schemaVersion <= 2) db.pragma("user_version = 3");
   db.exec(`CREATE INDEX IF NOT EXISTS coordinator_publications_queue ON coordinator_publications(state,publisher_lease_until_ms,created_at_ms);
     CREATE INDEX IF NOT EXISTS coordinator_publications_target ON coordinator_publications(target_key,publication_generation);`);
   return db;
@@ -221,11 +278,11 @@ export function issueWorker(db: Database.Database, input: WorkerIdentity, now = 
     if(existing.revoked_at_ms!==null)throw new Error("COORDINATOR_WORKER_REVOKED");
     if(existing.token_hash!==tokenHash)throw new Error("COORDINATOR_WORKER_EXISTS");
     if(existing.device_id!==input.device_id||existing.runtime_id!==input.runtime_id||existing.session_id!==input.session_id||existing.instance_id!==input.instance_id||existing.platform!==input.platform)throw new Error("COORDINATOR_WORKER_IDENTITY_CONFLICT");
-    db.prepare("UPDATE coordinator_workers SET capabilities_json=?,last_seen_ms=? WHERE worker_id=?").run(JSON.stringify(capabilities),now,input.worker_id);
+    db.prepare("UPDATE coordinator_workers SET capabilities_json=?,tool_capabilities_json=?,last_seen_ms=? WHERE worker_id=?").run(JSON.stringify(capabilities),JSON.stringify(capabilities.filter(capability=>BBC_WORKER_TOOL_CAPABILITIES.has(capability))),now,input.worker_id);
     return {worker_id:input.worker_id,token,capabilities,created:false};
   }
-  db.prepare(`INSERT INTO coordinator_workers(worker_id,device_id,runtime_id,session_id,instance_id,platform,capabilities_json,token_hash,last_seen_ms,revoked_at_ms)
-    VALUES(?,?,?,?,?,?,?,?,?,NULL)`).run(input.worker_id,input.device_id,input.runtime_id,input.session_id,input.instance_id,input.platform,JSON.stringify(capabilities),tokenHash,now);
+  db.prepare(`INSERT INTO coordinator_workers(worker_id,device_id,runtime_id,session_id,instance_id,platform,capabilities_json,tool_capabilities_json,token_hash,last_seen_ms,revoked_at_ms)
+    VALUES(?,?,?,?,?,?,?,?,?,?,NULL)`).run(input.worker_id,input.device_id,input.runtime_id,input.session_id,input.instance_id,input.platform,JSON.stringify(capabilities),JSON.stringify(capabilities.filter(capability=>BBC_WORKER_TOOL_CAPABILITIES.has(capability))),tokenHash,now);
   event(db,{workflow_id:"system",worker_id:input.worker_id,event_type:"WORKER_REGISTERED",payload:{device_id:input.device_id,runtime_id:input.runtime_id,session_id:input.session_id,instance_id:input.instance_id,platform:input.platform,capabilities},now});
   return { worker_id: input.worker_id, token, capabilities, created:true };
 }
@@ -264,6 +321,21 @@ export function updateWorkerCapabilities(db: Database.Database, workerId: string
   if (!changed) throw new Error("COORDINATOR_WORKER_NOT_FOUND_OR_REVOKED");
   event(db,{workflow_id:"system",worker_id:workerId,event_type:"WORKER_CAPABILITIES_UPDATED",payload:{capabilities:normalized},now});
   return { worker_id:workerId,capabilities:normalized };
+}
+
+export function updateBbcWorkerToolCapabilities(db:Database.Database,workerId:string,capabilities:string[],now=Date.now()){
+  const normalized=cleanCapabilities(capabilities);
+  if(normalized.some(capability=>!BBC_WORKER_TOOL_CAPABILITIES.has(capability)))throw new Error("COORDINATOR_BBC_TOOL_CAPABILITY_INVALID");
+  const changed=db.prepare("UPDATE coordinator_workers SET tool_capabilities_json=?,last_seen_ms=? WHERE worker_id=? AND revoked_at_ms IS NULL").run(JSON.stringify(normalized),now,workerId).changes;
+  if(!changed)throw new Error("COORDINATOR_WORKER_NOT_FOUND_OR_REVOKED");
+  event(db,{workflow_id:"system",worker_id:workerId,event_type:"BBC_TOOL_CAPABILITIES_UPDATED",payload:{capabilities:normalized},now});
+  return {worker_id:workerId,capabilities:normalized};
+}
+
+export function getBbcWorkerToolCapabilities(db:Database.Database,workerId:string):string[]{
+  const row=db.prepare("SELECT tool_capabilities_json FROM coordinator_workers WHERE worker_id=? AND revoked_at_ms IS NULL").get(workerId) as {tool_capabilities_json:string}|undefined;
+  if(!row)throw new Error("COORDINATOR_WORKER_NOT_FOUND_OR_REVOKED");
+  return JSON.parse(row.tool_capabilities_json) as string[];
 }
 
 export function createJobs(db: Database.Database, workflowId: string, items: Array<{job_key:string;title:string;stage?:string;priority?:number;max_attempts?:number;checkpoint?:Record<string,unknown>}>, now = Date.now()) {
@@ -306,9 +378,12 @@ export function claimNextJob(db: Database.Database, workerId: string, workflowId
   if (!Number.isInteger(leaseMs) || leaseMs < 30_000 || leaseMs > 3_600_000) throw new Error("COORDINATOR_LEASE_RANGE_INVALID");
   const worker = db.prepare("SELECT capabilities_json FROM coordinator_workers WHERE worker_id=? AND revoked_at_ms IS NULL").get(workerId) as {capabilities_json:string}|undefined;
   if (!worker) throw new Error("COORDINATOR_WORKER_NOT_FOUND_OR_REVOKED");
-  const capabilities = new Set<string>(JSON.parse(worker.capabilities_json));
+  const capabilities = JSON.parse(worker.capabilities_json) as string[];
+  const isBbcWorkflow=workflowId===BBC_WORKFLOW_ID;
+  if (isBbcWorkflow&&!hasBbcWorkflowAccess(capabilities)) throw new Error("COORDINATOR_WORKFLOW_FORBIDDEN");
   const definition = workflow(db,workflowId);
   const tx = db.transaction(() => {
+    if(Number((db.prepare("SELECT enabled FROM coordinator_maintenance WHERE id=1").get() as {enabled:number}).enabled)===1)throw new Error("COORDINATOR_MAINTENANCE_DRAINING");
     recoverExpired(db,now);
     const candidates = jobKey
       ? db.prepare(`SELECT * FROM coordinator_jobs WHERE workflow_id=? AND job_key=? AND status IN ('PENDING','RETRYABLE') AND available_at_ms<=?`).all(workflowId,jobKey,now) as Array<Record<string,unknown>>
@@ -318,7 +393,7 @@ export function claimNextJob(db: Database.Database, workerId: string, workflowId
       const checkpoint=JSON.parse(String(row.checkpoint_json)) as Record<string,unknown>;
       const migration=checkpoint.migration_provenance as Record<string,unknown>|undefined;
       if(checkpoint.reconciliation_required===true||migration?.reconciliation_required===true)return false;
-      return JSON.parse(String(row.required_capabilities_json)).every((capability:string)=>capabilities.has(capability));
+      return isBbcWorkflow || JSON.parse(String(row.required_capabilities_json)).every((capability:string)=>capabilities.includes(capability));
     });
     if (!job) return null;
     const stageDefinition = definition.stages.find(stage=>stage.id===job.stage);
@@ -445,6 +520,7 @@ export function preparePublication(db: Database.Database, jobId: string, lease: 
 export type PublicationRow={publication_id:string;job_id:string;manifest_hash:string;state:string;target_key:string;target_json:string;publication_generation:number;quality_receipt_id:string;publisher_owner:string|null;publisher_lease_until_ms:number|null;execution_attempt:number;request_worker_id:string|null;authorized_fencing_token:number|null};
 export function claimPublication(db:Database.Database,owner:string,now=Date.now(),leaseMs=120_000):PublicationRow|null{
   const claim=db.transaction(()=>{
+    if(Number((db.prepare("SELECT enabled FROM coordinator_maintenance WHERE id=1").get() as {enabled:number}).enabled)===1)return null;
     const row=db.prepare(`SELECT * FROM coordinator_publications WHERE state IN ('REQUESTED','RECONCILE_REQUIRED','RETRYABLE_FAILURE','PUBLISHING','VERIFYING') AND (publisher_lease_until_ms IS NULL OR publisher_lease_until_ms<=?) ORDER BY created_at_ms LIMIT 1`).get(now) as PublicationRow|undefined;
     if(!row)return null;
     const changed=db.prepare("UPDATE coordinator_publications SET state='PUBLISHING',publisher_owner=?,publisher_lease_until_ms=?,execution_attempt=execution_attempt+1,updated_at_ms=? WHERE publication_id=? AND (publisher_lease_until_ms IS NULL OR publisher_lease_until_ms<=?)").run(owner,now+leaseMs,now,row.publication_id,now).changes;
