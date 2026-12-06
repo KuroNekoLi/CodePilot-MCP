@@ -163,7 +163,11 @@ class FirebaseOwnerClient {
   async storageMetadata(path: string): Promise<Record<string, any> | null> {
     const response = await fetch(this.storage(path), { headers: { authorization: `Bearer ${this.credentialProvider}` } });
     if (response.status === 404) return null;
-    if (!response.ok) throw new Error(`BBC_FIREBASE_HTTP_${response.status}_OBJECT_${createHash("sha256").update(path).digest("hex").slice(0, 12)}`);
+    if (!response.ok) {
+      const detail = await response.clone().json().catch(() => null) as { error?: { message?: unknown } } | null;
+      const permission = typeof detail?.error?.message === "string" ? detail.error.message.match(/Permission '([A-Za-z.]+)' denied/)?.[1]?.replace(/\./gu, "_") : undefined;
+      throw new Error(`BBC_FIREBASE_HTTP_${response.status}_OBJECT_${createHash("sha256").update(path).digest("hex").slice(0, 12)}${permission ? `_PERMISSION_${permission}` : ""}`);
+    }
     return await response.json() as Record<string, any>;
   }
   async putObject(path: string, filePath: string, mime: string, metadata: Record<string, string>, size: number): Promise<void> {
