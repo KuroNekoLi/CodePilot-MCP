@@ -100,7 +100,7 @@ if [[ "$configured_image" == "$image" && ! -f "$state_file" ]]; then die "Target
 [[ "$(docker inspect --format '{{.Name}}' "$container")" == "/$container" ]] || die "Unexpected production container identity"
 
 echo "Building Coordinator image for commit $commit."
-docker build --pull --build-arg "VCS_REF=$commit" --tag "$image" "$source_dir"
+docker build --pull --file "$source_dir/Dockerfile.coordinator" --build-arg "VCS_REF=$commit" --tag "$image" "$source_dir"
 [[ "$(docker image inspect --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}' "$image")" == "$commit" ]] || die "Built image revision label mismatch"
 
 before_mounts="$(mount_snapshot)"
