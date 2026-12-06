@@ -195,7 +195,12 @@ async function executePublication(db:ReturnType<typeof openCoordinatorDatabase>,
     const publicationJob:BbcPublicationJob={video_id:job.job_key,title:job.title,category:typeof job.checkpoint.category==="string"?job.checkpoint.category:null,
       media_path:mediaPath,subtitle_path:subtitlePath,learning_content_path:learningPath,media_hash:String(mediaRef.sha256),subtitle_hash:String(subtitleRef.sha256),learning_content_hash:String(learningRef.sha256),
       quality_review_status:"PASSED",checkpoint_json:JSON.stringify({...job.checkpoint,quality_gate:qualityPayload.quality_gate})};
-    const target=JSON.parse(row.target_json) as BbcFirebaseTarget;
+    const targetSnapshot=JSON.parse(row.target_json) as BbcFirebaseTarget;
+    const runtimeTarget=options.target;
+    if(targetSnapshot.project!==runtimeTarget.project||targetSnapshot.bucket!==runtimeTarget.bucket||targetSnapshot.uid!==runtimeTarget.uid)throw new Error("COORDINATOR_PUBLICATION_TARGET_CHANGED");
+    // Keep the publication's immutable Firebase destination while using the live server-owned
+    // transport endpoints, which may be corrected after a request has been durably prepared.
+    const target={...targetSnapshot,...runtimeTarget};
     const result=await publishBbcArtifacts(publicationJob,{target,publisherIdentity:{service:options.publisherId,publication_id:row.publication_id,generation:row.publication_generation},credentialProvider:options.credentialProvider,
       artifactProvider:{root:tempRoot,resolve:async()=>({media_path:mediaPath,subtitle_path:subtitlePath,learning_content_path:learningPath})},...(testHooks?{hooks:testHooks}:{})});
     if(ownershipLost)throw new Error("COORDINATOR_PUBLISHER_OWNERSHIP_LOST");
