@@ -243,6 +243,13 @@ function workflow(db: Database.Database, workflowId: string): WorkflowDefinition
   if (!row) throw new Error("COORDINATOR_WORKFLOW_NOT_FOUND");
   return { workflow_id: row.workflow_id, version: row.version, stages: JSON.parse(row.stages_json) };
 }
+
+export function workerCanAccessWorkflow(db:Database.Database,capabilities:string[],workflowId:string):boolean{
+  if(workflowId===BBC_WORKFLOW_ID)return hasBbcWorkflowAccess(capabilities);
+  const definition=workflow(db,workflowId),stageGrants=new Set(definition.stages.flatMap(stage=>stage.required_capabilities??[]));
+  const independentlyAuthorized=capabilities.filter(capability=>capability!==BBC_WORKFLOW_AUTHORIZATION&&!(capabilities.includes(BBC_WORKFLOW_AUTHORIZATION)&&BBC_WORKER_TOOL_CAPABILITIES.has(capability)));
+  return capabilities.includes(`workflow.${workflowId}`)||independentlyAuthorized.some(capability=>stageGrants.has(capability));
+}
 function assertLease(db: Database.Database, jobId: string, lease: Lease, now: number) {
   const row = db.prepare("SELECT workflow_id,stage,lease_owner,lease_until_ms,fencing_token,status FROM coordinator_jobs WHERE job_id=?").get(jobId) as {
     workflow_id:string;stage:string;lease_owner:string|null;lease_until_ms:number|null;fencing_token:number;status:CoordinatorStatus
@@ -387,6 +394,7 @@ export function claimNextJob(db: Database.Database, workerId: string, workflowId
   const isBbcWorkflow=workflowId===BBC_WORKFLOW_ID;
   if (isBbcWorkflow&&!hasBbcWorkflowAccess(capabilities)) throw new Error("COORDINATOR_WORKFLOW_FORBIDDEN");
   const definition = workflow(db,workflowId);
+  if (!workerCanAccessWorkflow(db,capabilities,workflowId)) throw new Error("COORDINATOR_WORKFLOW_FORBIDDEN");
   const tx = db.transaction(() => {
     if(Number((db.prepare("SELECT enabled FROM coordinator_maintenance WHERE id=1").get() as {enabled:number}).enabled)===1)throw new Error("COORDINATOR_MAINTENANCE_DRAINING");
     recoverExpired(db,now);

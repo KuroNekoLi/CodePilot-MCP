@@ -12,13 +12,13 @@ import {
 } from "./store.js";
 
 const NOW=1_800_000_000_000;
-const WORKFLOW={workflow_id:"bbc-pipeline",version:"1.0.0",stages:[
+const WORKFLOW={workflow_id:"other-workflow",version:"1.0.0",stages:[
   {id:"SUBTITLE_REVIEW",completion_artifacts:["bilingual_srt"],completion_receipts:["subtitle_review"]},
   {id:"NATIVE_VALIDATION",required_capabilities:["elp.native.validate"],completion_receipts:["native_validation"]},
   {id:"FIREBASE_SYNCHRONIZATION",completion_receipts:["firebase_readback"]},
   {id:"FINAL_VERIFICATION",completion_receipts:["final_verification"]},
 ]};
-function worker(id:string,capabilities:string[]=[]):WorkerIdentity{return {worker_id:id,device_id:`device-${id}`,runtime_id:"codepilot",session_id:"session-1",instance_id:`instance-${id}`,platform:"darwin",capabilities};}
+function worker(id:string,capabilities:string[]=["workflow.other-workflow"]):WorkerIdentity{return {worker_id:id,device_id:`device-${id}`,runtime_id:"codepilot",session_id:"session-1",instance_id:`instance-${id}`,platform:"darwin",capabilities};}
 function fixture(){const root=mkdtempSync(join(tmpdir(),"coordinator-test-")),dbPath=join(root,"db","coordinator.sqlite3"),db=openCoordinatorDatabase(dbPath);registerWorkflow(db,WORKFLOW,NOW);return {root,db,dbPath,close(){db.close();rmSync(root,{recursive:true,force:true});}};}
 function threadClaim(databasePath:string,workerId:string,workflowId:string,now:number):Promise<unknown>{
   return new Promise((resolve,reject)=>{const child=new Worker(new URL("./claim-child.js",import.meta.url),{workerData:{databasePath,workerId,workflowId,now}});child.once("message",resolve);child.once("error",reject);child.once("exit",code=>{if(code!==0)reject(new Error(`CLAIM_THREAD_EXIT_${code}`));});});
@@ -60,7 +60,7 @@ test("expired lease is recovered using coordinator time and rejects the stale wo
 
 test("capability routing waits for the platform that can run a required validation",()=>{
   const f=fixture();try{
-    issueWorker(f.db,worker("windows",["asr.cpu"]),NOW);issueWorker(f.db,worker("mac",["elp.native.validate"]),NOW);
+    issueWorker(f.db,worker("windows",["workflow.other-workflow","asr.cpu"]),NOW);issueWorker(f.db,worker("mac",["elp.native.validate"]),NOW);
     createJobs(f.db,WORKFLOW.workflow_id,[{job_key:"bbc-video-003",title:"BBC video",stage:"NATIVE_VALIDATION"}],NOW);
     assert.equal(claimNextJob(f.db,"windows",WORKFLOW.workflow_id,30_000,NOW),null);
     const job=claimNextJob(f.db,"mac",WORKFLOW.workflow_id,30_000,NOW);assert.equal(job?.lease_owner,"mac");
@@ -69,7 +69,7 @@ test("capability routing waits for the platform that can run a required validati
 
 test("unreconciled BBC migration candidates remain unavailable to every worker",()=>{
   const f=fixture();try{
-    issueWorker(f.db,worker("mac",["bbc.pipeline"]),NOW);
+    issueWorker(f.db,worker("mac",["bbc.pipeline","workflow.other-workflow"]),NOW);
     createJobs(f.db,WORKFLOW.workflow_id,[
       {job_key:"bbc-migrated-ambiguous",title:"Historical item",checkpoint:{migration_provenance:{reconciliation_required:true,legacy_status:"COMPLETED"}}},
       {job_key:"bbc-new-unprocessed",title:"New item"},
@@ -135,7 +135,7 @@ test("publication request is idempotent and worker-provided Firebase readback is
 
 test("safe drain pauses new Publisher claims and waits for active Firebase publication",()=>{
   const f=fixture();try{
-    issueWorker(f.db,worker("mac",["bbc.pipeline"]),NOW);createJobs(f.db,WORKFLOW.workflow_id,[{job_key:"drain-publish-1",title:"Safe publisher drain",stage:"FIREBASE_SYNCHRONIZATION"}],NOW);
+    issueWorker(f.db,worker("mac",["bbc.pipeline","workflow.other-workflow"]),NOW);createJobs(f.db,WORKFLOW.workflow_id,[{job_key:"drain-publish-1",title:"Safe publisher drain",stage:"FIREBASE_SYNCHRONIZATION"}],NOW);
     const job=claimNextJob(f.db,"mac",WORKFLOW.workflow_id,30_000,NOW)!,manifest="c".repeat(64),target={project:"demo-test",bucket:"demo-test.appspot.com",uid:"isolated-owner",material_id:"bbc_drain-publish-1"};
     const payload={quality_review_status:"PASSED"},quality=submitQualityReceipt(f.db,job.job_id,{worker_id:"mac",fencing_token:job.fencing_token},{receipt_type:"firebase_publication_quality",receipt_sha256:hashCanonical(payload),dependency_hash:manifest,validator_version:"test",payload},NOW+1);
     const prepared=preparePublication(f.db,job.job_id,{worker_id:"mac",fencing_token:job.fencing_token},{idempotency_key:"drain-publish-1",manifest_hash:manifest,target,quality_receipt_id:quality.receipt_id},NOW+2);
@@ -160,7 +160,7 @@ test("SQLite online backup reopens with its jobs and checkpoints intact",async()
 
 test("existing Coordinator schema upgrade starts in safe drain and keeps the database writable after authorized exit",()=>{
   const root=mkdtempSync(join(tmpdir(),"coordinator-safe-upgrade-")),path=join(root,"coordinator.sqlite3");let db=openCoordinatorDatabase(path);try{
-    registerWorkflow(db,WORKFLOW,NOW);issueWorker(db,worker("mac",["bbc.pipeline"]),NOW);createJobs(db,WORKFLOW.workflow_id,[{job_key:"safe-upgrade-job",title:"Upgrade job"}],NOW);
+    registerWorkflow(db,WORKFLOW,NOW);issueWorker(db,worker("mac",["bbc.pipeline","workflow.other-workflow"]),NOW);createJobs(db,WORKFLOW.workflow_id,[{job_key:"safe-upgrade-job",title:"Upgrade job"}],NOW);
     db.pragma("user_version = 2");db.close();db=openCoordinatorDatabase(path);
     const mode=getCoordinatorMaintenance(db);assert.equal(mode.enabled,true);assert.equal(mode.drained,true);
     assert.throws(()=>claimNextJob(db,"mac",WORKFLOW.workflow_id,30_000,NOW),/COORDINATOR_MAINTENANCE_DRAINING/);
