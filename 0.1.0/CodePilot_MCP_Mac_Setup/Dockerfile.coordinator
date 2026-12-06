@@ -15,7 +15,9 @@ COPY package.json package-lock.json ./
 COPY --from=build /app/node_modules ./node_modules
 COPY --from=build /app/dist ./dist
 COPY --from=build /app/skills/learning-content/chatgpt-learning-kit ./skills/learning-content/chatgpt-learning-kit
-RUN mkdir -p /var/lib/workflow-coordinator/artifacts && chown -R node:node /var/lib/workflow-coordinator
+RUN chmod -R a+rX /app/skills/learning-content/chatgpt-learning-kit \
+    && mkdir -p /var/lib/workflow-coordinator/artifacts \
+    && chown -R node:node /var/lib/workflow-coordinator
 USER node
 EXPOSE 8090
 CMD ["node","dist/coordinator/main.js"]

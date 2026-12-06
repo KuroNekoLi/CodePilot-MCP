@@ -20,7 +20,7 @@ node scripts/deploy-coordinator-production.mjs `
 
 ## 部署保護與流程
 
-入口先確認部署 commit 等於 `main` 及 `origin/main`，再以 `git archive` 傳送該 commit 的 Coordinator build context。VPS 以該完整 commit SHA 建置 image，並驗證 OCI revision label。
+入口先確認部署 commit 等於 `main` 及 `origin/main`，再以 `git archive` 傳送該 commit 的 Coordinator build context。VPS 以該完整 commit SHA 建置 image，驗證 OCI revision label，並以 image 的正式 `node` 執行身分確認 BBC Publisher 所需的 Learning Kit 檔案可讀。
 
 遠端腳本只使用 `workflow-coordinator-production` Compose 專案與服務：
 

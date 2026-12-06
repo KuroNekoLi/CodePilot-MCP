@@ -102,6 +102,7 @@ if [[ "$configured_image" == "$image" && ! -f "$state_file" ]]; then die "Target
 echo "Building Coordinator image for commit $commit."
 docker build --pull --file "$source_dir/Dockerfile.coordinator" --build-arg "VCS_REF=$commit" --tag "$image" "$source_dir"
 [[ "$(docker image inspect --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}' "$image")" == "$commit" ]] || die "Built image revision label mismatch"
+docker run --rm --network none --entrypoint python3 "$image" -c 'from pathlib import Path;p=Path("/app/skills/learning-content/chatgpt-learning-kit/learning_kit.py");assert p.is_file() and p.stat().st_mode & 0o444;p.open("rb").read(1)'
 
 before_mounts="$(mount_snapshot)"
 before_others="$(other_containers_snapshot)"
