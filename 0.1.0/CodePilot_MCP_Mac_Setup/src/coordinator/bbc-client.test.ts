@@ -29,3 +29,21 @@ test("downloadArtifactRemote streams and verifies artifacts larger than 20 MiB",
   const downloaded=createHash("sha256");for await(const block of createReadStream(result.local_cache_path))downloaded.update(block);
   assert.equal(downloaded.digest("hex"),sha256);
 });
+
+test("claim first resumes existing jobs even when discovery is broken", async t => {
+  const {runRemote}=await import("./bbc-client.js");
+  let claims=0;
+  const server=createServer((req,res)=>{
+    assert.match(req.url!,/jobs\/claim$/);
+    claims++;
+    res.setHeader("content-type","application/json");
+    res.end(JSON.stringify({job:{job_id:"existing"}}));
+  });
+  await new Promise<void>(resolve=>server.listen(0,"127.0.0.1",resolve));
+  t.after(()=>server.close());
+  const address=server.address();assert.ok(address&&typeof address!=="string");
+  const config={baseUrl:`http://127.0.0.1:${address.port}`,workerId:"worker",token:"test-token",timeoutMs:1000};
+  const result=await runRemote(config,50,undefined,async()=>{throw new Error("discovery failed");});
+  assert.equal(result.claimed?.job_id,"existing");
+  assert.equal(claims,1);
+});

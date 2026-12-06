@@ -1,3 +1,4 @@
+import { JOB_KEY_PATTERN } from "./job-key.js";
 import Database from "better-sqlite3";
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { chmodSync, closeSync, lstatSync, mkdirSync, openSync } from "node:fs";
@@ -359,7 +360,7 @@ export function createJobs(db: Database.Database, workflowId: string, items: Arr
   const tx = db.transaction(() => {
     for (const item of items) {
       const stage = item.stage ?? definition.stages[0]!.id;
-      if (!validId(item.job_key) || !item.title.trim() || item.title.length > 500 || !stages.has(stage) ||
+      if (!JOB_KEY_PATTERN.test(item.job_key) || !item.title.trim() || item.title.length > 500 || !stages.has(stage) ||
           (item.priority !== undefined && (!Number.isInteger(item.priority) || item.priority < -1000 || item.priority > 1000)) ||
           (item.max_attempts !== undefined && (!Number.isInteger(item.max_attempts) || item.max_attempts < 1 || item.max_attempts > 20))) throw new Error("COORDINATOR_JOB_INPUT_INVALID");
       const stageDefinition = definition.stages.find(x=>x.id===stage)!;

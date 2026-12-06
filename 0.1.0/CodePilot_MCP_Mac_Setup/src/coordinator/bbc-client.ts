@@ -44,9 +44,9 @@ export async function coordinatorRequest<T>(config: RemoteConfig, path: string, 
     });
     const body = await response.text();
     if (!response.ok) {
-      let code = `HTTP_${response.status}`;
-      try { code = (JSON.parse(body) as {error?:{code?:string}}).error?.code ?? code; } catch {}
-      throw new Error(`BBC_COORDINATOR_${code}`);
+      let code = `HTTP_${response.status}`; let fields = "";
+      try { const error = (JSON.parse(body) as {error?:{code?:string;fields?:Array<{path:string;code:string}>}}).error; code = error?.code ?? code; if(Array.isArray(error?.fields)) fields = error.fields.slice(0,30).map(x=>x.path+":"+x.code).filter(x=>/^[A-Za-z0-9_.?:-]{1,200}$/.test(x)).join(","); } catch {}
+      throw new Error(`BBC_COORDINATOR_${code}${fields?" ["+fields+"]":""}`);
     }
     return (body ? JSON.parse(body) : {}) as T;
   } catch (error) {
@@ -62,8 +62,8 @@ function metadata(limit: number): Array<{id:string;title:string;source_url:strin
       {encoding:"utf8",timeout:120_000,maxBuffer:32*1024*1024,windowsHide:true,stdio:["ignore","pipe","pipe"]});
     payload = JSON.parse(output);
   } catch { throw new Error("BBC_DISCOVERY_SOURCE_UNAVAILABLE"); }
-  return (payload.entries??[]).filter((x):x is typeof x&{id:string}=>/^[\w-]{6,20}$/.test(x.id??"")).map(x=>({
-    id:x.id,title:x.title?.trim()||`BBC News ${x.id}`,source_url:`https://www.youtube.com/watch?v=${x.id}`,
+  return (payload.entries??[]).filter((x):x is typeof x&{id:string}=>/^[A-Za-z0-9_-]{11}$/.test(x.id??"")).map(x=>({
+    id:x.id,title:(x.title?.trim()||`BBC News ${x.id}`).slice(0,500),source_url:`https://www.youtube.com/watch?v=${x.id}`,
     ...(x.timestamp?{published_at:new Date(x.timestamp*1000).toISOString()}:{}),
   }));
 }
@@ -71,6 +71,7 @@ function metadata(limit: number): Array<{id:string;title:string;source_url:strin
 export async function discoverRemote(config:RemoteConfig,limit:number) {
   if(!Number.isInteger(limit)||limit<1||limit>200)throw new Error("BBC_DISCOVERY_LIMIT_INVALID");
   const listed=metadata(limit);
+  if(!listed.length)return {listed:0,created_or_known:0,video_ids:[],source:"no valid video metadata",authority:"vps-coordinator"};
   const requestId=`bbc-discover-${createHash("sha256").update(JSON.stringify(listed)).digest("hex").slice(0,48)}`;
   const result=await coordinatorRequest<{jobs:Array<Record<string,unknown>>}>(config,`/workflows/${WORKFLOW_ID}/jobs`,{
     method:"POST",headers:{"idempotency-key":requestId},body:JSON.stringify({jobs:listed.map(x=>({job_key:x.id,title:x.title,stage:"DISCOVERY",max_attempts:4,checkpoint:{source_url:x.source_url,...(x.published_at?{published_at:x.published_at}:{})}}))}),
@@ -78,19 +79,22 @@ export async function discoverRemote(config:RemoteConfig,limit:number) {
   return {listed:listed.length,created_or_known:result.jobs.length,video_ids:listed.map(x=>x.id),source:"yt-dlp flat playlist metadata; no media downloaded",authority:"vps-coordinator"};
 }
 
-export async function runRemote(config:RemoteConfig,limit:number,requestedJobKey?:string) {
-  const discovery=requestedJobKey
-    ?{listed:0,created_or_known:0,video_ids:[],source:"targeted existing Coordinator job; discovery skipped",authority:"vps-coordinator"}
-    :await discoverRemote(config,limit);
+export async function runRemote(config:RemoteConfig,limit:number,requestedJobKey?:string,discover=discoverRemote) {
+  const claim=async(jobKey?:string)=>coordinatorRequest<{job:Record<string,unknown>|null}>(config,`/workflows/${WORKFLOW_ID}/jobs/claim`,{
+    method:"POST",headers:{"idempotency-key":`claim-${config.workerId}-${crypto.randomUUID()}`},body:JSON.stringify({lease_ms:300_000,...(jobKey?{job_key:jobKey}:{})}),
+  });
   let result:{job:Record<string,unknown>|null}={job:null};
-  for(const jobKey of requestedJobKey?videoJobKeyCandidates(requestedJobKey):[undefined]){
-    result=await coordinatorRequest(config,`/workflows/${WORKFLOW_ID}/jobs/claim`,{
-      method:"POST",headers:{"idempotency-key":`claim-${config.workerId}-${crypto.randomUUID()}`},body:JSON.stringify({lease_ms:300_000,...(jobKey?{job_key:jobKey}:{})}),
-    });
-    if(result.job)break;
+  let discovery:Awaited<ReturnType<typeof discoverRemote>>={listed:0,created_or_known:0,video_ids:[],source:"existing Coordinator jobs first; discovery skipped",authority:"vps-coordinator"};
+  if(requestedJobKey){
+    for(const key of videoJobKeyCandidates(requestedJobKey)){result=await claim(key);if(result.job)break;}
+  }else{
+    result=await claim();
+    if(!result.job){
+      discovery=await discover(config,limit);
+      result=await claim();
+    }
   }
-  const job=result.job;
-  return {discovery,worker_id:config.workerId,claimed:job,lease_ms:300_000,central_authority:true,capability_detection_required:true};
+  return {discovery,worker_id:config.workerId,claimed:result.job,lease_ms:300_000,central_authority:true,capability_detection_required:true};
 }
 
 export async function listRemote(config:RemoteConfig,limit:number) {

@@ -270,3 +270,19 @@ test("large worker artifact streams through real Coordinator with hash verificat
 
   }finally{stalled?.destroy();if(oldCache===undefined)delete process.env.BBC_WORKFLOW_ARTIFACT_DIRECTORY;else process.env.BBC_WORKFLOW_ARTIFACT_DIRECTORY=oldCache;await f.close();}
 });
+
+test("job keys accept leading YouTube punctuation and report invalid fields",async()=>{
+  const f=await fixture();try{
+    await json(f.base,"/api/v1/admin/workflows",admin("POST",workflow));
+    const identity={worker_id:"worker-keys",device_id:"device-keys",runtime_id:"codepilot",session_id:"session-keys",instance_id:"instance-keys",platform:"win32",capabilities:["bbc.pipeline"]};
+    const created=await json(f.base,"/api/v1/admin/workers",{...admin("POST",identity),headers:{...admin("POST",identity).headers,"idempotency-key":"provision-keys"}});
+    const token=created.body.token;
+    const path="/api/v1/workflows/bbc-pipeline-v1/jobs";
+    const bad=await json(f.base,path,worker(token,"POST",{jobs:[{job_key:"bad key",title:"test"}]},{"idempotency-key":"bad-keys"}));
+    assert.equal(bad.response.status,400);assert.equal(bad.body.error.fields[0].path,"jobs.0.job_key");
+    const good=await json(f.base,path,worker(token,"POST",{jobs:[{job_key:"-abcdefghij",title:"test"},{job_key:"_abcdefghij",title:"test"}]},{"idempotency-key":"good-keys"}));
+    assert.equal(good.response.status,200);
+    const claim=await json(f.base,path+"/claim",worker(token,"POST",{job_key:"-abcdefghij"},{"idempotency-key":"claim-keys"}));
+    assert.equal(claim.body.job.job_key,"-abcdefghij");
+  }finally{await f.close();}
+});
