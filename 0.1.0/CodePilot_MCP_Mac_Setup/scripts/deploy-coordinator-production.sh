@@ -37,22 +37,18 @@ source_dir="$staging_root/0.1.0/CodePilot_MCP_Mac_Setup"
 
 compose() { docker compose --project-name "$project" --env-file "$env_file" -f "$compose_file" "$@"; }
 die() { echo "$*" >&2; exit 1; }
-maintenance_get() {
-  docker exec "$container" node -e 'const t=process.env.WORKFLOW_COORDINATOR_ADMIN_TOKEN;if(!t)process.exit(21);fetch("http://127.0.0.1:8090/api/v1/admin/maintenance",{headers:{"x-coordinator-admin-token":t}}).then(async r=>{if(!r.ok)process.exit(22);console.log(JSON.stringify(await r.json()))}).catch(()=>process.exit(23))'
-}
-live_lease_count() {
-  docker exec "$container" node -e 'const Database=require("better-sqlite3"),path=require("node:path"),dir=process.env.WORKFLOW_COORDINATOR_DATA_DIR||".workflow-coordinator-data",db=new Database(path.join(dir,"coordinator.sqlite3"),{readonly:true,fileMustExist:true}),now=Date.now();try{let count=Number(db.prepare("SELECT COUNT(*) AS count FROM coordinator_jobs WHERE status=\u0027RUNNING\u0027 AND lease_until_ms>?").get(now).count);count+=Number(db.prepare("SELECT COUNT(*) AS count FROM coordinator_publications WHERE state IN (\u0027PUBLISHING\u0027,\u0027VERIFYING\u0027) AND publisher_lease_until_ms>?").get(now).count);const hasBatch=!!db.prepare("SELECT 1 FROM sqlite_master WHERE type=\u0027table\u0027 AND name=\u0027coordinator_bbc_batch_state\u0027").get();if(hasBatch)count+=Number(db.prepare("SELECT COUNT(*) AS count FROM coordinator_bbc_batch_state WHERE id=1 AND discovery_sweep_id IS NOT NULL AND discovery_lease_until_ms>?").get(now).count);console.log(count)}finally{db.close()}'
+maintenance_snapshot() {
+  docker exec "$container" node -e 'const Database=require("better-sqlite3"),path=require("node:path"),dir=process.env.WORKFLOW_COORDINATOR_DATA_DIR||".workflow-coordinator-data",db=new Database(path.join(dir,"coordinator.sqlite3"),{readonly:true,fileMustExist:true}),now=Date.now();try{const maintenance=db.prepare("SELECT enabled,generation FROM coordinator_maintenance WHERE id=1").get();let live_count=Number(db.prepare("SELECT COUNT(*) AS count FROM coordinator_jobs WHERE status=\u0027RUNNING\u0027 AND lease_until_ms>?").get(now).count);live_count+=Number(db.prepare("SELECT COUNT(*) AS count FROM coordinator_publications WHERE state IN (\u0027PUBLISHING\u0027,\u0027VERIFYING\u0027) AND publisher_lease_until_ms>?").get(now).count);const hasBatch=!!db.prepare("SELECT 1 FROM sqlite_master WHERE type=\u0027table\u0027 AND name=\u0027coordinator_bbc_batch_state\u0027").get();if(hasBatch)live_count+=Number(db.prepare("SELECT COUNT(*) AS count FROM coordinator_bbc_batch_state WHERE id=1 AND discovery_sweep_id IS NOT NULL AND discovery_lease_until_ms>?").get(now).count);console.log(JSON.stringify({enabled:Number(maintenance.enabled)===1,generation:maintenance.generation,live_count}))}finally{db.close()}'
 }
 maintenance_set() {
   local enabled="$1" generation="${2:-}"
   docker exec "$container" node -e 'const [enabled,generation]=process.argv.slice(1);const t=process.env.WORKFLOW_COORDINATOR_ADMIN_TOKEN;if(!t)process.exit(21);fetch("http://127.0.0.1:8090/api/v1/admin/maintenance",{method:"POST",headers:{"content-type":"application/json","x-coordinator-admin-token":t},body:JSON.stringify(generation?{enabled:enabled==="true",generation}:{enabled:enabled==="true"})}).then(async r=>{const b=await r.json();if(!r.ok){console.error(JSON.stringify(b));process.exit(22)}console.log(JSON.stringify(b))}).catch(()=>process.exit(23))' "$enabled" "$generation"
 }
 wait_drained() {
-  local i status live
+  local i status
   for i in $(seq 1 180); do
-    status="$(maintenance_get)"
-    live="$(live_lease_count)"
-    if python3 -c 'import json,sys;x=json.loads(sys.argv[1]);sys.exit(0 if x.get("enabled") and int(sys.argv[2])==0 else 1)' "$status" "$live"; then
+    status="$(maintenance_snapshot)"
+    if python3 -c 'import json,sys;x=json.loads(sys.argv[1]);sys.exit(0 if x.get("enabled") and x.get("generation")==sys.argv[2] and x.get("live_count")==0 else 1)' "$status" "$generation"; then
       echo "Coordinator Safe Drain completed."
       return 0
     fi
@@ -130,7 +126,7 @@ docker run --rm --network none --entrypoint python3 "$image" -c 'from pathlib im
 
 before_mounts="$(mount_snapshot)"
 before_others="$(other_containers_snapshot)"
-maintenance="$(maintenance_get)"
+maintenance="$(maintenance_snapshot)"
 already_enabled="$(python3 -c 'import json,sys;print("yes" if json.loads(sys.argv[1]).get("enabled") else "no")' "$maintenance")"
 if [[ "$already_enabled" == no && ! -e "$state_file" && "$configured_image" == "$old_image" && -n "$registry_image" ]] &&
    [[ "$(docker inspect --format '{{.Image}}' "$container")" == "$(docker image inspect --format '{{.Id}}' "$image")" ]] &&
