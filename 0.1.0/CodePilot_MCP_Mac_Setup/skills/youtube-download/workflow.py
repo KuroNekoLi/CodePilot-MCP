@@ -54,6 +54,14 @@ def exclusive_lock(path):
             finally: fcntl.flock(lock,fcntl.LOCK_UN)
 def unique(values): return list(dict.fromkeys(values))
 def tool(n):
+    override={"yt-dlp":"YT_DLP_PATH","ffmpeg":"FFMPEG_PATH","ffprobe":"FFPROBE_PATH"}.get(n)
+    configured=os.environ.get(override) if override else None
+    if configured:
+        p=shutil.which(configured)
+        if p: return str(Path(p).resolve())
+        candidate=Path(configured).expanduser()
+        if candidate.is_file(): return str(candidate.resolve())
+        raise RuntimeError(f"{override} is set but its executable was not found: {configured}")
     p=shutil.which(n) or next((str(Path(d)/n) for d in ("/opt/homebrew/bin","/usr/local/bin") if (Path(d)/n).is_file()),None)
     if not p: raise RuntimeError(n+" not installed")
     return p
