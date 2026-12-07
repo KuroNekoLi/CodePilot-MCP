@@ -1,0 +1,40 @@
+# Coordinator CI/CD
+
+## 架構與觸發條件
+
+GitHub Actions workflow: `.github/workflows/coordinator-cicd.yml`。
+
+- Pull request：執行獨立 Coordinator 編譯、Fingerprint／Registry 模擬測試及 Coordinator、Publisher 回歸測試，不發布 Image，不使用正式部署憑證。
+- Push main：驗證成功後，計算 SHA-256 Build Fingerprint，查詢 GHCR 的 `fp-<fingerprint>`。命中時不 Docker Build、不重複 Push；缺少 Manifest 才建置、Smoke Test、Push，再以 Digest 拉取並檢查標籤。授權、網路或 Metadata 錯誤直接失敗。
+- Deployment：預設停用。完成 owner provisioning 後，可由 workflow_dispatch 勾選 deploy，或以 repository variable 開啟自動部署。部署 job 使用既有 VPS 部署入口，不在 VPS Build，不傳送整包原始碼；只傳送已提交的部署腳本。部署前再次檢查 main 是否仍為目前執行版本。
+- Gateway：既有 Runtime 建置與更新流程不變。本次 CI/CD 範圍僅為 Coordinator；Gateway-only 修改不應導致 Coordinator Image 重建。
+
+## Fingerprint 合約
+
+`Dockerfile.coordinator` 使用明確的 COPY 輸入；`tsconfig.coordinator.json` 只編譯 Server 與備份／驗證工具的相依閉包。Node、SQLite、Firebase Publisher、Quality、Learning Kit、共用 npm Lockfile 與 TypeScript 設定均納入。
+`coordinator-build-fingerprint.mjs` 解析本機 COPY 路徑，讀取 Git Tree 中的原始 Blob 位元組、路徑及 mode，依固定排序計算 SHA-256；包含 Dockerfile、Docker Ignore、相關 Git Attributes、Fingerprint 與 Release 規則，以及 linux/amd64 平台和可選 Build Epoch。禁止 COPY .、ADD、未知 COPY 語法、RUN context mount，防止未追蹤的建置依賴。
+普通 Gateway／文件變更不影響指紋；隨 Image 整包複製的 Learning Kit 文件仍屬建置輸入。共享 package.json 與 package-lock.json 的變更保守觸發重建。
+
+`COORDINATOR_BUILD_EPOCH`：選用 repository variable，維護者可變更其值並手動重跑 workflow，主動刷新 mutable Node base image 或 apt 安全更新。它不是完全可重現建置的保證；目前 base image 與 apt 仍可能變動。正式環境必須確認 VPS 架構支援 linux/amd64。
+
+## 首次上線：擁有者授權
+
+1. 將此 workflow 合併至 main。先只啟用 CI + GHCR，確認首輪 image publish、digest、smoke 都成功。GitHub Actions 使用最小權限 GITHUB_TOKEN（publish job 才有 packages:write）。
+2. GHCR package 名稱固定為 `ghcr.io/kuronekoli/codepilot-coordinator`。維持 package 私有，確認與本 repository 關聯及 Actions 存取權。VPS 的實際 Docker 執行帳號須由擁有者完成 GHCR 唯讀認證（通常是執行 sudo Docker 的帳號）。不要將 token 寫入程式碼、SSH 指令參數或輸出。
+3. 建立 GitHub Environment `coordinator-production`，僅允許 main；依可用 GitHub 方案配置 required reviewers／deployment protection。設定 Environment variable `COORDINATOR_DEPLOY_HOST`，以及 secrets `COORDINATOR_DEPLOY_SSH_KEY`、`COORDINATOR_DEPLOY_KNOWN_HOSTS`。使用獨立、已獲 VPS 擁有者授權的部署身分與經獨立確認的 Host Key，不複製個人 SSH key，不降低既有 sudo 或 SSH 驗證限制。
+4. 由擁有者確認既有部署入口授權符合 CI 使用情境，先手動 workflow_dispatch deploy 驗證。安全保護不適合自動部署時，維持手動部署。最後才設定 repository variable `COORDINATOR_AUTO_DEPLOY=true`。未設定時絕不自動連線 VPS。
+
+## 部署契約
+
+CI 輸出 image@sha256、image_revision、fingerprint、rebuilt。部署使用固定 Registry 名稱及 immutable digest。Image revision 是實際建置來源 commit，可能早於目前 main（內容相同時重用），而 deployment source commit 是部署腳本版本，兩者不得混淆。
+
+VPS 在既有 flock 保護下拉取 Digest，核對 revision 與 fingerprint，建立 digest 專屬的本地 Compose Image Alias。若已運行同一 Image ID、readiness 正常、Maintenance 已解除且無未完成部署 state，直接成功離開，不重啟。
+不同 Image 才執行原有 Maintenance、Safe Drain、備份、Compose recreate、healthz、readyz/schema v3、Image ID 與 revision、volume/其他服務不變性驗證及必要回滾。VPS 端保留舊 Image 與備份。超時、鎖衝突或認證失敗不強制解除鎖或中止租約。
+
+舊的手動 SSH Build 模式保留。Digest 模式使用原入口，額外參數為 --image、--image-revision、--fingerprint，必須三者同時提供，並使用已推送且乾淨的 main。
+新版唯讀 Status Helper 可回報 image_build_fingerprint 與 image_digest（若沒有權限、舊版 Image 或無法證實 digest 則 null）；Gateway 可解析舊 Helper 結果。Helper 必須由擁有者依既有正式安裝與授權流程更新。
+
+## 驗收
+
+本機：`node --test scripts/coordinator-build-fingerprint.test.mjs`、`bash scripts/coordinator-image-release.test.sh`、`tsc -p tsconfig.coordinator.json`、`tsc -p tsconfig.coordinator-tests.json`。Registry 模擬測試不連線 GHCR 或 VPS。
+正式驗收需實際驗證首次 publish、純 Gateway／文件提交重用 digest、Coordinator 修改建置新 image、重試部署不重建、部署鎖、Safe Drain、Backup、Rollback 與 Status；不可用本機模擬測試替代。

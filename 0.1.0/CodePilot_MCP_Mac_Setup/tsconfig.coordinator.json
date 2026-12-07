@@ -1,0 +1,9 @@
+{
+  "extends": "./tsconfig.json",
+  "include": [],
+  "files": [
+    "src/coordinator/main.ts",
+    "src/coordinator/backup-db.ts",
+    "src/coordinator/verify-backup.ts"
+  ]
+}

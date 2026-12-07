@@ -18,3 +18,12 @@ test("status parser returns only whitelisted fields",()=>{
 test("missing remote permissions remain unknown, not a healthy deployment",()=>{
   assert.deepEqual(parseCoordinatorStatus(JSON.stringify({image_revision:null,deployment_lock:"unknown",deployment_target_revision:null,maintenance:null,health:"unavailable",readiness:"unavailable"})).maintenance,null);
 });
+
+
+test("CI image identity is optional for older status helpers and validated when present",()=>{
+  const image_digest="sha256:"+"a".repeat(64),image_build_fingerprint="b".repeat(64);
+  const result=parseCoordinatorStatus(JSON.stringify({...status,image_digest,image_build_fingerprint}));
+  assert.equal(result.image_digest,image_digest);
+  assert.equal(result.image_build_fingerprint,image_build_fingerprint);
+  assert.throws(()=>parseCoordinatorStatus(JSON.stringify({...status,image_digest:"latest"})),/VPS_SSH_STATUS_INVALID/);
+});

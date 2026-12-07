@@ -41,6 +41,21 @@ def lock_status():
 def revision(value):
     return value if value and re.fullmatch(r"[a-f0-9]{40}", value) else None
 
+def build_fingerprint(value):
+    return value if value and re.fullmatch(r"[a-f0-9]{64}", value) else None
+
+def running_registry_digest():
+    alias=command("docker","inspect","--format","{{.Config.Image}}",CONTAINER)
+    image_id=command("docker","inspect","--format","{{.Image}}",CONTAINER)
+    match=re.fullmatch(r"codepilot/workflow-coordinator:production-[a-f0-9]{40}-([a-f0-9]{64})",alias or "")
+    if not match or not re.fullmatch(r"sha256:[a-f0-9]{64}",image_id or ""): return None
+    try:
+        refs=json.loads(command("docker","image","inspect","--format","{{json .RepoDigests}}",image_id) or "null")
+    except ValueError:
+        return None
+    expected="ghcr.io/kuronekoli/codepilot-coordinator@sha256:"+match.group(1)
+    return "sha256:"+match.group(1) if isinstance(refs,list) and expected in refs else None
+
 def target_revision():
     try:
         return revision(STATE.read_text().split()[0])
@@ -62,6 +77,8 @@ fetch("http://127.0.0.1:8090/api/v1/admin/maintenance",{headers:{"x-coordinator-
 def main():
     print(json.dumps({
         "image_revision": revision(command("docker","inspect","--format", '{{ index .Config.Labels "org.opencontainers.image.revision" }}', CONTAINER)),
+        "image_build_fingerprint": build_fingerprint(command("docker","inspect","--format", '{{ index .Config.Labels "io.codepilot.coordinator.build-fingerprint" }}', CONTAINER)),
+        "image_digest": running_registry_digest(),
         "deployment_lock": lock_status(),
         "deployment_target_revision": target_revision(),
         "maintenance": maintenance(),

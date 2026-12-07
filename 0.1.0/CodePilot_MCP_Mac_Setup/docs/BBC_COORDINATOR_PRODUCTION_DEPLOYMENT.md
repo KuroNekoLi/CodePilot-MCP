@@ -53,3 +53,8 @@ entrypoint and its actual lock/drain checks. The remote deployment shell is
 always sourced from the pushed commit with LF line endings.
 
 Local regression: npm run test:vps and python -B scripts/coordinator-production-status-test.py. The Python tests mock VPS observations; they do not connect to production.
+
+
+## GitHub Actions / GHCR
+
+See [COORDINATOR_CICD.md](COORDINATOR_CICD.md) for the change-aware image pipeline, digest-based deployment and owner provisioning. The legacy SSH build remains available.

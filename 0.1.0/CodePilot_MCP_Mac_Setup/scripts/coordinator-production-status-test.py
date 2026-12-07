@@ -11,6 +11,16 @@ class StatusTest(unittest.TestCase):
     def test_revision(self):
         self.assertEqual(status.revision("a"*40), "a"*40)
         self.assertIsNone(status.revision("unknown"))
+    def test_running_registry_digest_matches_actual_image(self):
+        digest="a"*64
+        alias="codepilot/workflow-coordinator:production-"+"b"*40+"-"+digest
+        image_id="sha256:"+"c"*64
+        with patch.object(status,"command",side_effect=[alias,image_id,'["ghcr.io/kuronekoli/codepilot-coordinator@sha256:'+digest+'"]']):
+            self.assertEqual(status.running_registry_digest(),"sha256:"+digest)
+        with patch.object(status,"command",side_effect=[alias,image_id,"[]"]):
+            self.assertIsNone(status.running_registry_digest())
+        with patch.object(status,"command",return_value=None):
+            self.assertIsNone(status.running_registry_digest())
     def test_denied_permissions(self):
         with patch.object(status, "command", return_value=None):
             self.assertIsNone(status.maintenance())

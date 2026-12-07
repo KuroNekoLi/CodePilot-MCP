@@ -1,0 +1,129 @@
+name: Coordinator CI/CD
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      deploy:
+        description: Deploy the verified image to the production Coordinator
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: coordinator-${{ github.ref }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+    working-directory: 0.1.0/CodePilot_MCP_Mac_Setup
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: 0.1.0/CodePilot_MCP_Mac_Setup/package-lock.json
+      - name: Verify Coordinator source and regression tests
+        run: |
+          set -euo pipefail
+          npm ci
+          command -v ffmpeg >/dev/null || { sudo apt-get update && sudo apt-get install -y ffmpeg; }
+          node --test scripts/coordinator-build-fingerprint.test.mjs
+          node scripts/coordinator-build-fingerprint.mjs HEAD
+          bash scripts/coordinator-image-release.test.sh
+          bash -n scripts/deploy-coordinator-production.sh
+          node --check scripts/deploy-coordinator-production.mjs
+          npx --no-install tsc -p tsconfig.coordinator-tests.json
+          node --test --test-concurrency=1 dist/coordinator/store.test.js dist/coordinator/server.test.js dist/coordinator/bbc-client.test.js dist/coordinator/firebase-service-account.test.js dist/workflows/bbc-quality.test.js dist/workflows/bbc-firebase-sync.test.js
+          npx --no-install tsc -p tsconfig.coordinator.json
+
+  publish:
+    needs: verify
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      image: ${{ steps.release.outputs.image }}
+      revision: ${{ steps.release.outputs.revision }}
+      fingerprint: ${{ steps.release.outputs.fingerprint }}
+      rebuilt: ${{ steps.release.outputs.rebuilt }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '22'
+      - name: Reuse or publish Coordinator Image
+        id: release
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          COORDINATOR_BUILD_EPOCH: ${{ vars.COORDINATOR_BUILD_EPOCH }}
+        run: |
+          set -euo pipefail
+          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          unset GHCR_TOKEN
+          bash scripts/coordinator-image-release.sh
+      - name: Clean registry session
+        if: always()
+        run: docker logout ghcr.io
+
+  deploy:
+    needs: publish
+    if: github.ref == 'refs/heads/main' && ((github.event_name == 'push' && vars.COORDINATOR_AUTO_DEPLOY == 'true') || (github.event_name == 'workflow_dispatch' && inputs.deploy))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    environment: coordinator-production
+    concurrency:
+      group: coordinator-production-deployment
+      cancel-in-progress: false
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '22'
+      - name: Deploy verified immutable image
+        env:
+          DEPLOY_HOST: ${{ vars.COORDINATOR_DEPLOY_HOST }}
+          DEPLOY_KEY: ${{ secrets.COORDINATOR_DEPLOY_SSH_KEY }}
+          KNOWN_HOSTS: ${{ secrets.COORDINATOR_DEPLOY_KNOWN_HOSTS }}
+          IMAGE: ${{ needs.publish.outputs.image }}
+          REVISION: ${{ needs.publish.outputs.revision }}
+          FINGERPRINT: ${{ needs.publish.outputs.fingerprint }}
+          COORDINATOR_BUILD_EPOCH: ${{ vars.COORDINATOR_BUILD_EPOCH }}
+        run: |
+          set -euo pipefail
+          git fetch origin main
+          if [[ "$(git rev-parse origin/main)" != "$GITHUB_SHA" ]]; then
+            echo "A newer main revision exists; obsolete deployment skipped."
+            exit 0
+          fi
+          git switch -C main "$GITHUB_SHA"
+          [[ -n "$DEPLOY_KEY" && -n "$KNOWN_HOSTS" && -n "$DEPLOY_HOST" ]] || { echo 'Production deployment requires owner-provisioned environment credentials.' >&2; exit 1; }
+          umask 077
+          identity="$(mktemp "$RUNNER_TEMP/coordinator-key.XXXXXXXX")"
+          trap 'rm -f "$identity"' EXIT
+          printf '%s\n' "$DEPLOY_KEY" > "$identity"
+          mkdir -p "$HOME/.ssh"
+          printf '%s\n' "$KNOWN_HOSTS" > "$HOME/.ssh/known_hosts"
+          unset DEPLOY_KEY KNOWN_HOSTS
+          node scripts/deploy-coordinator-production.mjs --host "$DEPLOY_HOST" --identity "$identity" --commit "$GITHUB_SHA" --image "$IMAGE" --image-revision "$REVISION" --fingerprint "$FINGERPRINT"
