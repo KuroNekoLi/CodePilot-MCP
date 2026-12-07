@@ -1,3 +1,4 @@
+import {hasSecretText,hasSecretDiff} from './secret-scanner.js';
 import {validateCommitSubject, COMMIT_MESSAGE_INSTRUCTIONS} from './commit-policy.js';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
@@ -205,4 +206,87 @@ test('MCP initialization and git/terminal tool metadata expose the global policy
  assert.equal((result.structuredContent as any).error.code,'GIT_COMMIT_MESSAGE_POLICY_INVALID');
  assert.match((result.structuredContent as any).error.message,/繁體中文摘要/);
  }finally{await client.close();await f.close();}
+});
+
+test('secret review distinguishes credential literals from source references and reviewed fixtures',()=>{
+ const pw='password',access='accessToken',auth='Authorization',label='secret';
+ const opaque=['A7x','fK3z','sU9v','nQ2'].join('');
+ const fixture='hidden-test-value';
+ const assignment=(name:string,value:string)=>name+': '+value;
+ const src='src/workflows/sample.ts',testFile='src/workflows/sample.test.ts',config='settings.yaml';
+ const literal=(key:string,value:string)=>'const '+key+' = '+JSON.stringify(value)+';';
+ const header=(value:string)=>"{key:"+JSON.stringify(auth)+",value:"+value+"}";
+ const blocked=(value:string,path=src)=>assert.equal(hasSecretText(value,path),true,path);
+ const allowed=(value:string,path=src)=>assert.equal(hasSecretText(value,path),false,path);
+ blocked(literal(pw,opaque));
+ blocked(assignment(auth,'Bearer '+opaque),config);
+ blocked(assignment(pw,opaque),config);
+ blocked(assignment(pw,'opaque.part.value'),config);
+ blocked("const data = "+JSON.stringify(assignment(pw,'opaque.part.value'))+";");
+ blocked(header(JSON.stringify(opaque)));
+ blocked("headers.put("+JSON.stringify(auth)+","+JSON.stringify(opaque)+");");
+ blocked('const '+pw+' = "ab" + '+JSON.stringify(opaque)+';');
+ blocked('const '+pw+' = "ab'+String.fromCharCode(92)+'"'+opaque+'";');
+ blocked(JSON.stringify(assignment(pw,opaque)));
+ blocked(literal(pw,fixture)); // exact sentinel is permitted only in tests
+ blocked(literal(pw,opaque),testFile);
+ blocked(literal(pw,'arbitrary-test-fixture'),testFile);
+ for(const signature of [
+  ['PMAK','-','A'.repeat(24)].join(''),
+  ['ghp','_','X'.repeat(36)].join(''),
+  ['AK','IA','Z'.repeat(16)].join(''),
+  ['-----BEGIN',' PRIVATE',' KEY-----'].join(''),
+  ['eyJ','a'.repeat(9),'.','b'.repeat(12),'.','c'.repeat(12)].join('')
+ ])blocked('const sample = '+JSON.stringify(signature),testFile);
+ allowed('const '+access+' = response.json()?.payload?.accessToken;');
+ allowed('const '+pw+' = credentialProvider.getValue();');
+ allowed('const '+pw+' = runtimeValue;');
+ allowed('const '+pw+' = process.env.CONFIG_VALUE;');
+ allowed('String'+access+'=secpApAccessTokenProvider.getAccessToken();');
+ allowed('return'+auth.toLowerCase()+'!=null?'+auth.toLowerCase()+':authMap.get(DEFAULT_AUTH_KEY);');
+ allowed(JSON.stringify('const '+access+' = response.json()?.payload?.accessToken;'));
+ allowed(header('runtimeValue'));
+ allowed(header('"{{binding}}"'));
+ allowed(header('authVar?\'{{\'+authVar+\'}}\':\'{{codepilot_source_authorization}}\''));
+ allowed(assignment(auth,'Basic {{binding}}'),config);
+ allowed(assignment(pw,'\${CONFIG_VALUE}'),config);
+ allowed(assignment(label,fixture),testFile);
+ allowed(assignment(label,'another-value'),testFile);
+ allowed(assignment(auth,'\n  mapping-key: value'),config);
+ allowed(assignment(label,fixture)+'\n'+assignment(label,'another-value'),testFile);
+ allowed('$'+label+' = New-Object System.Text.StringBuilder 1024','script.ps1');
+ assert.equal(hasSecretText('diff --git a/x b/x\n@@ -1 +1 @@\n'+assignment(pw,opaque),src),true,'fake diff syntax in a source file cannot hide a literal');
+});
+
+test('secret review keeps both hunk versions and never grants a blanket test-file exemption',()=>{
+ const label='password',opaque=['uV5','eS7','rT9','yA1'].join('');
+ const patch=(path:string,oldLine:string,newLine:string)=>[
+  'diff --git a/'+path+' b/'+path,
+  '--- a/'+path,'+++ b/'+path,'@@ -1 +1 @@','-'+oldLine,'+'+newLine
+ ].join('\n');
+ const sentinel=label+': hidden-test-value';
+ assert.equal(hasSecretDiff(patch('src/x.test.ts',sentinel,label+': another-value')),false);
+ assert.equal(hasSecretDiff(patch('src/x.ts',sentinel,'clean')),true);
+ assert.equal(hasSecretDiff(patch('src/x.test.ts','clean',label+': '+opaque)),true);
+ assert.equal(hasSecretDiff(patch('src/x.test.ts',label+': '+opaque,'clean')),true);
+ assert.equal(hasSecretDiff(patch('src/x.ts','const '+label+' = provider.oldValue();','const '+label+' = provider.newValue();')),false);
+});
+
+test('stage preview and commit preview enforce the same secret boundary without modifying Git state',async()=>{
+ const f=await fixture();try{
+  const label='password',opaque=['sA4','rQ7','vB2','mN6'].join('');
+  await writeFile(resolve(f.root,'a.ts'),'const x = 0;\n');const initial=await commit(f.root,'initial');
+  const path='a.test.ts';
+  await writeFile(resolve(f.root,path),'const '+label+' = '+JSON.stringify(opaque)+';\n');
+  await assert.rejects(()=>previewGitStage(f.id,[path]),/GIT_SECRET_REVIEW_BLOCKED/);
+  assert.equal(command(f.root,'diff','--cached'),'');
+  command(f.root,'add',path); // deliberately exercise independent commit gate in a disposable fixture
+  await assert.rejects(()=>previewGitCommit(f.id,'fix: 測試憑證防護'),/GIT_SECRET_REVIEW_BLOCKED/);
+  assert.equal(command(f.root,'rev-parse','HEAD'),initial);
+  command(f.root,'reset','--',path);
+  await writeFile(resolve(f.root,path),'const '+label+' = provider.getValue();\n');
+  const stage=await previewGitStage(f.id,[path]);await applyGitStage(stage.proposal_id);
+  const plan=await previewGitCommit(f.id,'fix: 驗證來源變數');await applyGitCommit(plan.proposal_id);
+  assert.notEqual(command(f.root,'rev-parse','HEAD'),initial);
+ }finally{await f.close();}
 });

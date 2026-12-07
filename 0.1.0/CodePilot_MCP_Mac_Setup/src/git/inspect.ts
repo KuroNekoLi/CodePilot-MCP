@@ -1,3 +1,4 @@
+import {checkSource} from './workflow.js';
 import {git,projectRoot,normalizeGitPath,checkDiff} from './workflow.js';
 import {scrub} from '../memory/tasks.js';
 export function commitRef(root:string,value='HEAD'){
@@ -39,7 +40,7 @@ export async function gitCompare(project:string|null,baseRef:string,ref:string,p
  return {project_id:project,base_sha:base,commit_sha:sha,files,diff:diff.slice(offset,offset+maxChars),diff_total_chars:diff.length,next_offset:offset+maxChars<diff.length?offset+maxChars:null,diff_complete:offset===0&&diff.length<=maxChars};
 }
 export async function gitFile(project:string|null,ref:string,path:string,repositoryPath="."){
- const root=await projectRoot(project,repositoryPath),sha=commitRef(root,ref),file=normalizeGitPath(path);const content=git(root,['cat-file','blob',sha+':'+file]);if(content.includes(0))throw new Error('GIT_BINARY_FILE');checkDiff(content.toString());return {project_id:project,commit_sha:sha,path:file,content:content.toString()};
+ const root=await projectRoot(project,repositoryPath),sha=commitRef(root,ref),file=normalizeGitPath(path);const content=git(root,['cat-file','blob',sha+':'+file]);if(content.includes(0))throw new Error('GIT_BINARY_FILE');checkSource(content.toString(),file);return {project_id:project,commit_sha:sha,path:file,content:content.toString()};
 }
 export async function gitOverview(project:string|null,action:'branches'|'tags'|'remotes'|'stash_list'|'reflog',repositoryPath="."){
  const root=await projectRoot(project,repositoryPath);
@@ -49,5 +50,5 @@ export async function gitOverview(project:string|null,action:'branches'|'tags'|'
 }
 export async function gitBlame(project:string|null,path:string,ref='HEAD',start=1,end=200,repositoryPath="."){
  if(!Number.isInteger(start)||!Number.isInteger(end)||start<1||end<start||end-start>1000)throw new Error('GIT_LINE_RANGE_INVALID');
- const root=await projectRoot(project,repositoryPath),sha=commitRef(root,ref);const result=git(root,['blame','--line-porcelain','-L',`${start},${end}`,sha,'--',normalizeGitPath(path)]).toString();checkDiff(result);return {project_id:project,commit_sha:sha,path,start,end,porcelain:result};
+ const root=await projectRoot(project,repositoryPath),sha=commitRef(root,ref);const result=git(root,['blame','--line-porcelain','-L',`${start},${end}`,sha,'--',normalizeGitPath(path)]).toString();checkSource(result,normalizeGitPath(path));return {project_id:project,commit_sha:sha,path,start,end,porcelain:result};
 }

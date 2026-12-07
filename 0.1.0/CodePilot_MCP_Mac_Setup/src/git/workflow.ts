@@ -1,3 +1,4 @@
+import {hasSecretText,hasSecretDiff} from './secret-scanner.js';
 import { validateCommitSubject } from "./commit-policy.js";
 import { verifyCommitGovernance } from "./governance.js";
 import { randomUUID, createHash } from "node:crypto";
@@ -32,15 +33,6 @@ type GitProposal = GitProposalTarget & {
 
 const MAX_DIFF_BYTES = 2 * 1024 * 1024;
 const TTL_MS = 10 * 60 * 1000;
-const SECRET_TEXT = /(?:authorization|proxy-authorization|cookie|set-cookie)\s*[:=]\s*(?:(?:bearer|basic)\s+)?[A-Za-z0-9._~+/=-]{12,}|(?:api[_-]?key|access[_-]?token|refresh[_-]?token|password|client[_-]?secret|secret)\s*[:=]\s*["']?[^\s"']{8,}|-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----/i;
-// A PowerShell StringBuilder initialized with a numeric capacity is empty.
-// Match the whole statement so lines with string initializers still get scanned.
-const EMPTY_POWERSHELL_BUFFER = /^[ +\-]?[ \t]*\$[A-Za-z_]\w*[ \t]*=[ \t]*New-Object[ \t]+(?:System\.)?Text\.StringBuilder[ \t]+[0-9]{1,5}[ \t]*;?[ \t]*\r?$/gim;
-
-function hasSecretText(text: string): boolean {
-  return SECRET_TEXT.test(text.replace(EMPTY_POWERSHELL_BUFFER, ""));
-}
-
 function proposalsFile(): string { return resolve(getDataDirectory(), "git-proposals.json"); }
 function sha256(value: string | Buffer): string { return createHash("sha256").update(value).digest("hex"); }
 function clean(value: string): string { return value.replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, "").replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, ""); }
@@ -54,9 +46,13 @@ function gitEnvironment(): NodeJS.ProcessEnv {
   env.GIT_CONFIG_NOSYSTEM = "1";
   return env;
 }
-export function checkDiff(diff: string): void {
+export function checkDiff(diff: string, sourcePath = ""): void {
   if (Buffer.byteLength(diff, "utf8") > MAX_DIFF_BYTES) throw new Error("GIT_DIFF_TOO_LARGE");
-  if (hasSecretText(diff)) throw new Error("GIT_SECRET_REVIEW_BLOCKED");
+  if (hasSecretDiff(diff, sourcePath)) throw new Error("GIT_SECRET_REVIEW_BLOCKED");
+}
+export function checkSource(text:string,sourcePath:string):void {
+  if (Buffer.byteLength(text, "utf8") > MAX_DIFF_BYTES) throw new Error("GIT_DIFF_TOO_LARGE");
+  if (hasSecretText(text,sourcePath)) throw new Error("GIT_SECRET_REVIEW_BLOCKED");
 }
 function assertFresh(item: GitProposal): void { if (Date.now() - Date.parse(item.created_at) > TTL_MS) throw new Error("GIT_PROPOSAL_EXPIRED"); }
 
@@ -233,7 +229,7 @@ async function stageFilePreview(root: string, path: string): Promise<{ file: Sta
     current = await readFile(real);
     if (current.includes(0)) throw new Error("BINARY_FILE_DENIED");
     const text = current.toString("utf8");
-    if (text.includes("\uFFFD") || hasSecretText(text)) throw new Error("GIT_SECRET_REVIEW_BLOCKED");
+    if (text.includes("\uFFFD") || hasSecretText(text, normalized)) throw new Error("GIT_SECRET_REVIEW_BLOCKED");
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
   }
@@ -245,7 +241,7 @@ async function stageFilePreview(root: string, path: string): Promise<{ file: Sta
   }
   const next = current?.toString("utf8") ?? "";
   const diff = createPatch(normalized, old, next, !mode ? "(new file)" : "HEAD", !current ? "(deleted)" : "working tree", { context: 3 });
-  checkDiff(diff);
+  checkDiff(diff, normalized);
   return { file: { path: normalized, expected_hash: current ? sha256(current) : null, mode: current ? mode ?? "100644" : "delete" }, diff };
 }
 
@@ -325,7 +321,7 @@ export async function applyGitStage(proposalId: string) {
 }
 
 function validateCommitMessage(message: string): void {
-  if (!message.trim() || message.length > 500 || SECRET_TEXT.test(message) || /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(message)) throw new Error("GIT_COMMIT_MESSAGE_INVALID");
+  if (!message.trim() || message.length > 500 || hasSecretText(message) || /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(message)) throw new Error("GIT_COMMIT_MESSAGE_INVALID");
   validateCommitSubject(message);
 }
 
