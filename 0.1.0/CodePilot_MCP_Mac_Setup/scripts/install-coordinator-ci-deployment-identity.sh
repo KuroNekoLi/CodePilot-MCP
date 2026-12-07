@@ -9,10 +9,12 @@ public_key="${1:-}"
 script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 deploy_source="$script_dir/deploy-coordinator-production.sh"
 command_source="$script_dir/codepilot-coordinator-ci-command.sh"
-[[ -f "$deploy_source" && -f "$command_source" ]] || { echo "Deployment scripts are missing." >&2; exit 1; }
+ghcr_login_source="$script_dir/configure-coordinator-ghcr-auth.sh"
+[[ -f "$deploy_source" && -f "$command_source" && -f "$ghcr_login_source" ]] || { echo "Deployment scripts are missing." >&2; exit 1; }
 
 install -o root -g root -m 0755 "$deploy_source" /usr/local/sbin/codepilot-coordinator-deploy
 install -o root -g root -m 0755 "$command_source" /usr/local/sbin/codepilot-coordinator-ci-command
+install -o root -g root -m 0755 "$ghcr_login_source" /usr/local/sbin/codepilot-coordinator-ghcr-login
 if ! getent passwd codepilot-deploy >/dev/null; then
   useradd --system --create-home --home-dir /var/lib/codepilot-deploy --shell /bin/sh codepilot-deploy
 fi
@@ -27,7 +29,7 @@ if ! grep -Fq -- "$key_body" "$authorized_keys"; then
 fi
 
 sudoers=/etc/sudoers.d/codepilot-coordinator-deploy
-printf 'codepilot-deploy ALL=(root) NOPASSWD: /usr/local/sbin/codepilot-coordinator-deploy *\n' > "$sudoers"
+printf 'codepilot-deploy ALL=(root) NOPASSWD: /usr/local/sbin/codepilot-coordinator-deploy *\ncodepilot-deploy ALL=(root) NOPASSWD: /usr/local/sbin/codepilot-coordinator-ghcr-login ""\n' > "$sudoers"
 chmod 0440 "$sudoers"
 visudo -cf "$sudoers" >/dev/null
 echo "Installed isolated CI deployment identity and fixed deployment entrypoint."

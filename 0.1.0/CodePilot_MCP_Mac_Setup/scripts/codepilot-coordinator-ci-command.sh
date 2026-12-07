@@ -2,6 +2,9 @@
 set -Eeuo pipefail
 
 command_line="${SSH_ORIGINAL_COMMAND:-}"
+if [[ "$command_line" == "ghcr-login" ]]; then
+  exec sudo -n /usr/local/sbin/codepilot-coordinator-ghcr-login
+fi
 read -r operation commit image revision fingerprint extra <<< "$command_line"
 [[ "$operation" == deploy && -z "${extra:-}" ]] || { echo "Unsupported CI SSH command" >&2; exit 2; }
 [[ "$commit" =~ ^[0-9a-f]{40}$ ]] || { echo "Invalid deployment commit" >&2; exit 2; }

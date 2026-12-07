@@ -47,6 +47,7 @@ jobs:
           bash -n scripts/codepilot-coordinator-ci-command.sh
           bash -n scripts/install-coordinator-ci-deployment-identity.sh
           bash scripts/deploy-coordinator-ci-command.test.sh
+          bash -n scripts/configure-coordinator-ghcr-auth.sh
           node --check scripts/deploy-coordinator-production.mjs
           npx --no-install tsc -p tsconfig.coordinator-tests.json
           node --test --test-concurrency=1 dist/coordinator/store.test.js dist/coordinator/server.test.js dist/coordinator/bbc-client.test.js dist/coordinator/firebase-service-account.test.js dist/workflows/bbc-quality.test.js dist/workflows/bbc-firebase-sync.test.js
@@ -113,6 +114,7 @@ jobs:
           REVISION: ${{ needs.publish.outputs.revision }}
           FINGERPRINT: ${{ needs.publish.outputs.fingerprint }}
           COORDINATOR_BUILD_EPOCH: ${{ vars.COORDINATOR_BUILD_EPOCH }}
+          GHCR_READ_TOKEN: ${{ secrets.GHCR_READ_TOKEN }}
         run: |
           set -euo pipefail
           git fetch origin main
@@ -122,6 +124,7 @@ jobs:
           fi
           git switch -C main "$GITHUB_SHA"
           [[ -n "$DEPLOY_KEY" && -n "$KNOWN_HOSTS" && -n "$DEPLOY_HOST" ]] || { echo 'Production deployment requires owner-provisioned environment credentials.' >&2; exit 1; }
+          [[ -n "$GHCR_READ_TOKEN" ]] || { echo 'Production deployment requires the GHCR_READ_TOKEN environment secret.' >&2; exit 1; }
           umask 077
           identity="$(mktemp "$RUNNER_TEMP/coordinator-key.XXXXXXXX")"
           trap 'rm -f "$identity"' EXIT

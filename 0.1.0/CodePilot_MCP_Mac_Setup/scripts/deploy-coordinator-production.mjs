@@ -21,6 +21,8 @@ const expected = value("--commit", "HEAD");
 const registryImage = value("--image", "");
 const imageRevision = value("--image-revision", "");
 const fingerprint = value("--fingerprint", "");
+let ghcrReadToken = process.env.GHCR_READ_TOKEN ?? "";
+delete process.env.GHCR_READ_TOKEN;
 if (registryImage || imageRevision || fingerprint) {
   if (!/^ghcr\.io\/kuronekoli\/codepilot-coordinator@sha256:[a-f0-9]{64}$/.test(registryImage) ||
       !/^[a-f0-9]{40}$/.test(imageRevision) || !/^[a-f0-9]{64}$/.test(fingerprint)) {
@@ -91,6 +93,19 @@ try {
       stdio: ["pipe", "inherit", "inherit"], input: stdin => pipeline(createReadStream(archive), stdin),
     });
   } else {
+    if (!ghcrReadToken) throw Error("GHCR_READ_TOKEN is required for CI digest deployment");
+    const tokenInput = Buffer.from(`${ghcrReadToken}\n`, "utf8");
+    ghcrReadToken = "";
+    await run("ssh", [...sshOptions, host, "ghcr-login"], {
+      stdio: ["pipe", "inherit", "inherit"],
+      input: stdin => new Promise((resolveInput, rejectInput) => {
+        stdin.end(tokenInput, error => {
+          tokenInput.fill(0);
+          error ? rejectInput(error) : resolveInput();
+        });
+      }),
+    });
+    console.log("VPS GHCR read-only authentication refreshed through the fixed SSH entrypoint.");
     console.log("Deploying CI image by digest; source archive transfer skipped.");
     console.log(`開始正式部署 production-${short}；使用 VPS 固定 CI 部署入口。`);
     const command = `deploy ${commit} ${registryImage} ${imageRevision} ${fingerprint}`;
