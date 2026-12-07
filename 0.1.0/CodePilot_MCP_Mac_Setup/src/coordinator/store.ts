@@ -208,6 +208,11 @@ export function openCoordinatorDatabase(path: string): Database.Database {
   initializeBbcBatch.immediate();
   db.exec(`CREATE INDEX IF NOT EXISTS coordinator_publications_queue ON coordinator_publications(state,publisher_lease_until_ms,created_at_ms);
     CREATE INDEX IF NOT EXISTS coordinator_publications_target ON coordinator_publications(target_key,publication_generation);`);
+  if (schemaVersion > 0 && schemaVersion < 3) {
+    const maintenance = getCoordinatorMaintenance(db);
+    if (!maintenance.enabled) setCoordinatorMaintenance(db, true);
+  }
+  db.pragma("user_version = 3");
   return db;
 }
 
