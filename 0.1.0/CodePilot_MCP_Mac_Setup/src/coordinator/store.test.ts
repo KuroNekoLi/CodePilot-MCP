@@ -231,19 +231,20 @@ test("five parallel agent slots on one BBC Worker claim distinct jobs; duplicate
   }finally{f.close();}
 });
 
-test("stage caps skip saturated stages before candidate selection, and expired leases free slots",()=>{
-  const f=fixture();try{
-    const id=BBC_COORDINATOR_WORKFLOW.workflow_id;
-    registerWorkflow(f.db,BBC_COORDINATOR_WORKFLOW,NOW);issueWorker(f.db,worker("pool",["bbc.pipeline"]),NOW);
-    createJobs(f.db,id,[...Array.from({length:4},(_,i)=>({job_key:"download-"+i,title:"Download",stage:"DOWNLOAD"})),
-      {job_key:"asr-0",title:"ASR",stage:"TRANSCRIPTION"},{job_key:"asr-1",title:"ASR",stage:"TRANSCRIPTION"},
-      {job_key:"text-0",title:"Text",stage:"SUBTITLE_REVIEW"}],NOW);
-    for(let slot=1;slot<=3;slot++)assert.ok(claimNextJob(f.db,"pool",id,30_000,NOW,"download-"+(slot-1),slot));
-    assert.equal(claimNextJob(f.db,"pool",id,30_000,NOW,"download-3",4),null);
-    assert.ok(claimNextJob(f.db,"pool",id,30_000,NOW,"asr-0",4));
-    assert.equal(claimNextJob(f.db,"pool",id,30_000,NOW,"asr-1",5),null);
-    assert.equal(claimNextJob(f.db,"pool",id,30_000,NOW,undefined,5)?.job_key,"text-0");
-    assert.equal(getBbcWorkerPool(f.db,"pool",NOW+30_001).active_count,0);
-    assert.ok(claimNextJob(f.db,"pool",id,30_000,NOW+30_001,"download-3",1));
-  }finally{f.close();}
-});
+for(const stage of ["DOWNLOAD","TRANSCRIPTION","FIREBASE_SYNCHRONIZATION"]){
+  test(`all five BBC slots may claim ${stage}; expiration frees capacity`,async()=>{
+    const f=fixture();try{
+      const id=BBC_COORDINATOR_WORKFLOW.workflow_id;
+      registerWorkflow(f.db,BBC_COORDINATOR_WORKFLOW,NOW);issueWorker(f.db,worker("pool",["bbc.pipeline"]),NOW);
+      createJobs(f.db,id,Array.from({length:6},(_,i)=>({job_key:"stage-job-"+i,title:"Stage test",stage})),NOW);
+      const results=await Promise.all([1,2,3,4,5,1].map(slot=>threadClaim(f.dbPath,"pool",id,NOW,slot)));
+      const claims=results.filter(Boolean) as Array<{job_id:string;stage:string;agent_slot:number}>;
+      assert.equal(claims.length,5);
+      assert.ok(claims.every(job=>job.stage===stage));
+      assert.equal(new Set(claims.map(job=>job.job_id)).size,5);
+      assert.equal(getBbcWorkerPool(f.db,"pool",NOW).active_count,5);
+      assert.equal(getBbcWorkerPool(f.db,"pool",NOW+30_001).active_count,0);
+      assert.ok(claimNextJob(f.db,"pool",id,30_000,NOW+30_001,undefined,1));
+    }finally{f.close();}
+  });
+}

@@ -1,7 +1,9 @@
+const MAX_CONCURRENT_JOBS = 5;
+
 export const BBC_WORKER_POOL = {
   version: 1,
-  max_concurrent_jobs: 5,
-  stage_limits: { DOWNLOAD: 3, TRANSCRIPTION: 1, FIREBASE_SYNCHRONIZATION: 1 },
+  max_concurrent_jobs: MAX_CONCURRENT_JOBS,
+  stage_limits: { DOWNLOAD: MAX_CONCURRENT_JOBS, TRANSCRIPTION: MAX_CONCURRENT_JOBS, FIREBASE_SYNCHRONIZATION: MAX_CONCURRENT_JOBS },
 } as const;
 
 export type LiveAgentLease = { job_id: string; stage: string; agent_slot: number };
