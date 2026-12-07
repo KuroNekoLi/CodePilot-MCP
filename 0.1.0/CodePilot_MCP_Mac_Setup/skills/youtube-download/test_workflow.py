@@ -1,9 +1,18 @@
-import unittest, tempfile, csv
+import unittest, tempfile, csv, os, json
 from pathlib import Path
 from unittest.mock import patch
 import workflow as w
 
 class TestWorkflow(unittest.TestCase):
+    @unittest.skipUnless(os.name=="nt","Windows launcher configuration")
+    def test_gateway_config_without_terminal_path(self):
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d); config=root/"CodePilotMCP"; config.mkdir()
+            binary=root/"yt-dlp.exe";binary.touch()
+            (config/"config.json").write_text(json.dumps({"env":{"YT_DLP_PATH":str(binary)}}))
+            with patch.dict(os.environ,{"APPDATA":d},clear=True),patch.object(w.shutil,"which",return_value=None):
+                self.assertEqual(w.tool("yt-dlp"),str(binary.resolve()))
+
     def test_urls(self):
         i="QOohGyMfHSc"
         self.assertEqual(w.video_id(w.url(i)),i)

@@ -62,3 +62,19 @@ test("claim first resumes existing jobs even when discovery is broken", async t 
   assert.equal(result.claimed?.job_id,"existing");
   assert.equal(claims,1);
 });
+
+test("pool slot claims negotiate support before mutation and backlog-only claim does not discover",async t=>{
+  const {runRemote}=await import("./bbc-client.js");
+  let claims=0,supported=false;
+  const server=createServer((req,res)=>{
+    res.setHeader("content-type","application/json");
+    if(req.method==="GET"){res.end(JSON.stringify({jobs:[],...(supported?{worker_pool:{version:1,max_concurrent_jobs:5,active:[],active_count:0}}:{})}));return;}
+    claims++;assert.equal(req.headers["x-bbc-agent-slot"],"2");res.end(JSON.stringify({job:null}));
+  });
+  await new Promise<void>(resolve=>server.listen(0,"127.0.0.1",resolve));
+  t.after(()=>server.close());const address=server.address();assert.ok(address&&typeof address!=="string");
+  const config={baseUrl:`http://127.0.0.1:${address.port}`,workerId:"worker",token:"test-token",timeoutMs:1000,agentSlot:2};
+  const unexpected=async()=>{throw Error("unexpected discovery");};
+  await assert.rejects(runRemote(config,50,undefined,unexpected,false),/WORKER_POOL_UPDATE_REQUIRED/);assert.equal(claims,0);
+  supported=true;const result=await runRemote(config,50,undefined,unexpected,false);assert.equal(result.claimed,null);assert.equal(claims,1);
+});

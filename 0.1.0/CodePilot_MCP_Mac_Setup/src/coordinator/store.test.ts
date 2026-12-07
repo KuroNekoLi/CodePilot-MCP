@@ -6,7 +6,7 @@ import { Worker } from "node:worker_threads";
 import test from "node:test";
 import { BBC_COORDINATOR_WORKFLOW } from "./bbc-client.js";
 import {
-  authenticateWorker, claimNextJob, createJobs, exportProgressCsv, getBbcWorkerToolCapabilities, hashCanonical, issueWorker, listJobArtifacts,
+  authenticateWorker, claimNextJob, createJobs, exportProgressCsv, getBbcWorkerToolCapabilities, hashCanonical, issueWorker, listJobArtifacts, releaseLease, getBbcWorkerPool, assertBbcAgentSlot, listWorkflowJobPage,
   getCoordinatorMaintenance, getJob, openCoordinatorDatabase, preparePublication, registerArtifact, claimPublication, finishPublication,
   registerWorkflow, reportCheckpoint, revokeWorker, setCoordinatorMaintenance, submitQualityReceipt, type WorkerIdentity,
 } from "./store.js";
@@ -20,8 +20,8 @@ const WORKFLOW={workflow_id:"other-workflow",version:"1.0.0",stages:[
 ]};
 function worker(id:string,capabilities:string[]=["workflow.other-workflow"]):WorkerIdentity{return {worker_id:id,device_id:`device-${id}`,runtime_id:"codepilot",session_id:"session-1",instance_id:`instance-${id}`,platform:"darwin",capabilities};}
 function fixture(){const root=mkdtempSync(join(tmpdir(),"coordinator-test-")),dbPath=join(root,"db","coordinator.sqlite3"),db=openCoordinatorDatabase(dbPath);registerWorkflow(db,WORKFLOW,NOW);return {root,db,dbPath,close(){db.close();rmSync(root,{recursive:true,force:true});}};}
-function threadClaim(databasePath:string,workerId:string,workflowId:string,now:number):Promise<unknown>{
-  return new Promise((resolve,reject)=>{const child=new Worker(new URL("./claim-child.js",import.meta.url),{workerData:{databasePath,workerId,workflowId,now}});child.once("message",resolve);child.once("error",reject);child.once("exit",code=>{if(code!==0)reject(new Error(`CLAIM_THREAD_EXIT_${code}`));});});
+function threadClaim(databasePath:string,workerId:string,workflowId:string,now:number,agentSlot?:number):Promise<unknown>{
+  return new Promise((resolve,reject)=>{const child=new Worker(new URL("./claim-child.js",import.meta.url),{workerData:{databasePath,workerId,workflowId,now,agentSlot}});child.once("message",resolve);child.once("error",reject);child.once("exit",code=>{if(code!==0)reject(new Error(`CLAIM_THREAD_EXIT_${code}`));});});
 }
 
 test("workflow and per-device credentials are idempotent and independently revocable",()=>{
@@ -126,7 +126,8 @@ test("BBC authorization lets a stage-limited legacy worker continue across all s
     assert.equal(BBC_COORDINATOR_WORKFLOW.stages.every(stage=>!("required_capabilities" in stage)),true);
     assert.throws(()=>claimNextJob(db,"unregistered",BBC_COORDINATOR_WORKFLOW.workflow_id,30_000,NOW+6),/COORDINATOR_WORKER_NOT_FOUND_OR_REVOKED/);
     createJobs(db,BBC_COORDINATOR_WORKFLOW.workflow_id,BBC_COORDINATOR_WORKFLOW.stages.map((stage,index)=>({job_key:`bbc-stage-${index}`,title:stage.id,stage:stage.id})),NOW+7);
-    for(const stage of BBC_COORDINATOR_WORKFLOW.stages){const job=claimNextJob(db,"asr-only",BBC_COORDINATOR_WORKFLOW.workflow_id,30_000,NOW+8,`bbc-stage-${BBC_COORDINATOR_WORKFLOW.stages.indexOf(stage)}`);assert.equal(job?.stage,stage.id);}
+    releaseLease(db,nextStage.job_id,{worker_id:"asr-only",fencing_token:nextStage.fencing_token},NOW+7);
+    for(const stage of BBC_COORDINATOR_WORKFLOW.stages){const job=claimNextJob(db,"asr-only",BBC_COORDINATOR_WORKFLOW.workflow_id,30_000,NOW+8,`bbc-stage-${BBC_COORDINATOR_WORKFLOW.stages.indexOf(stage)}`);assert.equal(job?.stage,stage.id);assert.ok(job);releaseLease(db,job.job_id,{worker_id:"asr-only",fencing_token:job.fencing_token},NOW+9);}
   }finally{db.close();rmSync(root,{recursive:true,force:true});}
 });
 
@@ -203,5 +204,46 @@ test("BBC compatibility CSV preserves the seven legacy columns without claiming 
     const workflow={workflow_id:"bbc-pipeline-v1",version:"1.0.0",stages:[{id:"DISCOVERY",completion_artifacts:[],completion_receipts:[]}]};registerWorkflow(f.db,workflow,NOW);
     createJobs(f.db,workflow.workflow_id,[{job_key:"bbc-video-compat",title:"Compatibility row",checkpoint:{source_url:"https://example.test/video",migration_provenance:{legacy_video_id:"video-compat",legacy_status:"FIREBASE_VERIFIED",reconciliation_required:true,legacy_csv_row:{index:"7",video_id:"video-compat",url:"https://example.test/video",audio:"legacy-artifact://media/sha256/abc",subtitle:"legacy-artifact://subtitle/sha256/def",status:"FIREBASE_VERIFIED",notes:"historical note"}}}}],NOW);
     const csv=exportProgressCsv(f.db,workflow.workflow_id);assert.equal(csv.split("\r\n")[0],'"index","video_id","url","audio","subtitle","status","notes"');assert.match(csv,/"7","video-compat","https:\/\/example\.test\/video","legacy-artifact:\/\/media\/sha256\/abc","legacy-artifact:\/\/subtitle\/sha256\/def","RECONCILIATION_REQUIRED","historical note; historical_status=FIREBASE_VERIFIED; coordinator=reconciliation_required"/);
+  }finally{f.close();}
+});
+
+test("five parallel agent slots on one BBC Worker claim distinct jobs; duplicate slot cannot claim",async()=>{
+  const f=fixture();try{
+    const id=BBC_COORDINATOR_WORKFLOW.workflow_id;
+    registerWorkflow(f.db,BBC_COORDINATOR_WORKFLOW,NOW);
+    issueWorker(f.db,worker("pool",["bbc.pipeline"]),NOW);
+    createJobs(f.db,id,Array.from({length:6},(_,i)=>({job_key:"pool-job-"+i,title:"Pool test",stage:"CONTENT_VALIDATION"})),NOW);
+    const result=await Promise.all([1,2,3,4,5,1].map(slot=>threadClaim(f.dbPath,"pool",id,NOW,slot)));
+    const claims=result.filter(Boolean) as Array<{job_id:string;agent_slot:number;fencing_token:number}>;
+    assert.equal(claims.length,5);assert.equal(new Set(claims.map(x=>x.job_id)).size,5);
+    assert.equal(new Set(claims.map(x=>x.agent_slot)).size,5);
+    assert.equal(getBbcWorkerPool(f.db,"pool",NOW).active_count,5);
+    const first=claims.find(x=>x.agent_slot===1)!;
+    assert.throws(()=>assertBbcAgentSlot(f.db,first.job_id,"pool",first.fencing_token,2),/AGENT_SLOT_CONFLICT/);
+    assertBbcAgentSlot(f.db,first.job_id,"pool",first.fencing_token,1);
+    assert.throws(()=>claimNextJob(f.db,"pool",id,30_000,NOW,undefined,6),/AGENT_SLOT_INVALID/);
+    const page=listWorkflowJobPage(f.db,{workflow_id:id,limit:2,offset:0});
+    assert.equal(page.summary.total_count,6);assert.equal(page.summary.status_counts.RUNNING,5);assert.equal(page.next_offset,2);
+    releaseLease(f.db,first.job_id,{worker_id:"pool",fencing_token:first.fencing_token},NOW+1);
+    assert.ok(claimNextJob(f.db,"pool",id,30_000,NOW+2,undefined,1));
+    const mode=setCoordinatorMaintenance(f.db,true,undefined,NOW+3);
+    assert.equal(mode.drained,false);assert.throws(()=>claimNextJob(f.db,"pool",id,30_000,NOW+4,undefined,2),/MAINTENANCE_DRAINING/);
+  }finally{f.close();}
+});
+
+test("stage caps skip saturated stages before candidate selection, and expired leases free slots",()=>{
+  const f=fixture();try{
+    const id=BBC_COORDINATOR_WORKFLOW.workflow_id;
+    registerWorkflow(f.db,BBC_COORDINATOR_WORKFLOW,NOW);issueWorker(f.db,worker("pool",["bbc.pipeline"]),NOW);
+    createJobs(f.db,id,[...Array.from({length:4},(_,i)=>({job_key:"download-"+i,title:"Download",stage:"DOWNLOAD"})),
+      {job_key:"asr-0",title:"ASR",stage:"TRANSCRIPTION"},{job_key:"asr-1",title:"ASR",stage:"TRANSCRIPTION"},
+      {job_key:"text-0",title:"Text",stage:"SUBTITLE_REVIEW"}],NOW);
+    for(let slot=1;slot<=3;slot++)assert.ok(claimNextJob(f.db,"pool",id,30_000,NOW,"download-"+(slot-1),slot));
+    assert.equal(claimNextJob(f.db,"pool",id,30_000,NOW,"download-3",4),null);
+    assert.ok(claimNextJob(f.db,"pool",id,30_000,NOW,"asr-0",4));
+    assert.equal(claimNextJob(f.db,"pool",id,30_000,NOW,"asr-1",5),null);
+    assert.equal(claimNextJob(f.db,"pool",id,30_000,NOW,undefined,5)?.job_key,"text-0");
+    assert.equal(getBbcWorkerPool(f.db,"pool",NOW+30_001).active_count,0);
+    assert.ok(claimNextJob(f.db,"pool",id,30_000,NOW+30_001,"download-3",1));
   }finally{f.close();}
 });

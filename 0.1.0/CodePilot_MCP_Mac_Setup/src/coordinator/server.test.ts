@@ -286,3 +286,25 @@ test("job keys accept leading YouTube punctuation and report invalid fields",asy
     assert.equal(claim.body.job.job_key,"-abcdefghij");
   }finally{await f.close();}
 });
+
+test("BBC pool API rejects cross-slot writes and reports authoritative counts",async()=>{
+  const f=await fixture();try{
+    await json(f.base,"/api/v1/admin/workflows",admin("POST",workflow));
+    const identity={worker_id:"worker-pool",device_id:"device-pool",runtime_id:"codepilot",session_id:"session-pool",instance_id:"instance-pool",platform:"win32",capabilities:["bbc.pipeline"]};
+    const created=await json(f.base,"/api/v1/admin/workers",{...admin("POST",identity),headers:{...admin("POST",identity).headers,"idempotency-key":"provision-pool"}});
+    const token=created.body.token as string,path="/api/v1/workflows/bbc-pipeline-v1/jobs";
+    await json(f.base,path,worker(token,"POST",{jobs:Array.from({length:6},(_,i)=>({job_key:"api-pool-"+i,title:"Pool test"}))},{"idempotency-key":"seed-pool"}));
+    const results=await Promise.all([1,2,3,4,5,1].map((slot,i)=>json(f.base,path+"/claim",worker(token,"POST",{agent_slot:slot},{"x-bbc-agent-slot":String(slot),"idempotency-key":"claim-pool-"+i}))));
+    assert.ok(results.every(r=>r.response.status===200));
+    const jobs=results.map(r=>r.body.job).filter(Boolean);
+    assert.equal(jobs.length,5);assert.equal(new Set(jobs.map(j=>j.job_id)).size,5);
+    const page=await json(f.base,path+"?limit=1",worker(token,"GET"));
+    assert.equal(page.body.summary.total_count,6);assert.equal(page.body.summary.status_counts.RUNNING,5);assert.equal(page.body.next_offset,1);
+    assert.equal(page.body.worker_pool.version,1);assert.equal(page.body.worker_pool.active_count,5);
+    const job=jobs.find(j=>j.agent_slot===2),lease="/api/v1/jobs/"+job.job_id+"/lease/release";
+    const wrong=await json(f.base,lease,worker(token,"POST",{fencing_token:job.fencing_token},{"x-bbc-agent-slot":"1"}));
+    assert.equal(wrong.response.status,409);assert.equal(wrong.body.error.code,"COORDINATOR_AGENT_SLOT_CONFLICT");
+    const correct=await json(f.base,lease,worker(token,"POST",{fencing_token:job.fencing_token},{"x-bbc-agent-slot":"2"}));
+    assert.equal(correct.response.status,200);
+  }finally{await f.close();}
+});

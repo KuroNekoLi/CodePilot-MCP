@@ -1,3 +1,4 @@
+import { BBC_WORKER_POOL, poolSlotAvailable, saturatedPoolStages, validateAgentSlot, type LiveAgentLease, type WorkerPoolSnapshot } from "./worker-pool.js";
 import { JOB_KEY_PATTERN } from "./job-key.js";
 import Database from "better-sqlite3";
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
@@ -10,7 +11,7 @@ export type StageDefinition = { id: string; required_capabilities?: string[]; co
 export type WorkflowDefinition = { workflow_id: string; version: string; stages: StageDefinition[] };
 export type WorkerIdentity = { worker_id: string; device_id: string; runtime_id: string; session_id: string; instance_id: string; platform: string; capabilities: string[] };
 export type CoordinatorJob = {
-  job_id: string; workflow_id: string; job_key: string; title: string; stage: string; status: CoordinatorStatus;
+  job_id: string; workflow_id: string; job_key: string; title: string; stage: string; status: CoordinatorStatus; agent_slot?: number;
   priority: number; attempt: number; max_attempts: number; required_capabilities: string[];
   lease_owner: string | null; lease_until_ms: number | null; fencing_token: number;
   available_at_ms: number; checkpoint: Record<string, unknown>; created_at_ms: number; updated_at_ms: number;
@@ -109,6 +110,13 @@ export function openCoordinatorDatabase(path: string): Database.Database {
       UNIQUE(workflow_id, job_key)
     ) STRICT;
     CREATE INDEX IF NOT EXISTS coordinator_jobs_claim ON coordinator_jobs(workflow_id, status, available_at_ms, priority DESC, created_at_ms);
+    CREATE TABLE IF NOT EXISTS coordinator_bbc_agent_slots (
+      job_id TEXT PRIMARY KEY REFERENCES coordinator_jobs(job_id),
+      worker_id TEXT NOT NULL REFERENCES coordinator_workers(worker_id),
+      agent_slot INTEGER NOT NULL CHECK(agent_slot BETWEEN 1 AND 5),
+      fencing_token INTEGER NOT NULL
+    ) STRICT;
+    CREATE INDEX IF NOT EXISTS coordinator_jobs_worker_live ON coordinator_jobs(workflow_id,lease_owner,status,lease_until_ms);
     CREATE TABLE IF NOT EXISTS coordinator_artifacts (
       sha256 TEXT PRIMARY KEY CHECK(length(sha256)=64), size_bytes INTEGER NOT NULL,
       storage_key TEXT NOT NULL, created_at_ms INTEGER NOT NULL
@@ -387,23 +395,48 @@ function recoverExpired(db: Database.Database, now: number) {
   }
 }
 
-export function claimNextJob(db: Database.Database, workerId: string, workflowId: string, leaseMs = 300_000, now = Date.now(), jobKey?: string): CoordinatorJob | null {
+// Slot occupancy is derived from current fenced leases, never from stale slot rows.
+export function getBbcWorkerPool(db: Database.Database, workerId: string, now=Date.now()): WorkerPoolSnapshot {
+  const active=db.prepare(`SELECT j.job_id,j.stage,COALESCE(s.agent_slot,1) AS agent_slot
+    FROM coordinator_jobs j LEFT JOIN coordinator_bbc_agent_slots s ON s.job_id=j.job_id
+      AND s.worker_id=j.lease_owner AND s.fencing_token=j.fencing_token
+    WHERE j.workflow_id=? AND j.lease_owner=? AND j.status='RUNNING' AND j.lease_until_ms>?
+    ORDER BY agent_slot,j.job_id`).all(BBC_WORKFLOW_ID,workerId,now) as LiveAgentLease[];
+  return {...BBC_WORKER_POOL,active,active_count:active.length};
+}
+
+// Logical routing isolation within a shared Worker credential, not a new authentication boundary.
+// Existing pre-upgrade leases and clients are assigned slot 1.
+export function assertBbcAgentSlot(db:Database.Database,jobId:string,workerId:string,fencingToken:number,agentSlot:number) {
+  validateAgentSlot(agentSlot);
+  const row=db.prepare(`SELECT j.workflow_id,s.agent_slot FROM coordinator_jobs j
+    LEFT JOIN coordinator_bbc_agent_slots s ON s.job_id=j.job_id AND s.worker_id=? AND s.fencing_token=?
+    WHERE j.job_id=?`).get(workerId,fencingToken,jobId) as {workflow_id:string;agent_slot:number|null}|undefined;
+  if(row?.workflow_id===BBC_WORKFLOW_ID && (row.agent_slot??1)!==agentSlot) throw new Error("COORDINATOR_AGENT_SLOT_CONFLICT");
+}
+
+export function claimNextJob(db: Database.Database, workerId: string, workflowId: string, leaseMs = 300_000, now = Date.now(), jobKey?: string, agentSlot=1): CoordinatorJob | null {
   if (!Number.isInteger(leaseMs) || leaseMs < 30_000 || leaseMs > 3_600_000) throw new Error("COORDINATOR_LEASE_RANGE_INVALID");
   const worker = db.prepare("SELECT capabilities_json FROM coordinator_workers WHERE worker_id=? AND revoked_at_ms IS NULL").get(workerId) as {capabilities_json:string}|undefined;
   if (!worker) throw new Error("COORDINATOR_WORKER_NOT_FOUND_OR_REVOKED");
   const capabilities = JSON.parse(worker.capabilities_json) as string[];
   const isBbcWorkflow=workflowId===BBC_WORKFLOW_ID;
+  if(isBbcWorkflow)validateAgentSlot(agentSlot);
   if (isBbcWorkflow&&!hasBbcWorkflowAccess(capabilities)) throw new Error("COORDINATOR_WORKFLOW_FORBIDDEN");
   const definition = workflow(db,workflowId);
   if (!workerCanAccessWorkflow(db,capabilities,workflowId)) throw new Error("COORDINATOR_WORKFLOW_FORBIDDEN");
   const tx = db.transaction(() => {
     if(Number((db.prepare("SELECT enabled FROM coordinator_maintenance WHERE id=1").get() as {enabled:number}).enabled)===1)throw new Error("COORDINATOR_MAINTENANCE_DRAINING");
     recoverExpired(db,now);
+    const active=isBbcWorkflow?getBbcWorkerPool(db,workerId,now).active:[];
+    if(isBbcWorkflow&&!poolSlotAvailable(active,agentSlot))return null;
+    const saturated=isBbcWorkflow?saturatedPoolStages(active):[];
+    const stageFilter=saturated.length?` AND stage NOT IN (${saturated.map(()=>"?").join(",")})`:"";
     const stageRank=definition.stages.map((stage,index)=>`WHEN '${stage.id}' THEN ${index+1}`).join(" ");
     const candidates = jobKey
-      ? db.prepare(`SELECT * FROM coordinator_jobs WHERE workflow_id=? AND job_key=? AND status IN ('PENDING','RETRYABLE') AND available_at_ms<=?`).all(workflowId,jobKey,now) as Array<Record<string,unknown>>
-      : db.prepare(`SELECT * FROM coordinator_jobs WHERE workflow_id=? AND status IN ('PENDING','RETRYABLE') AND available_at_ms<=?
-        ORDER BY priority DESC,CASE stage ${stageRank} ELSE 0 END DESC,CASE status WHEN 'RETRYABLE' THEN 0 ELSE 1 END,updated_at_ms ASC,job_id ASC LIMIT 100`).all(workflowId,now) as Array<Record<string,unknown>>;
+      ? db.prepare(`SELECT * FROM coordinator_jobs WHERE workflow_id=? AND job_key=? AND status IN ('PENDING','RETRYABLE') AND available_at_ms<=?${stageFilter}`).all(workflowId,jobKey,now,...saturated) as Array<Record<string,unknown>>
+      : db.prepare(`SELECT * FROM coordinator_jobs WHERE workflow_id=? AND status IN ('PENDING','RETRYABLE') AND available_at_ms<=?${stageFilter}
+        ORDER BY priority DESC,CASE stage ${stageRank} ELSE 0 END DESC,CASE status WHEN 'RETRYABLE' THEN 0 ELSE 1 END,updated_at_ms ASC,job_id ASC LIMIT 100`).all(workflowId,now,...saturated) as Array<Record<string,unknown>>;
     const job = candidates.find(row => {
       const checkpoint=JSON.parse(String(row.checkpoint_json)) as Record<string,unknown>;
       const migration=checkpoint.migration_provenance as Record<string,unknown>|undefined;
@@ -418,8 +451,12 @@ export function claimNextJob(db: Database.Database, workerId: string, workflowId
       WHERE job_id=? AND status IN ('PENDING','RETRYABLE') AND available_at_ms<=? AND fencing_token=?`)
       .run(workerId,leaseUntil,fencingToken,now,job.job_id,now,job.fencing_token).changes;
     if (changed !== 1) throw new Error("COORDINATOR_CLAIM_CONFLICT");
-    event(db,{workflow_id:workflowId,job_id:String(job.job_id),worker_id:workerId,event_type:"JOB_CLAIMED",fencing_token:fencingToken,payload:{lease_until_ms:leaseUntil,stage:job.stage},now});
-    return decodeJob(db.prepare("SELECT * FROM coordinator_jobs WHERE job_id=?").get(job.job_id) as Record<string,unknown>);
+    if(isBbcWorkflow)db.prepare(`INSERT INTO coordinator_bbc_agent_slots(job_id,worker_id,agent_slot,fencing_token)
+      VALUES(?,?,?,?) ON CONFLICT(job_id) DO UPDATE SET worker_id=excluded.worker_id,agent_slot=excluded.agent_slot,fencing_token=excluded.fencing_token`)
+      .run(job.job_id,workerId,agentSlot,fencingToken);
+    event(db,{workflow_id:workflowId,job_id:String(job.job_id),worker_id:workerId,event_type:"JOB_CLAIMED",fencing_token:fencingToken,payload:{lease_until_ms:leaseUntil,stage:job.stage,...(isBbcWorkflow?{agent_slot:agentSlot}:{})},now});
+    const claimed=decodeJob(db.prepare("SELECT * FROM coordinator_jobs WHERE job_id=?").get(job.job_id) as Record<string,unknown>);
+    return isBbcWorkflow?{...claimed,agent_slot:agentSlot}:claimed;
   });
   return tx.immediate();
 }
@@ -593,8 +630,22 @@ export function listJobs(db: Database.Database, input: {workflow_id?:string;stat
   const clauses:string[]=[], params:unknown[]=[];
   if (input.workflow_id) {clauses.push("workflow_id=?");params.push(input.workflow_id);}
   if (input.status) {if(!COORDINATOR_STATUSES.includes(input.status))throw new Error("COORDINATOR_STATUS_INVALID");clauses.push("status=?");params.push(input.status);}
-  return db.prepare(`SELECT * FROM coordinator_jobs ${clauses.length?`WHERE ${clauses.join(" AND ")}`:""} ORDER BY updated_at_ms DESC LIMIT ? OFFSET ?`)
+  return db.prepare(`SELECT * FROM coordinator_jobs ${clauses.length?`WHERE ${clauses.join(" AND ")}`:""} ORDER BY updated_at_ms DESC,job_id ASC LIMIT ? OFFSET ?`)
     .all(...params,limit,offset).map(row=>decodeJob(row as Record<string,unknown>));
+}
+
+export function listWorkflowJobPage(db:Database.Database,input:{workflow_id:string;status?:CoordinatorStatus;limit:number;offset:number}) {
+  return db.transaction(()=>{
+    const jobs=listJobs(db,input);
+    const status_counts=Object.fromEntries(COORDINATOR_STATUSES.map(status=>[status,0])) as Record<CoordinatorStatus,number>;
+    for(const row of db.prepare("SELECT status,COUNT(*) AS count FROM coordinator_jobs WHERE workflow_id=? GROUP BY status").all(input.workflow_id) as Array<{status:CoordinatorStatus;count:number}>)
+      status_counts[row.status]=row.count;
+    const total_count=Object.values(status_counts).reduce((sum,count)=>sum+count,0);
+    const matching_count=input.status?status_counts[input.status]:total_count;
+    return {jobs,offset:input.offset,limit:input.limit,next_offset:input.offset+jobs.length<matching_count?input.offset+jobs.length:null,
+      summary:{total_count,matching_count,status_counts,pending_or_retryable:status_counts.PENDING+status_counts.RETRYABLE,
+        not_completed_or_cancelled_count:total_count-status_counts.COMPLETED-status_counts.CANCELLED}};
+  })();
 }
 
 export function listEvents(db: Database.Database, jobId: string, limit = 100) {

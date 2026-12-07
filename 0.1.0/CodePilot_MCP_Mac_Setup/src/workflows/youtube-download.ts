@@ -13,6 +13,8 @@ export function registerYoutubeDownloadWorkflow(server: McpServer) {
     const result = {ok:true, skill:"youtube-download", skillVersion:"1.0.0",
       skillPath:fileURLToPath(new URL("SKILL.md",base)),
       workflowPath:fileURLToPath(new URL("workflow.py",base)),
+      pythonExecutable:process.env.PYTHON_PATH??(process.platform==="win32"?"python":"python3"),
+      dependencyCheck:"check-tools",
       workflow:await readFile(new URL("SKILL.md",base),"utf8")};
     return {content:[{type:"text" as const,text:JSON.stringify(result)}],structuredContent:result};
   });

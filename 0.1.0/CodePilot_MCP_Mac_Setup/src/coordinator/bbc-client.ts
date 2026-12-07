@@ -1,3 +1,4 @@
+import { validateAgentSlot, type WorkerPoolSnapshot } from "./worker-pool.js";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { createReadStream, createWriteStream, mkdirSync, realpathSync, lstatSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
@@ -23,7 +24,7 @@ export function videoJobKeyCandidates(videoId:string):string[]{
 }
 export function coordinatorJobMatchesVideo(jobKey:string,videoId:string):boolean{return videoJobKeyCandidates(videoId).includes(jobKey);}
 
-export type RemoteConfig = { baseUrl: string; workerId: string; token: string; timeoutMs: number };
+export type RemoteConfig = { baseUrl: string; workerId: string; token: string; timeoutMs: number; agentSlot?:number };
 export function remoteConfig(env: NodeJS.ProcessEnv = process.env): RemoteConfig | null {
   const base = env.BBC_WORKFLOW_COORDINATOR_URL?.trim();
   if (!base) {
@@ -43,7 +44,7 @@ export async function coordinatorRequest<T>(config: RemoteConfig, path: string, 
   try {
     const response = await fetch(`${config.baseUrl}/api/v1${path}`, {
       ...init, redirect: "error", signal: controller.signal,
-      headers: { authorization: `Bearer ${config.token}`, accept: "application/json", ...(init.body ? { "content-type": "application/json" } : {}), ...(init.headers as Record<string,string> | undefined) },
+      headers: { authorization: `Bearer ${config.token}`, ...(config.agentSlot!==undefined?{"x-bbc-agent-slot":String(config.agentSlot)}:{}), accept: "application/json", ...(init.body ? { "content-type": "application/json" } : {}), ...(init.headers as Record<string,string> | undefined) },
     });
     const body = await response.text();
     if (!response.ok) {
@@ -82,9 +83,21 @@ export async function discoverRemote(config:RemoteConfig,limit:number) {
   return {listed:listed.length,created_or_known:result.jobs.length,video_ids:listed.map(x=>x.id),source:"yt-dlp flat playlist metadata; no media downloaded",authority:"vps-coordinator"};
 }
 
-export async function runRemote(config:RemoteConfig,limit:number,requestedJobKey?:string,discover=discoverRemote) {
+async function requireRemotePool(config:RemoteConfig) {
+  if(config.agentSlot===undefined)return;
+  validateAgentSlot(config.agentSlot);
+  const page=await listRemote(config,1);
+  if(page.worker_pool?.version!==1||config.agentSlot>page.worker_pool.max_concurrent_jobs)
+    throw Error("BBC_COORDINATOR_WORKER_POOL_UPDATE_REQUIRED");
+}
+function verifyClaimSlot(config:RemoteConfig,job:Record<string,unknown>|null) {
+  if(config.agentSlot!==undefined&&job&&job.agent_slot!==config.agentSlot)throw Error("BBC_COORDINATOR_AGENT_SLOT_MISMATCH");
+}
+
+export async function runRemote(config:RemoteConfig,limit:number,requestedJobKey?:string,discover=discoverRemote,allowDiscovery=true) {
+  await requireRemotePool(config);
   const claim=async(jobKey?:string)=>coordinatorRequest<{job:Record<string,unknown>|null}>(config,`/workflows/${WORKFLOW_ID}/jobs/claim`,{
-    method:"POST",headers:{"idempotency-key":`claim-${config.workerId}-${crypto.randomUUID()}`},body:JSON.stringify({lease_ms:300_000,...(jobKey?{job_key:jobKey}:{})}),
+    method:"POST",headers:{"idempotency-key":`claim-${config.workerId}-${crypto.randomUUID()}`},body:JSON.stringify({lease_ms:300_000,...(config.agentSlot!==undefined?{agent_slot:config.agentSlot}:{}),...(jobKey?{job_key:jobKey}:{})}),
   });
   let result:{job:Record<string,unknown>|null}={job:null};
   let discovery:Awaited<ReturnType<typeof discoverRemote>>={listed:0,created_or_known:0,video_ids:[],source:"existing Coordinator jobs first; discovery skipped",authority:"vps-coordinator"};
@@ -92,18 +105,27 @@ export async function runRemote(config:RemoteConfig,limit:number,requestedJobKey
     for(const key of videoJobKeyCandidates(requestedJobKey)){result=await claim(key);if(result.job)break;}
   }else{
     result=await claim();
-    if(!result.job){
-      discovery=await discover(config,limit);
-      result=await claim();
+    if(!result.job&&allowDiscovery&&config.agentSlot===undefined){
+      const page=await listRemote(config,1);
+      if(!page.worker_pool||page.worker_pool.active_count===0){
+        discovery=await discover(config,limit);
+        result=await claim();
+      }
     }
   }
-  return {discovery,worker_id:config.workerId,claimed:result.job,lease_ms:300_000,central_authority:true,capability_detection_required:true};
+  verifyClaimSlot(config,result.job);
+  return {discovery,worker_id:config.workerId,agent_slot:config.agentSlot??1,claimed:result.job,lease_ms:300_000,central_authority:true,capability_detection_required:true};
 }
 
 export async function listRemote(config:RemoteConfig,limit:number,offset=0) {
   const pageSize=Math.max(1,Math.min(limit,500));
-  const result=await coordinatorRequest<{jobs:Array<Record<string,unknown>>}>(config,`/workflows/${WORKFLOW_ID}/jobs?limit=${pageSize}&offset=${Math.max(0,Math.floor(offset))}`);
-  return {jobs:result.jobs,offset:Math.max(0,Math.floor(offset)),limit:pageSize,next_offset:result.jobs.length===pageSize?Math.max(0,Math.floor(offset))+pageSize:null,authority:"vps-coordinator"};
+  if(!Number.isSafeInteger(offset)||offset<0)throw Error("BBC_COORDINATOR_OFFSET_INVALID");
+  const result=await coordinatorRequest<{jobs:Array<Record<string,unknown>>;next_offset?:number|null;
+    summary?:{total_count:number;matching_count:number;status_counts:Record<string,number>;pending_or_retryable:number;not_completed_or_cancelled_count:number};
+    worker_pool?:WorkerPoolSnapshot;coordinator_maintenance?:{enabled:boolean;generation:string}}>(config,`/workflows/${WORKFLOW_ID}/jobs?limit=${pageSize}&offset=${offset}`);
+  return {jobs:result.jobs,offset,limit:pageSize,next_offset:result.next_offset!==undefined?result.next_offset:result.jobs.length===pageSize?offset+pageSize:null,
+    summary:result.summary??null,summary_authority:result.summary?"coordinator-snapshot":"unavailable",
+    worker_pool:result.worker_pool??null,coordinator_maintenance:result.coordinator_maintenance??null,authority:"vps-coordinator"};
 }
 export async function getRemoteJob(config:RemoteConfig,jobId:string,fencingToken:number) {
   return coordinatorRequest<{job:Record<string,unknown>}>(config,`/jobs/${encodeURIComponent(jobId)}`,{headers:{"x-fencing-token":String(fencingToken)}});
@@ -112,7 +134,9 @@ export async function listQualityReceiptsRemote(config:RemoteConfig,jobId:string
   return coordinatorRequest<{receipts:Array<Record<string,unknown>>}>(config,`/jobs/${encodeURIComponent(jobId)}/quality-receipts`,{headers:{"x-fencing-token":String(fencingToken)}});
 }
 export async function claimRemote(config:RemoteConfig,jobKey:string) {
-  return coordinatorRequest<{job:Record<string,unknown>|null}>(config,`/workflows/bbc-pipeline-v1/jobs/claim`,{method:"POST",headers:{"idempotency-key":`resume-${config.workerId}-${crypto.randomUUID()}`},body:JSON.stringify({lease_ms:300_000,job_key:jobKey})});
+  await requireRemotePool(config);
+  const result=await coordinatorRequest<{job:Record<string,unknown>|null}>(config,`/workflows/bbc-pipeline-v1/jobs/claim`,{method:"POST",headers:{"idempotency-key":`resume-${config.workerId}-${crypto.randomUUID()}`},body:JSON.stringify({lease_ms:300_000,job_key:jobKey,...(config.agentSlot!==undefined?{agent_slot:config.agentSlot}:{})})});
+  verifyClaimSlot(config,result.job);return result;
 }
 
 export async function recoverRemote(config:RemoteConfig) {
@@ -145,7 +169,7 @@ export async function uploadArtifactRemote(config:RemoteConfig,input:{jobId:stri
   for await(const chunk of createReadStream(realTarget)){size+=chunk.length;if(size>MAX_ARTIFACT_BYTES)throw new Error("BBC_COORDINATOR_ARTIFACT_FILE_INVALID");hash.update(chunk);}
   if(size!==stat.size)throw new Error("BBC_COORDINATOR_ARTIFACT_FILE_CHANGED");
   const sha256=hash.digest("hex");
-  const response=await fetch(`${config.baseUrl}/api/v1/jobs/${encodeURIComponent(input.jobId)}/artifacts/${sha256}/content`,{method:"PUT",headers:{authorization:`Bearer ${config.token}`,"x-fencing-token":String(input.fencingToken),"content-type":"application/octet-stream","content-length":String(size)},body:Readable.toWeb(createReadStream(realTarget)),duplex:"half",signal:AbortSignal.timeout(300_000),redirect:"error"} as RequestInit);
+  const response=await fetch(`${config.baseUrl}/api/v1/jobs/${encodeURIComponent(input.jobId)}/artifacts/${sha256}/content`,{method:"PUT",headers:{authorization:`Bearer ${config.token}`,...(config.agentSlot!==undefined?{"x-bbc-agent-slot":String(config.agentSlot)}:{}),"x-fencing-token":String(input.fencingToken),"content-type":"application/octet-stream","content-length":String(size)},body:Readable.toWeb(createReadStream(realTarget)),duplex:"half",signal:AbortSignal.timeout(300_000),redirect:"error"} as RequestInit);
   if(!response.ok)throw new Error(`BBC_COORDINATOR_ARTIFACT_UPLOAD_${response.status}`);
   return coordinatorRequest(config,`/jobs/${encodeURIComponent(input.jobId)}/artifacts`,{method:"POST",body:JSON.stringify({fencing_token:input.fencingToken,sha256,size_bytes:size,artifact_type:input.artifactType,...(input.schemaVersion?{schema_version:input.schemaVersion}:{}),...(input.validatorVersion?{validator_version:input.validatorVersion}:{}),...(input.dependencyHash?{dependency_hash:input.dependencyHash}:{})})});
 }
@@ -153,7 +177,7 @@ export async function downloadArtifactRemote(config:RemoteConfig,jobId:string,fe
   if(!/^[a-f0-9]{64}$/.test(sha256))throw new Error("BBC_COORDINATOR_ARTIFACT_HASH_INVALID");
   const root=resolveBbcArtifactRoot(),folder=join(root,sha256.slice(0,2)),target=join(folder,sha256);
   mkdirSync(folder,{recursive:true,mode:0o700});
-  const response=await fetch(`${config.baseUrl}/api/v1/jobs/${encodeURIComponent(jobId)}/artifacts/${sha256}/content`,{headers:{authorization:`Bearer ${config.token}`,"x-fencing-token":String(fencingToken)}});
+  const response=await fetch(`${config.baseUrl}/api/v1/jobs/${encodeURIComponent(jobId)}/artifacts/${sha256}/content`,{headers:{authorization:`Bearer ${config.token}`,...(config.agentSlot!==undefined?{"x-bbc-agent-slot":String(config.agentSlot)}:{}),"x-fencing-token":String(fencingToken)}});
   if(!response.ok)throw new Error(`BBC_COORDINATOR_ARTIFACT_DOWNLOAD_${response.status}`);
   if(!response.body)throw new Error("BBC_COORDINATOR_ARTIFACT_DOWNLOAD_BODY_MISSING");
   const temporary=`${target}.${process.pid}.tmp`,hash=createHash("sha256");let size=0;

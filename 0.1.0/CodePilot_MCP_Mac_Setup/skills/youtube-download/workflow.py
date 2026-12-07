@@ -53,9 +53,24 @@ def exclusive_lock(path):
             try: yield
             finally: fcntl.flock(lock,fcntl.LOCK_UN)
 def unique(values): return list(dict.fromkeys(values))
+def launcher_tool_override(key):
+    if os.name=="nt":
+        base=Path(os.environ["APPDATA"]) if os.environ.get("APPDATA") else Path.home()/"AppData"/"Roaming"
+        config=base/"CodePilotMCP"/"config.json"
+    elif __import__("sys").platform=="darwin":
+        config=Path.home()/"Library"/"Application Support"/"CodePilotMCP"/"config.json"
+    else: return None
+    if not config.exists(): return None
+    try:
+        value=json.loads(config.read_text(encoding="utf-8-sig")).get("env",{}).get(key)
+        if value is not None and not isinstance(value,str): raise ValueError()
+        return value or None
+    except (OSError,ValueError,AttributeError):
+        raise RuntimeError("invalid CodePilot tool configuration") from None
+
 def tool(n):
     override={"yt-dlp":"YT_DLP_PATH","ffmpeg":"FFMPEG_PATH","ffprobe":"FFPROBE_PATH"}.get(n)
-    configured=os.environ.get(override) if override else None
+    configured=(os.environ.get(override) or launcher_tool_override(override)) if override else None
     if configured:
         p=shutil.which(configured)
         if p: return str(Path(p).resolve())
@@ -144,7 +159,17 @@ def main():
     sub=parser.add_subparsers(dest="action",required=True)
     d=sub.add_parser("discover"); d.add_argument("source"); d.add_argument("--start",type=int,default=1); d.add_argument("--limit",type=int,default=100); d.add_argument("--links",type=Path); d.add_argument("--checkpoint",type=Path)
     d=sub.add_parser("download"); d.add_argument("videos",nargs="*"); d.add_argument("--input",type=Path); d.add_argument("--dest",type=Path,required=True); d.add_argument("--format",choices=["m4a","mp3","mp4"],default="m4a"); d.add_argument("--workers",type=int,default=3); d.add_argument("--timeout",type=int,default=1800); d.add_argument("--links",type=Path); d.add_argument("--progress",type=Path); d.add_argument("--root",type=Path); d.add_argument("--report",type=Path); d.add_argument("--full-decode",action="store_true")
+    sub.add_parser("check-tools")
     a=parser.parse_args()
+    if a.action=="check-tools":
+        result={}
+        for n in ("yt-dlp","ffmpeg","ffprobe"):
+            try:
+                p=tool(n); r=cmd(p,"--version" if n=="yt-dlp" else "-version",timeout=10)
+                result[n]={"ok":r.returncode==0,"path":p,"version":r.stdout.splitlines()[0] if r.stdout else ""}
+            except (OSError,RuntimeError,subprocess.SubprocessError) as e: result[n]={"ok":False,"error":str(e)}
+        print(json.dumps(result,ensure_ascii=False))
+        return 0 if all(v["ok"] for v in result.values()) else 2
     if a.action=="discover":
         src=source(a.source)
         if not 1<=a.start or not 1<=a.limit<=5000: parser.error("invalid page range")
