@@ -27,6 +27,7 @@ fi
 state_file="$base/.deployment-state"
 rollback_file="$base/rollback-image.txt"
 lock_file=/run/lock/codepilot-coordinator-production-deploy.lock
+source /usr/local/libexec/codepilot-coordinator-deployment-state.sh
 
 exec 9>"$lock_file"
 flock -n 9 || { echo "Coordinator deployment is already running" >&2; exit 1; }
@@ -139,7 +140,7 @@ if [[ "$already_enabled" == yes ]]; then
   [[ -n "$generation" && "$generation" == "$(python3 -c 'import json,sys;print(json.loads(sys.argv[1]).get("generation", ""))' "$maintenance")" ]] || die "Existing maintenance generation does not match deployment state"
   [[ "$old_image" == "$state_old_image" || "$old_image" == "$image" ]] || die "Current image is neither the saved rollback image nor this target"
   [[ "$configured_image" == "$state_old_image" || "$configured_image" == "$image" ]] || die "Compose image does not match the saved rollback image or this target"
-  if [[ -f "$rollback_file" ]]; then [[ "$state_old_image" == "$(cat "$rollback_file")" ]] || die "Rollback image record is inconsistent"; fi
+  coordinator_rollback_record_consistent "$old_image" "$state_old_image" "$rollback_file" || die "Rollback image record is inconsistent with the active image state"
   # Resume a prior failed backup/build attempt only while production still runs
   # the saved rollback image. The fenced Maintenance generation remains owned.
   printf '%s %s %s\n' "$commit" "$generation" "$state_old_image" > "$state_file"

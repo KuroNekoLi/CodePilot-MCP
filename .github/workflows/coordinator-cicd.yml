@@ -48,6 +48,8 @@ jobs:
           bash -n scripts/install-coordinator-ci-deployment-identity.sh
           bash scripts/deploy-coordinator-ci-command.test.sh
           bash -n scripts/configure-coordinator-ghcr-auth.sh
+          bash -n scripts/coordinator-deployment-state.sh
+          bash scripts/coordinator-deployment-state.test.sh
           node --check scripts/deploy-coordinator-production.mjs
           npx --no-install tsc -p tsconfig.coordinator-tests.json
           node --test --test-concurrency=1 dist/coordinator/store.test.js dist/coordinator/server.test.js dist/coordinator/bbc-client.test.js dist/coordinator/firebase-service-account.test.js dist/workflows/bbc-quality.test.js dist/workflows/bbc-firebase-sync.test.js

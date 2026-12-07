@@ -10,11 +10,14 @@ script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 deploy_source="$script_dir/deploy-coordinator-production.sh"
 command_source="$script_dir/codepilot-coordinator-ci-command.sh"
 ghcr_login_source="$script_dir/configure-coordinator-ghcr-auth.sh"
-[[ -f "$deploy_source" && -f "$command_source" && -f "$ghcr_login_source" ]] || { echo "Deployment scripts are missing." >&2; exit 1; }
+state_source="$script_dir/coordinator-deployment-state.sh"
+[[ -f "$deploy_source" && -f "$command_source" && -f "$ghcr_login_source" && -f "$state_source" ]] || { echo "Deployment scripts are missing." >&2; exit 1; }
 
-install -o root -g root -m 0755 "$deploy_source" /usr/local/sbin/codepilot-coordinator-deploy
+install -d -o root -g root -m 0755 /usr/local/libexec
+install -o root -g root -m 0644 "$state_source" /usr/local/libexec/codepilot-coordinator-deployment-state.sh
 install -o root -g root -m 0755 "$command_source" /usr/local/sbin/codepilot-coordinator-ci-command
 install -o root -g root -m 0755 "$ghcr_login_source" /usr/local/sbin/codepilot-coordinator-ghcr-login
+install -o root -g root -m 0755 "$deploy_source" /usr/local/sbin/codepilot-coordinator-deploy
 if ! getent passwd codepilot-deploy >/dev/null; then
   useradd --system --create-home --home-dir /var/lib/codepilot-deploy --shell /bin/sh codepilot-deploy
 fi
