@@ -21,7 +21,7 @@ const server=createCoordinatorServer({databasePath:resolve(dataDirectory,"coordi
   ...(process.env.WORKFLOW_COORDINATOR_DASHBOARD_TOKEN?{dashboardToken:process.env.WORKFLOW_COORDINATOR_DASHBOARD_TOKEN}:{}),
   ...(process.env.WORKFLOW_COORDINATOR_MIGRATION_TOKEN?{migrationToken:process.env.WORKFLOW_COORDINATOR_MIGRATION_TOKEN}:{}),
   maxArtifactBytes:Number(process.env.WORKFLOW_COORDINATOR_MAX_ARTIFACT_BYTES??256*1024*1024),
-  maxArtifactStorageBytes:Number(process.env.WORKFLOW_COORDINATOR_MAX_ARTIFACT_STORAGE_BYTES??1024*1024*1024),
+  maxArtifactStorageBytes:Number(process.env.WORKFLOW_COORDINATOR_MAX_ARTIFACT_STORAGE_BYTES??8*1024*1024*1024),
   maxConcurrentUploads:Number(process.env.WORKFLOW_COORDINATOR_MAX_CONCURRENT_UPLOADS??4),
   ...(firebaseTarget?{firebasePublisher:{target:firebaseTarget,publisherId:process.env.COORDINATOR_FIREBASE_PUBLISHER_ID??"coordinator-server",credentialProvider:()=>{
     if(serviceAccountToken)return serviceAccountToken();
