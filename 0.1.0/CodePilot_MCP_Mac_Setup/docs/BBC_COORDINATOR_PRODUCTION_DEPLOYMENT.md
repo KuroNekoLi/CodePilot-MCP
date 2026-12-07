@@ -35,3 +35,21 @@ node scripts/deploy-coordinator-production.mjs `
 Maintenance 狀態與部署鎖可讓部署安全重跑；備份或建置失敗後，只有在原 generation 仍有效、正式容器仍使用保存的舊 image、Compose 只指向舊版或本次目標時才可續跑。若 Maintenance 原本由其他管理者啟用或狀態不符，入口會拒絕接管。SQLite 與 Artifacts named volumes 由既有 Compose 定義保留，備份目錄為 `/opt/migration/backups/workflow-coordinator-production`。
 
 部署完成只證明 Coordinator image 與服務健康，不代表 BBC Pipeline 已端到端完成。仍須由已授權 Windows Worker 接續中央租約，完成原生 ELP 驗證、server-owned Firebase 發布與讀回、Coordinator `COMPLETED` 及 CSV 投影驗收。
+
+
+## Cross-platform read-only status
+
+The VPS owner can install the checked-in scripts/coordinator-production-status.py
+as the executable /usr/local/bin/codepilot-coordinator-status in a protected
+location and explicitly authorize the SSH account to run it with the existing
+required read privileges. Do not grant broad new Docker or sudo rights just for
+this probe. Without required permissions, fields are null/unknown/unavailable.
+The helper never deploys, releases locks, changes Maintenance, reads secret
+values into its output, or alters data volumes. It reports health/readiness,
+running image revision, the saved deployment target (when present), lock
+observation, and Maintenance generation/running count/drained state. The
+snapshot is not authorization for deployment; use the existing deployment
+entrypoint and its actual lock/drain checks. The remote deployment shell is
+always sourced from the pushed commit with LF line endings.
+
+Local regression: npm run test:vps and python -B scripts/coordinator-production-status-test.py. The Python tests mock VPS observations; they do not connect to production.

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { spawn } from "node:child_process";
 import { createReadStream, createWriteStream } from "node:fs";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pipeline } from "node:stream/promises";
@@ -74,7 +74,9 @@ try {
   await run("ssh", [...sshOptions, host, `umask 077; mkdir -p '${remoteDir}' && tar -xf - -C '${remoteDir}'`], {
     stdio: ["pipe", "inherit", "inherit"], input: stdin => pipeline(createReadStream(archive), stdin),
   });
-  const localRemoteScript = join(packageRoot, "scripts", "deploy-coordinator-production.sh");
+  const localRemoteScript = join(tempDir, "deploy-coordinator-production.sh");
+  const committedScript = await git("show", `${commit}:0.1.0/CodePilot_MCP_Mac_Setup/scripts/deploy-coordinator-production.sh`);
+  await writeFile(localRemoteScript, committedScript.replace(/\r\n/g, "\n") + "\n", { mode: 0o600 });
   await run("scp", [...sshOptions.slice(0, 2), "-P", "22", ...sshOptions.slice(4), localRemoteScript, `${host}:${remoteScript}`]);
   console.log(`開始正式部署 production-${short}；SSH 與 Compose 輸出不包含管理憑證。`);
   await run("ssh", [...sshOptions, host, `sudo -n bash '${remoteScript}' '${commit}' '${remoteDir}'`]);

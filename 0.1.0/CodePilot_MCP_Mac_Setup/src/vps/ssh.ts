@@ -1,8 +1,9 @@
+import { parseCoordinatorStatus } from "./status.js";
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { lstat, mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, win32 } from "node:path";
 
 export type SshTarget = { host: string; user?: string | undefined; port?: number | undefined };
 type Env = NodeJS.ProcessEnv;
@@ -38,20 +39,27 @@ if ! grep -Fqx -- "$key" "$file"; then
   printf '\\n%s\\n' "$key" >> "$file"
 fi`;
 
+export function sshExecutable(platform=process.platform, env:Env=process.env) {
+  if(platform==="darwin") return "/usr/bin/ssh";
+  if(platform==="win32") return win32.join(env.SystemRoot || "C:\\Windows","System32","OpenSSH","ssh.exe");
+  throw Error("VPS_SSH_PLATFORM_UNSUPPORTED");
+}
+
 function run(file: string, args: string[], signal: AbortSignal, env?: Env, input?: string) {
   signal.throwIfAborted();
-  return new Promise<{ ok: boolean; stderr: string }>((resolve, reject) => {
-    const child = spawn(file, args, { env, detached: true, stdio: ["pipe", "ignore", "pipe"] });
+  return new Promise<{ ok: boolean; stderr: string; stdout:string }>((resolve, reject) => {
+    const child = spawn(file, args, { env, detached: process.platform !== "win32", windowsHide:true, stdio: ["pipe", "pipe", "pipe"] });
     const stop = () => {
       if (!child.pid) return;
       try {
-        process.kill(-child.pid, "SIGKILL");
+        if(process.platform==="win32") child.kill("SIGKILL"); else process.kill(-child.pid, "SIGKILL");
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== "ESRCH") child.kill("SIGKILL");
       }
     };
     const timer = setTimeout(stop, 75_000).unref();
-    let stderr = "";
+    let stderr = "", stdout = "";
+    child.stdout.setEncoding("utf8").on("data",(chunk:string)=>{stdout=(stdout+chunk).slice(-32768);});
     child.stderr.setEncoding("utf8").on("data", (chunk: string) => {
       stderr = (stderr + chunk).slice(-32_768);
     });
@@ -62,7 +70,7 @@ function run(file: string, args: string[], signal: AbortSignal, env?: Env, input
       clearTimeout(timer);
       signal.removeEventListener("abort", stop);
       if (signal.aborted) return reject(signal.reason);
-      resolve({ ok: code === 0, stderr });
+      resolve({ ok: code === 0, stderr, stdout });
     });
     child.stdin?.on("error", () => {});
     child.stdin?.end(input);
@@ -78,14 +86,14 @@ function options(target: SshTarget) {
 }
 
 function ssh(target: SshTarget, extra: string[], command: string, signal: AbortSignal, env?: Env, input?: string) {
-  return run("/usr/bin/ssh", [...options(target), ...extra, "--", target.host, command],
+  return run(sshExecutable(), [...options(target), ...extra, "--", target.host, command],
     signal, { ...process.env, LC_ALL: "C", ...env }, input);
 }
 
 function probe(target: SshTarget, signal: AbortSignal, identity?: string) {
   return ssh(target, [
-    "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes", "-o", "UpdateHostKeys=no",
-    ...(identity ? ["-i", identity, "-o", "IdentitiesOnly=yes", "-o", "ControlPath=none"] : []),
+    "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes", "-o", "UpdateHostKeys=no", "ControlPath=none",
+    ...(identity ? ["-i", identity, "-o", "IdentitiesOnly=yes"] : []),
   ], "true", signal);
 }
 
@@ -131,15 +139,16 @@ function result(target: SshTarget, status: string, identityFile?: string) {
 }
 
 export async function connectVps(target: SshTarget, signal: AbortSignal, existingIdentity?: string) {
-  if (process.platform !== "darwin") throw Error("VPS_SSH_MAC_REQUIRED");
+  sshExecutable();
   const publicPath = publicKeyPath(target);
   const managedIdentity = publicPath.slice(0, -4);
   const managed = await exists(managedIdentity);
   const probeExisting = async () => {
-    const normal = await probe(target, signal);
-    if (normal.ok) return { ...normal, identity: undefined };
+    const normal = await probe(target, signal, existingIdentity);
+    if (normal.ok) return { ...normal, identity: existingIdentity };
+    if (/REMOTE HOST IDENTIFICATION HAS CHANGED|REVOKED HOST KEY|Host key verification failed/i.test(normal.stderr)) return {...normal,identity:undefined};
     let last = normal;
-    const identities = new Set([existingIdentity, managed ? managedIdentity : undefined]);
+    const identities = new Set([managed && managedIdentity !== existingIdentity ? managedIdentity : undefined]);
     for (const identity of identities) {
       if (!identity) continue;
       last = await probe(target, signal, identity);
@@ -154,8 +163,11 @@ export async function connectVps(target: SshTarget, signal: AbortSignal, existin
   const hostUnverified = /Host key verification failed/i.test(connection.stderr);
   if (/REMOTE HOST IDENTIFICATION HAS CHANGED|REVOKED HOST KEY/i.test(connection.stderr))
     throw Error("VPS_SSH_HOST_KEY_CHANGED");
+  if(process.platform==="win32"){
+    if(hostUnverified)throw Error("VPS_SSH_HOST_UNVERIFIED");
+    if(/Permission denied/i.test(connection.stderr))throw Error("VPS_SSH_WINDOWS_OWNER_SETUP_REQUIRED");
+  }
   if (!hostUnverified && !acceptsPassword()) throw Error("VPS_SSH_CONNECTION_OR_AUTH_UNAVAILABLE");
-
   const temporary = await mkdtemp(join(tmpdir(), "codepilot-ssh-"));
   try {
     const helper = join(temporary, "askpass");
@@ -190,4 +202,14 @@ export async function connectVps(target: SshTarget, signal: AbortSignal, existin
   } finally {
     await rm(temporary, { recursive: true, force: true });
   }
+}
+
+
+// This fixed remote helper must be installed and authorized by the VPS owner.
+export async function coordinatorStatus(target:SshTarget,signal:AbortSignal,identity?:string){
+  const managed=publicKeyPath(target).slice(0,-4);
+  if(!identity && await exists(managed))identity=managed;
+  const result=await ssh(target,["-o","BatchMode=yes","-o","StrictHostKeyChecking=yes","-o","UpdateHostKeys=no","-o","ControlPath=none",...(identity?["-i",identity,"-o","IdentitiesOnly=yes"]:[])],"/usr/local/bin/codepilot-coordinator-status",signal);
+  if(!result.ok) throw Error("VPS_SSH_STATUS_UNAVAILABLE");
+  return parseCoordinatorStatus(result.stdout);
 }

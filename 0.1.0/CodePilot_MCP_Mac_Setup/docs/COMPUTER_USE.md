@@ -171,14 +171,14 @@ Remote image-transport acceptance is recorded as passed from the user-supplied s
 
 Official upstream sources: [Chrome DevTools MCP](https://github.com/ChromeDevTools/chrome-devtools-mcp), [mac-use-mcp](https://github.com/antbotlab/mac-use-mcp). Runtime capability names and schemas are checked against the pinned installed packages, not inferred from mutable README examples.
 
-## VPS SSH from macOS
+## VPS SSH from Windows and macOS
 
 Call `vps_connect` with an approved `project_id` and the VPS `host`. Optionally
 supply `user`, `port`, or an absolute local `identity_file`. The tool requires
-Full Trust with native Terminal access and uses the Mac's OpenSSH configuration,
+Full Trust with native Terminal access and uses the native OpenSSH configuration,
 so `host` can also be an existing SSH alias.
 
-If the Mac can already log in without prompting, the tool returns `existing_ssh`.
+If the host can already log in without prompting, the tool returns `existing_ssh`.
 For a new host, compare the fingerprint in the local dialog with the fingerprint
 from a trusted source such as the VPS provider's console. If the server offers
 password authentication and existing keys fail, enter the VPS password only in
@@ -190,3 +190,16 @@ that the new key works. The private key stays in a private subdirectory of
 A successful response includes the target and, when needed, an
 `identity_file` to pass with `ssh -i` in `computer_shell`. Commands run with
 the VPS user's permissions. Administrative actions follow the VPS's sudo rules.
+
+
+Windows uses the OS OpenSSH client, its SSH config, agent and default identities.
+For a non-default key, use a host-specific IdentityFile in SSH config, or provide
+the approved absolute identity_file. CodePilot does not enumerate unrelated
+private keys or reuse BBC enrollment-only identities. Unknown/changed hosts or
+missing authorization fail closed. Windows owner setup is external to MCP;
+macOS retains its existing owner-confirmed enrollment flow.
+
+The optional vps_coordinator_status tool uses the same trust boundary and a fixed
+owner-installed /usr/local/bin/codepilot-coordinator-status helper. See
+BBC_COORDINATOR_PRODUCTION_DEPLOYMENT.md. Refresh the connection after updating
+the Gateway to expose the new tool. No secret values are returned.
