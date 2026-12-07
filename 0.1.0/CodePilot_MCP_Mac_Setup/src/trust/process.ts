@@ -11,6 +11,7 @@ export function runOwnedProcess(
     maxBytes?: number;
     env?: Record<string, string>;
     input?: string;
+    discardOutput?: boolean;
   },
 ) {
   return new Promise<{ stdout: string; stderr: string; exit_code: number }>(
@@ -62,7 +63,7 @@ export function runOwnedProcess(
           return;
         }
         totalBytes += data.length;
-        (which === "stdout" ? output : errors).push(data);
+        if (!options.discardOutput) (which === "stdout" ? output : errors).push(data);
       };
       child.stdout!.on("data", (b) => collect("stdout", b));
       child.stderr!.on("data", (b) => collect("stderr", b));

@@ -11,7 +11,7 @@ import {
 } from "../workspace/registry.js";
 import { AdapterManager } from "./manager.js";
 import { scopeSchema } from "./sessions.js";
-import { runShell, runNativeShell } from "./shell.js";
+import { runShell, runNativeShell, NATIVE_STDIN_MAX_BYTES } from "./shell.js";
 const project = z.string().min(1).max(100),
   id = z.string().regex(/^[\w.-]{1,100}$/);
 function data(value: unknown) {
@@ -207,19 +207,23 @@ export function registerAdapterTools(server: McpServer) {
     {
       title: "Run Terminal commands under central trust",
       description:
-        "The native Terminal tool. With Full Trust and scope.terminal=native_commands, pass command (executable path/name) plus args to run npm, git, ls, find or an explicit shell interpreter without per-command approval or registration. Query trust_manage status and start an interactive computer_session for a granted project first. This differs from dev_run, which runs fixed container test profiles. In Restricted mode or a registered_commands-only grant, use command_id from the local registry instead; arbitrary executables are then denied. Supply exactly one of command or command_id. Full Trust activation requires the trusted local UI once and persists across chats; agents cannot enable it themselves. Cancellation/revocation stops owned processes and suppresses stale output. Outputs are bounded/redacted; raw arguments/output are not audited. " + nativeFileWriteInstructions + " " + COMMIT_MESSAGE_INSTRUCTIONS,
+        "The native Terminal tool. With Full Trust and scope.terminal=native_commands, pass command (executable path/name) plus args to run npm, git, ls, find or an explicit shell interpreter without per-command approval or registration. Query trust_manage status and start an interactive computer_session for a granted project first. This differs from dev_run, which runs fixed container test profiles. In Restricted mode or a registered_commands-only grant, use command_id from the local registry instead; arbitrary executables are then denied. Supply exactly one of command or command_id. Full Trust activation requires the trusted local UI once and persists across chats; agents cannot enable it themselves. Cancellation/revocation stops owned processes and suppresses stale output. Outputs are bounded/redacted; raw arguments/output are not audited. Native commands optionally accept non-sensitive UTF-8 stdin (64 KiB, sent once with EOF, no argv interpolation); output_mode=status_only suppresses stdout/stderr while keeping output limits. Never send passwords, tokens or provider credentials as MCP stdin, args or chat content. Use only the provider-approved credential handoff. Registered commands do not accept stdin or output_mode. " + nativeFileWriteInstructions + " " + COMMIT_MESSAGE_INSTRUCTIONS,
       inputSchema: z.strictObject({
         project_id: project,
         session_id: z.string().uuid(),
         command_id: id.optional(),
         command: z.string().min(1).max(1000).optional(),
         args: z.array(z.string().max(2000)).max(60).default([]),
+        stdin: z.string().max(NATIVE_STDIN_MAX_BYTES).optional().describe("Non-sensitive UTF-8 text only; EOF is sent after the exact text. No credentials."),
+        output_mode: z.enum(["capture", "status_only"]).optional(),
       }),
     },
     async (input, context) =>
       safe(() => {
         if (Boolean(input.command) === Boolean(input.command_id))
           throw Error("MCP_SHELL_COMMAND_REQUIRED");
+        if (input.command_id && (input.stdin !== undefined || input.output_mode !== undefined))
+          throw Error("MCP_SHELL_REGISTERED_STDIN_DENIED");
         return input.command
           ? runNativeShell(
               manager,
@@ -228,6 +232,7 @@ export function registerAdapterTools(server: McpServer) {
               input.command,
               input.args,
               context.mcpReq.signal,
+              { ...(input.stdin !== undefined ? { stdin: input.stdin } : {}), ...(input.output_mode !== undefined ? { output_mode: input.output_mode } : {}) },
             )
           : runShell(
               manager,

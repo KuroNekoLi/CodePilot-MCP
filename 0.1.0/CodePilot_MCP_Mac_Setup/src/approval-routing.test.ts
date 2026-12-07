@@ -26,6 +26,8 @@ import {
 import { centralTrust } from "./trust/manager.js";
 import { LocalOwnerVerifier } from "./trust/owner.js";
 import { distinctResult } from "./approval-ui-stability.js";
+import { InMemoryTransport } from "@modelcontextprotocol/server";
+import { ProtocolDiagnosticTransport, type ProtocolDiagnostic } from "./mcp-protocol-diagnostics.js";
 const hash = (s: string) => createHash("sha256").update(s).digest("hex");
 async function fixture(
   mode: "full" | "global" | "restricted" | "routine",
@@ -412,3 +414,50 @@ test("Global Full Trust automatically registers new canonical roots via real MCP
   const denied=await c.callTool({name:"file_read",arguments:{project_id:id,path:"sample.txt"}});
   assert.equal(denied.isError,true);
  }));
+
+
+test("native Terminal stdin preserves UTF-8, newline, EOF and optional output suppression", () =>
+  fixture("global", async (c, p) => {
+    const session = await call(c, "computer_session", { action: "start", project_id: p.project_id, mode: "interactive", scope: {} });
+    const base = { project_id: p.project_id, session_id: session.session_id, command: process.execPath,
+      args: ["-e", "let b=[];process.stdin.on('data',x=>b.push(x));process.stdin.on('end',()=>process.stdout.write(Buffer.concat(b)))"] };
+    const sample = "繁體中文\r\nHello\n第二行";
+    const result = await call(c, "computer_shell", { ...base, stdin: sample });
+    assert.equal(result.exit_code, 0);
+    assert.equal(result.stdout, sample);
+    const empty = await call(c, "computer_shell", { ...base, stdin: "" });
+    assert.equal(empty.stdout, "");
+    const silent = await call(c, "computer_shell", { ...base, stdin: sample, output_mode: "status_only" });
+    assert.deepEqual(silent, {exit_code:0,output_suppressed:true});
+    const denied = await c.callTool({ name: "computer_shell", arguments: { ...base, stdin: "中".repeat(22000) } });
+    assert.equal((denied.structuredContent as any).error.code, "MCP_SHELL_STDIN_INVALID");
+    const sensitive = ["ghp", "_", "A".repeat(36)].join("");
+    const blocked = await c.callTool({ name: "computer_shell", arguments: { ...base, stdin: sensitive } });
+    assert.equal((blocked.structuredContent as any).error.code, "MCP_SHELL_STDIN_CREDENTIAL_DENIED");
+    assert.ok(!JSON.stringify(blocked).includes(sensitive));
+    const registered = await c.callTool({ name: "computer_shell", arguments: { project_id:p.project_id, session_id:session.session_id,command_id:"node-version",stdin:"hello" } });
+    assert.equal((registered.structuredContent as any).error.code, "MCP_SHELL_REGISTERED_STDIN_DENIED");
+    await call(c,"computer_session",{action:"stop",project_id:p.project_id,session_id:session.session_id});
+    const revoked = await c.callTool({name:"computer_shell",arguments:{...base,stdin:sample}});
+    assert.equal((revoked.structuredContent as any).error.code,"MCP_SESSION_REVOKED_OR_EXPIRED");
+  }));
+
+test("registered-only trust cannot acquire native stdin", () =>
+  fixture("full", async (c,p) => {
+    const session=await call(c,"computer_session",{action:"start",project_id:p.project_id,mode:"interactive",scope:{}});
+    const r=await c.callTool({name:"computer_shell",arguments:{project_id:p.project_id,session_id:session.session_id,command:process.execPath,args:["-e","process.exit(0)"],stdin:"fixture"}});
+    assert.equal((r.structuredContent as any).error.code,"TRUST_NATIVE_TERMINAL_NOT_GRANTED");
+  }));
+
+test("STDIN contents are not included in protocol diagnostics", async () => {
+  const [raw, peer] = InMemoryTransport.createLinkedPair();
+  const events: ProtocolDiagnostic[] = [];
+  const transport = new ProtocolDiagnosticTransport(raw, event => events.push(event));
+  await transport.start();
+  await peer.start();
+  try {
+    await peer.send({jsonrpc:"2.0",id:7,method:"tools/call",params:{name:"computer_shell",arguments:{stdin:"stdin-fixture-content"}}});
+    assert.ok(events.some(event => event.method === "tools/call"));
+    assert.doesNotMatch(JSON.stringify(events), /stdin-fixture-content/);
+  } finally { await transport.close(); await peer.close(); }
+});

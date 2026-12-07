@@ -7,6 +7,9 @@ import { getDefaultEnvironment } from "@modelcontextprotocol/client/stdio";
 import { loadRegistry } from "./config.js";
 import { validateArgs, type AdapterManager } from "./manager.js";
 import { forwardResult } from "./forward.js";
+import { hasSecretText } from "../git/secret-scanner.js";
+export const NATIVE_STDIN_MAX_BYTES = 64 * 1024;
+export type NativeShellInput = { stdin?: string; output_mode?: "capture" | "status_only" };
 const exec = promisify(execFile);
 export async function runShell(
   manager: AdapterManager,
@@ -69,6 +72,7 @@ export async function runNativeShell(
   command: string,
   args: string[],
   signal?: AbortSignal,
+  options: NativeShellInput = {},
 ) {
   const metadata = await getProjectMetadata(project);
   if (
@@ -89,6 +93,14 @@ export async function runNativeShell(
     args.some((a) => a.length > 10000 || a.includes("\0"))
   )
     throw Error("MCP_SHELL_ARGUMENTS_INVALID");
+  if (options.stdin !== undefined) {
+    if (Buffer.byteLength(options.stdin, "utf8") > NATIVE_STDIN_MAX_BYTES || options.stdin.includes("\0"))
+      throw Error("MCP_SHELL_STDIN_INVALID");
+    // This is an ordinary MCP text field, not a confidential provider channel.
+    // Reject recognized credential formats as defense in depth.
+    if (hasSecretText(options.stdin, "stdin.txt"))
+      throw Error("MCP_SHELL_STDIN_CREDENTIAL_DENIED");
+  }
   centralTrust.decision({
     project: metadata,
     domain: "terminal",
@@ -104,11 +116,16 @@ export async function runNativeShell(
     cwd: session.root,
     signal: combined,
     timeout: 120000,
+    ...(options.stdin !== undefined ? { input: options.stdin } : {}),
+    ...(options.output_mode === "status_only" ? { discardOutput: true } : {}),
   });
   await manager.sessions.require(project, sessionId, "interactive");
+  const response = options.output_mode === "status_only"
+    ? { exit_code: result.exit_code, output_suppressed: true }
+    : result;
   return forwardResult({
-    content: [{ type: "text", text: JSON.stringify(result) }],
-    structuredContent: result,
+    content: [{ type: "text", text: JSON.stringify(response) }],
+    structuredContent: response,
     isError: result.exit_code !== 0,
   });
 }
