@@ -246,6 +246,14 @@ test('secret review distinguishes credential literals from source references and
  allowed('return'+auth.toLowerCase()+'!=null?'+auth.toLowerCase()+':authMap.get(DEFAULT_AUTH_KEY);');
  allowed(JSON.stringify('const '+access+' = response.json()?.payload?.accessToken;'));
  allowed(header('runtimeValue'));
+ const tick=String.fromCharCode(96);
+ allowed(header(tick+'{{'+'$'+'{authVar}}}'+tick));
+ blocked(header(tick+'{{'+'$'+'{authVar}}}'+opaque+tick));
+ const lineage='CTBCInterceptor → sessionStorage → CustomPropertyService runtime JSON';
+ allowed('const report={caller_header_evidence:{'+auth.toLowerCase()+':'+JSON.stringify(lineage)+'}};');
+ blocked('const report={caller_header_evidence:{'+auth.toLowerCase()+':'+JSON.stringify(lineage+opaque)+'}};');
+ blocked(literal(pw,lineage));
+
  allowed(header('"{{binding}}"'));
  allowed(header('authVar?\'{{\'+authVar+\'}}\':\'{{codepilot_source_authorization}}\''));
  allowed(assignment(auth,'Basic {{binding}}'),config);

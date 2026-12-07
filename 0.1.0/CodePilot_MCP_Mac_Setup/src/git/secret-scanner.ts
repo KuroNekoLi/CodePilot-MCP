@@ -89,6 +89,9 @@ function scanContent(raw:string,path:string){
    const matched=m[0];
    if(!quoted&&/:[ \t]*\r?\n[ \t]+$/.test(matched)&&/^[\w.-]+\s*:(?:[ \t]|$)/.test(rest))continue;
    if(quoted){
+    if(code&&text[at]===String.fromCharCode(96)&&/^\{\{\$\{[A-Za-z_][\w$]*\}\}\}$/.test(value))continue;
+    // This exact BFF provenance label describes where a value comes from, not its value.
+    if(code&&value==='CTBCInterceptor → sessionStorage → CustomPropertyService runtime JSON'&&/caller_header_evidence\s*:\s*\{\s*authorization\s*:\s*$/.test(text.slice(Math.max(0,m.index!-100),at)))continue;
     // Even source snippets and test files can contain hardcoded credentials.
     if(value.length>=8)return true;
     continue;
