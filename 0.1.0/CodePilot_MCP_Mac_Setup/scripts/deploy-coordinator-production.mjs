@@ -92,6 +92,12 @@ try {
     });
   } else {
     console.log("Deploying CI image by digest; source archive transfer skipped.");
+    console.log(`開始正式部署 production-${short}；使用 VPS 固定 CI 部署入口。`);
+    const command = `deploy ${commit} ${registryImage} ${imageRevision} ${fingerprint}`;
+    await run("ssh", [...sshOptions, host, command]);
+    console.log("CI digest deployment command completed.");
+    await rm(tempDir, { recursive: true, force: true });
+    process.exit(0);
   }
   const localRemoteScript = join(tempDir, "deploy-coordinator-production.sh");
   const committedScript = await git("show", `${commit}:0.1.0/CodePilot_MCP_Mac_Setup/scripts/deploy-coordinator-production.sh`);

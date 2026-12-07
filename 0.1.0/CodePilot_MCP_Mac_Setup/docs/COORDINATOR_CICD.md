@@ -21,8 +21,9 @@ GitHub Actions workflow: `.github/workflows/coordinator-cicd.yml`。
 
 1. 將此 workflow 合併至 main。先只啟用 CI + GHCR，確認首輪 image publish、digest、smoke 都成功。GitHub Actions 使用最小權限 GITHUB_TOKEN（publish job 才有 packages:write）。
 2. GHCR package 名稱固定為 `ghcr.io/kuronekoli/codepilot-coordinator`。維持 package 私有，確認與本 repository 關聯及 Actions 存取權。VPS 的實際 Docker 執行帳號須由擁有者完成 GHCR 唯讀認證（通常是執行 sudo Docker 的帳號）。不要將 token 寫入程式碼、SSH 指令參數或輸出。
-3. 建立 GitHub Environment `coordinator-production`，僅允許 main；依可用 GitHub 方案配置 required reviewers／deployment protection。設定 Environment variable `COORDINATOR_DEPLOY_HOST`，以及 secrets `COORDINATOR_DEPLOY_SSH_KEY`、`COORDINATOR_DEPLOY_KNOWN_HOSTS`。使用獨立、已獲 VPS 擁有者授權的部署身分與經獨立確認的 Host Key，不複製個人 SSH key，不降低既有 sudo 或 SSH 驗證限制。
-4. 由擁有者確認既有部署入口授權符合 CI 使用情境，先手動 workflow_dispatch deploy 驗證。安全保護不適合自動部署時，維持手動部署。最後才設定 repository variable `COORDINATOR_AUTO_DEPLOY=true`。未設定時絕不自動連線 VPS。
+3. 以獨立 ed25519 公鑰執行 `scripts/install-coordinator-ci-deployment-identity.sh`（root），建立 `codepilot-deploy` 身分。其 `authorized_keys` 強制執行固定 digest 命令並停用 shell、PTY、agent 與 port forwarding；固定 root-owned 部署程式只接受 digest、revision、fingerprint，sudoers 僅允許該固定程式。不可複製個人 SSH key，不授予 CI 任意 sudo 或 Docker 權限。
+4. 建立 GitHub Environment `coordinator-production`，僅允許 main；依可用 GitHub 方案配置 required reviewers／deployment protection。設定 Environment variable `COORDINATOR_DEPLOY_HOST=codepilot-deploy@<VPS host>`，以及 secrets `COORDINATOR_DEPLOY_SSH_KEY`、`COORDINATOR_DEPLOY_KNOWN_HOSTS`。Known Hosts 必須使用獨立核對的 Host Key，不降低既有 SSH 驗證限制。
+5. 由擁有者確認既有部署入口授權符合 CI 使用情境，先手動 workflow_dispatch deploy 驗證。安全保護不適合自動部署時，維持手動部署。最後才設定 repository variable `COORDINATOR_AUTO_DEPLOY=true`。未設定時絕不自動連線 VPS。
 
 ## 部署契約
 
@@ -31,7 +32,7 @@ CI 輸出 image@sha256、image_revision、fingerprint、rebuilt。部署使用�
 VPS 在既有 flock 保護下拉取 Digest，核對 revision 與 fingerprint，建立 digest 專屬的本地 Compose Image Alias。若已運行同一 Image ID、readiness 正常、Maintenance 已解除且無未完成部署 state，直接成功離開，不重啟。
 不同 Image 才執行原有 Maintenance、Safe Drain、備份、Compose recreate、healthz、readyz/schema v3、Image ID 與 revision、volume/其他服務不變性驗證及必要回滾。VPS 端保留舊 Image 與備份。超時、鎖衝突或認證失敗不強制解除鎖或中止租約。
 
-舊的手動 SSH Build 模式保留。Digest 模式使用原入口，額外參數為 --image、--image-revision、--fingerprint，必須三者同時提供，並使用已推送且乾淨的 main。
+舊的手動 SSH Build 模式保留。Digest 模式只呼叫 VPS 固定 `deploy` SSH command，不能上傳或執行 CI 提供的 shell 腳本；額外參數為 --image、--image-revision、--fingerprint，必須三者同時提供，並使用已推送且乾淨的 main。
 新版唯讀 Status Helper 可回報 image_build_fingerprint 與 image_digest（若沒有權限、舊版 Image 或無法證實 digest 則 null）；Gateway 可解析舊 Helper 結果。Helper 必須由擁有者依既有正式安裝與授權流程更新。
 
 ## 驗收

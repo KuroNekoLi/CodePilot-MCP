@@ -44,6 +44,9 @@ jobs:
           node scripts/coordinator-build-fingerprint.mjs HEAD
           bash scripts/coordinator-image-release.test.sh
           bash -n scripts/deploy-coordinator-production.sh
+          bash -n scripts/codepilot-coordinator-ci-command.sh
+          bash -n scripts/install-coordinator-ci-deployment-identity.sh
+          bash scripts/deploy-coordinator-ci-command.test.sh
           node --check scripts/deploy-coordinator-production.mjs
           npx --no-install tsc -p tsconfig.coordinator-tests.json
           node --test --test-concurrency=1 dist/coordinator/store.test.js dist/coordinator/server.test.js dist/coordinator/bbc-client.test.js dist/coordinator/firebase-service-account.test.js dist/workflows/bbc-quality.test.js dist/workflows/bbc-firebase-sync.test.js
