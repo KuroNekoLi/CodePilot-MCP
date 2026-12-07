@@ -86,3 +86,51 @@ The ability to log into BOA is separate from Postman resource permissions. Remot
 Verification compares object keys canonically; arrays, header values/disabled states, query values, body text and script lines remain significant. Server JSON property order alone must not cause failure. Before a remote write starts, the plan stores only hashes of effective expected fields; readback failures leave it executing for verification, never automatic retry.
 
 Use read-only `postman_request_verify(project_id,plan_id)` after a failed/uncertain readback. It performs no remote writes or bank HTTP, requires no additional approval/iframe, and rejects unstarted plans. A started/verified plan can be rechecked after expiry while all source, credential-policy, reference and Collection-context evidence still matches. Historical executing plans without wire hashes are re-materialized privately from their unchanged approved source evidence. No expired write approval is renewed. Duplicates and actual field drift fail with sanitized field names; a successful check records configuration_verified and verified_at in the existing plan/audit. Authentication runtime verification remains false.
+
+
+## Workflow v6: direct CTBC downstream requests
+
+A direct ${CTBC_URL} endpoint is **not** an Angular/BFF caller request.
+Use the separate read-only MCP tool `gbp_ctbc_postman_readiness` and the existing
+`postman_request_workflow` preview/apply/verify flow. The BFF v5 readiness contract
+and its historical verification receipts remain supported.
+
+1. Supply the explicit target collection UID, exact Service XML, exact service
+   ID, HTTP method and Postman URL template. Multiple service IDs can share the
+   same method and path; the service ID disambiguates the source contract.
+2. The v6 resolver supports the source-proven `HeaderInserterTWCTCTBC` dynamic
+   MS_PATH_MAPPING branch. It reads the real bean, parent, properties,
+   outbound context, CTBC_URL mapping and application.yml with unique keys.
+   No default/fuzzy authorization key is permitted. The Collection base must
+   equal the configured CTBC HTTPS endpoint.
+3. Flat Jolt shift mappings define supported outbound query or JSON fields.
+   Query requests use empty rawModeData and exact enabled queryParams. Blank
+   request-type, complex or zero transforms and other inserters fail closed.
+4. With `ctbc.secp.essoFlag=Y`, an explicitly identified
+   `secp_collection_uid` is required. The reviewed TATA-style inherited SECP
+   script is recognized structurally; the referenced issueforap request must
+   be uniquely present, POST to the source-configured token endpoint, and use
+   source-matched Basic Authorization. Its request and Collection context are
+   fingerprinted and rechecked before apply or read-only recovery. Unknown
+   inherited scripts/auth or token reference changes block writes. No BOA
+   authentication or duplicate SECP login is added. The generated request
+   checks the resolved business URL and requires the inherited fresh token.
+5. Existing collection variables are matched to the exact YAML Authorization
+   value locally. If none match, the existing approved materialization policy
+   binds the literal header only during the remote write; the value is visible
+   to Collection members, never returned in readiness, preview, or plan JSON.
+   No collection variable or unrelated request is silently rewritten.
+6. Use the same account-scoped approval, conflict protection, deduplication,
+   configuration readback and recovery. Query transport serialization is
+   normalized separately from query parameter values. A different existing
+   body/query variant or unreviewed request script blocks automatic updates.
+   Configuration verification never implies live authentication or business
+   success. No bank API is sent by CodePilot.
+7. The existing Angular-oriented PPI recipe is not reused for CTBC; v6 plans
+   and evidence remain persisted in the existing readiness/plan store.
+
+Regression: POST `/nvmp-dep/central-bank-report-media/v1/deposits`,
+`twct-d65-com-ctbc-cbrma-012` uses query fields `txnDtStart`, `txnDtEnd`
+and resolves `ctbc.authorization.ctbc-nvmp-dep-cbrma`.
+The legacy `cbrma-ctbc-4004` with blank request-type must be rejected
+rather than assumed to have the same transport contract.

@@ -11,9 +11,10 @@ import {getProjectWorkflow,GBP_WORKFLOW} from './gbp.js';
 import {extractHeaderBindings} from './header-inserters.js';
 import {unwrapPostman} from '../adapters/postman-shapes.js';
 import type {RequestAdapter} from './postman-request.js';
+import {deriveCtbcReadiness,yamlScalar,inspectSecpReference,type CtbcInput} from './ctbc-downstream.js';
 export type ReadinessInput={component:string;service_xml:string;header_sources:string[];interceptors:string[];authentication_sources:string[];frontend_config:string;method:string;url:string;collection_uid:string;reference_request_id?:string|undefined;bootstrap_empty_collection?:boolean|undefined;frontend_base_url_property?:string|undefined;boa_login_url?:string|undefined};
 type Evidence={path:string;sha256:string};
-type Readiness={id:string;project_id:string;created:number;input:ReadinessInput;shared_credential_fingerprint?:string;authorization_source?:{path:string;property:string};evidence:Evidence[];headers:Array<{key:string;value:string}>;script:string[];report:Record<string,unknown>};
+type Readiness={id:string;project_id:string;created:number;input:ReadinessInput|CtbcInput;shared_credential_fingerprint?:string;authorization_source?:{path:string;property:string};evidence:Evidence[];headers:Array<{key:string;value:string}>;script:string[];report:Record<string,unknown>};
 const hash=(v:unknown)=>createHash('sha256').update(JSON.stringify(v)).digest('hex');
 const scriptFor=(authVar:string|null,boa:boolean,taiwanClock:boolean,login?:{url:string;template:string;password_format:BoaPasswordFormat;credential_mode:BoaCredentialMode})=>[
  ...(authVar?[`if (!pm.variables.get(${JSON.stringify(authVar)})) { pm.execution.skipRequest(); throw new Error('Missing verified BFF Authorization variable'); }`]:[]),
@@ -52,6 +53,19 @@ export function componentContract(text:string,method:string,pathname:string){
    }
   }ts.forEachChild(node,visit);
  }visit(ast);if(matches.length!==1)throw new Error('GBP_COMPONENT_API_NOT_PROVEN');return matches[0]!;
+}
+export async function prepareCtbcReadiness(projectId:string,input:CtbcInput,adapter:RequestAdapter){
+ if(!(await getProjectWorkflow(projectId)).matched)throw new Error('GBP_IDENTITY_NOT_PROVEN');
+ const evidence:Evidence[]=[];
+ async function read(path:string){const p=await resolveProjectFilePath(projectId,path);const text=await readFile(p.realFile,'utf8');if(text.length>2000000)throw new Error('SOURCE_TOO_LARGE');evidence.push({path,sha256:hash(text)});return text;}
+ const derived=await deriveCtbcReadiness(input,read,adapter);
+ const record:Readiness={id:'readiness_'+randomUUID().replaceAll('-',''),project_id:projectId,created:Date.now(),input,evidence,...derived};
+ const file=pathFor(record.id);await mkdir(dirname(file),{recursive:true,mode:0o700});const temp=file+'.tmp';await writeFile(temp,JSON.stringify(record),{mode:0o600});await rename(temp,file);
+ return {analysis_id:record.id,...record.report,required_headers:record.headers,pre_request_script:record.script,evidence};
+}
+function isCtbc(record:Readiness){return record.report.mode==='ctbc_downstream';}
+function checkPolicy(record:Readiness){
+ if(record.report.source_lineage_verified!==true||record.report.workflow_version!==(isCtbc(record)?6:5))throw new Error('GBP_READINESS_POLICY_CHANGED');
 }
 export async function prepareReadiness(projectId:string,input:ReadinessInput,adapter:RequestAdapter){
  if(!(await getProjectWorkflow(projectId)).matched)throw new Error('GBP_IDENTITY_NOT_PROVEN');
@@ -140,14 +154,23 @@ export async function prepareReadiness(projectId:string,input:ReadinessInput,ada
 export async function requireReadiness(projectId:string,id:string,desired:Record<string,unknown>,options:{verificationOnly?:boolean}={}){
  const record=JSON.parse(await readFile(pathFor(id),'utf8')) as Readiness;
  if(record.project_id!==projectId||(!options.verificationOnly&&Date.now()-record.created>600000))throw new Error('GBP_READINESS_EXPIRED');
- if(record.report.source_lineage_verified!==true||record.report.workflow_version!==5)throw new Error('GBP_READINESS_POLICY_CHANGED');
+ checkPolicy(record);
  if(record.report.boa_login && (record.report.boa_login as {password_input_format?:string}).password_input_format!==await boaCredentialFormat(projectId,record.input.collection_uid))throw new Error('GBP_BOA_CREDENTIAL_FORMAT_CHANGED_REANALYZE');
  if(record.report.boa_login && (record.report.boa_login as {credential_mode?:string}).credential_mode!==(await boaCredentialPolicy(projectId,record.input.collection_uid)).credential_mode)throw new Error('GBP_BOA_CREDENTIAL_MODE_CHANGED_REANALYZE');
  for(const source of record.evidence){const p=await resolveProjectFilePath(projectId,source.path);if(hash(await readFile(p.realFile,'utf8'))!==source.sha256)throw new Error('GBP_SOURCE_CHANGED_REANALYZE');}
  if(desired.method!==record.input.method||desired.url!==record.input.url)throw new Error('GBP_READINESS_ENDPOINT_MISMATCH');
  const hs=(desired.headerData??[]) as Array<{key:string;value:string}>;
  for(const required of record.headers){const found=hs.filter(h=>h.key.toLowerCase()===required.key.toLowerCase());if(found.length!==1||found[0]!.value!==required.value)throw new Error('GBP_REQUIRED_CALLER_HEADER_MISSING');}
- const contract=record.report.payload_contract as {required:string[];optional:string[]};let body:Record<string,unknown>;try{body=JSON.parse(String(desired.rawModeData));}catch{throw new Error('GBP_PAYLOAD_JSON_REQUIRED');}if(contract.required.some(key=>!Object.hasOwn(body,key))||Object.keys(body).some(key=>![...contract.required,...contract.optional].includes(key)))throw new Error('GBP_PAYLOAD_CONTRACT_MISMATCH');
+ const contract=record.report.payload_contract as {required:string[];optional:string[]};
+ if(isCtbc(record)&&record.report.request_type==='query'){
+  if(desired.rawModeData!==''||desired.dataMode!=='raw')throw new Error('GBP_CTBC_QUERY_BODY_FORBIDDEN');
+  const query=desired.queryParams;
+  if(!Array.isArray(query)||query.length!==contract.required.length||query.some(q=>!q||typeof q.key!=='string'||typeof q.value!=='string'||!q.value.trim()||q.enabled===false)||new Set(query.map(q=>q.key)).size!==query.length||contract.required.some(key=>!query.some(q=>q.key===key)))throw new Error('GBP_CTBC_QUERY_CONTRACT_MISMATCH');
+ }else{
+  if(isCtbc(record)&&Array.isArray(desired.queryParams)&&desired.queryParams.length)throw new Error('GBP_CTBC_BODY_QUERY_FORBIDDEN');
+  let body:Record<string,unknown>;try{body=JSON.parse(String(desired.rawModeData));}catch{throw new Error('GBP_PAYLOAD_JSON_REQUIRED');}
+  if(!body||typeof body!=='object'||Array.isArray(body)||contract.required.some(key=>!Object.hasOwn(body,key))||Object.keys(body).some(key=>![...contract.required,...contract.optional].includes(key)))throw new Error('GBP_PAYLOAD_CONTRACT_MISMATCH');
+ }
  const events=desired.events as Array<{listen:string;script:{exec:string[]}}> |undefined;
  if(!events||hash(events)!==hash([{listen:'prerequest',script:{type:'text/javascript',exec:requestScript(record,desired)}}]))throw new Error('GBP_REQUIRED_PREREQUEST_MISSING');
  if(desired.auth)throw new Error('GBP_AUTH_OVERRIDE_REQUIRES_REVIEW');
@@ -157,7 +180,7 @@ export async function requireReadiness(projectId:string,id:string,desired:Record
 export async function materializeReadiness(projectId:string,id:string,desired:Record<string,unknown>,options:{verificationOnly?:boolean}={}){
  const ready=await requireReadiness(projectId,id,desired,options);
  const result=structuredClone(desired);
- if(ready.report.source_authorization_materialized){const p=await resolveProjectFilePath(projectId,ready.authorization_source!.path);const config=JSON.parse(await readFile(p.realFile,'utf8'));const value=config.CTBCInterceptor?.Authorization;if(typeof value!=="string"||!value||/[\r\n]/.test(value))throw new Error('GBP_SOURCE_AUTH_INVALID');const headers=result.headerData as Array<{key:string;value:string}>;for(const h of headers)if(h.key.toLowerCase()==='authorization')h.value=value;}
+ if(ready.report.source_authorization_materialized){const p=await resolveProjectFilePath(projectId,ready.authorization_source!.path);const text=await readFile(p.realFile,'utf8');if(!ready.evidence.some(e=>e.path===ready.authorization_source!.path&&e.sha256===hash(text)))throw new Error('GBP_SOURCE_CHANGED_REANALYZE');const value=isCtbc(ready)?yamlScalar(text,ready.authorization_source!.property):JSON.parse(text).CTBCInterceptor?.Authorization;if(typeof value!=="string"||!value||/[\r\n]/.test(value))throw new Error('GBP_SOURCE_AUTH_INVALID');const headers=result.headerData as Array<{key:string;value:string}>;for(const h of headers)if(h.key.toLowerCase()==='authorization')h.value=value;}
  if((ready.report.boa_login as {credential_mode?:string}|undefined)?.credential_mode==='shared_mcp_default'){
   const credentials=await loadSharedBoaCredentials();if(hash(credentials)!==ready.shared_credential_fingerprint)throw new Error('GBP_SHARED_BOA_CHANGED_REANALYZE');
   for(const event of result.events as Array<{script:{exec:string[]}}>)event.script.exec=materializeSharedBoaScript(event.script.exec,credentials);
@@ -169,12 +192,12 @@ export async function materializeReadiness(projectId:string,id:string,desired:Re
 export async function buildReadinessRequest(projectId:string,id:string,input:Record<string,unknown>){
  const record=JSON.parse(await readFile(pathFor(id),'utf8')) as Readiness;
  if(record.project_id!==projectId||Date.now()-record.created>600000)throw new Error('GBP_READINESS_EXPIRED');
- if(record.report.source_lineage_verified!==true||record.report.workflow_version!==5)throw new Error('GBP_READINESS_POLICY_CHANGED');
+ checkPolicy(record);
  if(record.report.boa_login && (record.report.boa_login as {password_input_format?:string}).password_input_format!==await boaCredentialFormat(projectId,record.input.collection_uid))throw new Error('GBP_BOA_CREDENTIAL_FORMAT_CHANGED_REANALYZE');
  if(record.report.boa_login && (record.report.boa_login as {credential_mode?:string}).credential_mode!==(await boaCredentialPolicy(projectId,record.input.collection_uid)).credential_mode)throw new Error('GBP_BOA_CREDENTIAL_MODE_CHANGED_REANALYZE');
  const allowed=new Set(['name','method','url','dataMode','rawModeData','queryParams']);
  if(Object.keys(input).some(key=>!allowed.has(key)))throw new Error('GBP_SOURCE_MANAGED_FIELDS_READ_ONLY');
- const desired={...input,method:record.input.method,url:record.input.url,headerData:record.headers,events:[{listen:'prerequest',script:{type:'text/javascript',exec:requestScript(record,input)}}]};
+ const desired={...input,...(isCtbc(record)&&Array.isArray(input.queryParams)?{queryParams:input.queryParams.map(q=>({...q,enabled:q.enabled??true}))}:{}),method:record.input.method,url:record.input.url,headerData:record.headers,events:[{listen:'prerequest',script:{type:'text/javascript',exec:requestScript(record,input)}}]};
  if(input.method&&input.method!==record.input.method||input.url&&input.url!==record.input.url)throw new Error('GBP_READINESS_ENDPOINT_MISMATCH');
  await requireReadiness(projectId,id,desired);return desired;
 }
@@ -182,6 +205,15 @@ export async function buildReadinessRequest(projectId:string,id:string,input:Rec
 /** Recheck environment configuration before applying a short-lived source-backed plan. */
 export async function verifyBoaLoginBinding(record:Readiness,adapter:RequestAdapter){
  const raw=unwrapPostman(await adapter.getCollectionRaw(record.input.collection_uid));const col=(raw.collection??raw) as Record<string,unknown>;
- if(!record.input.reference_request_id&&(!Array.isArray(col.item)||col.item.length!==0))throw new Error('GBP_BOOTSTRAP_COLLECTION_CHANGED_REPREVIEW');
+ if(!isCtbc(record)&&!record.input.reference_request_id&&(!Array.isArray(col.item)||col.item.length!==0))throw new Error('GBP_BOOTSTRAP_COLLECTION_CHANGED_REPREVIEW');
  if(hash({auth:col.auth,event:col.event,variable:col.variable})!==record.report.collection_context_hash)throw new Error('GBP_COLLECTION_CHANGED_REPREVIEW');
+ if(isCtbc(record)){
+  const plan=record.report.token_plan as {required:boolean;reference_evidence?:Awaited<ReturnType<typeof inspectSecpReference>>};
+  if(plan.required){
+   const previous=plan.reference_evidence;if(!previous)throw new Error('GBP_CTBC_SECP_REFERENCE_REQUIRED');
+   const yaml=await readFile((await resolveProjectFilePath(record.project_id,GBP_WORKFLOW.yaml_source)).realFile,'utf8');
+   const current=await inspectSecpReference(adapter,previous.collection_uid,previous.request_uid,yamlScalar(yaml,'ctbc.secp.issueforap.url'),yamlScalar(yaml,'ctbc.secp.basic.authorization'));
+   if(hash(current)!==hash(previous))throw new Error('GBP_CTBC_SECP_REFERENCE_CHANGED');
+  }
+ }
 }
