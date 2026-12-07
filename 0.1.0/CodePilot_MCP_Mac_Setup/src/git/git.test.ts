@@ -246,6 +246,14 @@ test('secret review distinguishes credential literals from source references and
  allowed('return'+auth.toLowerCase()+'!=null?'+auth.toLowerCase()+':authMap.get(DEFAULT_AUTH_KEY);');
  allowed(JSON.stringify('const '+access+' = response.json()?.payload?.accessToken;'));
  allowed(header('runtimeValue'));
+ const capabilityName='BBC_WORKFLOW_'+auth.toUpperCase();
+ const capabilityModule='src/coordinator/store.ts';
+ const capabilityDeclaration='export '+literal(capabilityName,'bbc.pipeline');
+ allowed(capabilityDeclaration,capabilityModule);
+ blocked(capabilityDeclaration,src);
+ blocked('export '+literal(capabilityName,opaque),capabilityModule);
+ blocked(capabilityDeclaration+'\n'+literal(pw,opaque),capabilityModule);
+ blocked(capabilityDeclaration+' '+literal(pw,opaque),capabilityModule);
  const tick=String.fromCharCode(96);
  allowed(header(tick+'{{'+'$'+'{authVar}}}'+tick));
  blocked(header(tick+'{{'+'$'+'{authVar}}}'+opaque+tick));

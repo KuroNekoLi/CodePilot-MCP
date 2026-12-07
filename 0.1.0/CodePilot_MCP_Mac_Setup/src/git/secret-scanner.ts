@@ -92,6 +92,14 @@ function scanContent(raw:string,path:string){
     if(code&&text[at]===String.fromCharCode(96)&&/^\{\{\$\{[A-Za-z_][\w$]*\}\}\}$/.test(value))continue;
     // This exact BFF provenance label describes where a value comes from, not its value.
     if(code&&value==='CTBCInterceptor → sessionStorage → CustomPropertyService runtime JSON'&&/caller_header_evidence\s*:\s*\{\s*authorization\s*:\s*$/.test(text.slice(Math.max(0,m.index!-100),at)))continue;
+    // This exact exported value is a public workflow capability, not a bearer credential.
+    // Other values, paths, and additional assignments remain subject to normal scanning.
+    if(code&&value==='bbc.pipeline'&&/(?:^|\/)src\/coordinator\/store\.ts$/.test(path.replaceAll('\\','/'))){
+      const start=text.lastIndexOf('\n',m.index!)+1;
+      const end=text.indexOf('\n',literalAt(text,at).end);
+      const line=text.slice(start,end<0?text.length:end).trim();
+      if(/^export const BBC_WORKFLOW_AUTHORIZATION = ["']bbc\.pipeline["'];$/.test(line))continue;
+    }
     // Even source snippets and test files can contain hardcoded credentials.
     if(value.length>=8)return true;
     continue;
