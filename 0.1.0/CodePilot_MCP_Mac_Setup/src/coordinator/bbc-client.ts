@@ -1,6 +1,6 @@
 import { validateAgentSlot, type WorkerPoolSnapshot } from "./worker-pool.js";
 import { execFileSync } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { createReadStream, createWriteStream, mkdirSync, realpathSync, lstatSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { Readable, Transform } from "node:stream";
@@ -59,28 +59,71 @@ export async function coordinatorRequest<T>(config: RemoteConfig, path: string, 
   } finally { clearTimeout(timer); }
 }
 
-function metadata(limit: number): Array<{id:string;title:string;source_url:string;published_at?:string}> {
+type MetadataEntry={id:string;title:string;source_url:string;published_at?:string};
+function metadata(limit: number,start=1): {entries:MetadataEntry[];raw_count:number} {
   let payload: {entries?:Array<{id?:string;title?:string;timestamp?:number}>};
   try {
-    const output = execFileSync(process.env.YT_DLP_PATH ?? "yt-dlp", ["--flat-playlist","--dump-single-json","--playlist-end",String(limit),"--no-warnings","https://www.youtube.com/@BBCNews/videos"],
+    const output = execFileSync(process.env.YT_DLP_PATH ?? "yt-dlp", ["--flat-playlist","--dump-single-json","--playlist-start",String(start),"--playlist-end",String(start+limit-1),"--no-warnings","https://www.youtube.com/@BBCNews/videos"],
       {encoding:"utf8",timeout:120_000,maxBuffer:32*1024*1024,windowsHide:true,stdio:["ignore","pipe","pipe"]});
     payload = JSON.parse(output);
   } catch { throw new Error("BBC_DISCOVERY_SOURCE_UNAVAILABLE"); }
-  return (payload.entries??[]).filter((x):x is typeof x&{id:string}=>/^[A-Za-z0-9_-]{11}$/.test(x.id??"")).map(x=>({
+  const rawEntries=payload.entries??[];
+  const entries=rawEntries.filter((x):x is typeof x&{id:string}=>/^[A-Za-z0-9_-]{11}$/.test(x.id??"")).map(x=>({
     id:x.id,title:(x.title?.trim()||`BBC News ${x.id}`).slice(0,500),source_url:`https://www.youtube.com/watch?v=${x.id}`,
     ...(x.timestamp?{published_at:new Date(x.timestamp*1000).toISOString()}:{}),
   }));
+  return {entries,raw_count:rawEntries.length};
 }
 
-export async function discoverRemote(config:RemoteConfig,limit:number) {
-  if(!Number.isInteger(limit)||limit<1||limit>200)throw new Error("BBC_DISCOVERY_LIMIT_INVALID");
-  const listed=metadata(limit);
-  if(!listed.length)return {listed:0,created_or_known:0,video_ids:[],source:"no valid video metadata",authority:"vps-coordinator"};
-  const requestId=`bbc-discover-${createHash("sha256").update(JSON.stringify(listed)).digest("hex").slice(0,48)}`;
-  const result=await coordinatorRequest<{jobs:Array<Record<string,unknown>>}>(config,`/workflows/${WORKFLOW_ID}/jobs`,{
-    method:"POST",headers:{"idempotency-key":requestId},body:JSON.stringify({jobs:listed.map(x=>({job_key:x.id,title:x.title,stage:"DISCOVERY",max_attempts:4,checkpoint:{source_url:x.source_url,...(x.published_at?{published_at:x.published_at}:{})}}))}),
+export async function beginDiscoverySweep(config:RemoteConfig){
+  return coordinatorRequest<{acquired:boolean;reason?:string;phase:string;sweep_id?:string;lease_until_ms?:number;active_pending_or_retryable?:number;active_running?:number}>(config,"/workflows/bbc-pipeline-v1/discovery-sweeps",{
+    method:"POST",headers:{"idempotency-key":`bbc-discovery-begin-${randomUUID()}`},body:JSON.stringify({}),
   });
-  return {listed:listed.length,created_or_known:result.jobs.length,video_ids:listed.map(x=>x.id),source:"yt-dlp flat playlist metadata; no media downloaded",authority:"vps-coordinator"};
+}
+export async function renewDiscoverySweep(config:RemoteConfig,sweepId:string){
+  return coordinatorRequest<{sweep_id:string;lease_until_ms:number}>(config,`/workflows/bbc-pipeline-v1/discovery-sweeps/${encodeURIComponent(sweepId)}/renew`,{
+    method:"POST",headers:{"idempotency-key":`bbc-discovery-renew-${randomUUID()}`},body:JSON.stringify({}),
+  });
+}
+export async function finishDiscoverySweep(config:RemoteConfig,sweepId:string,scanComplete:boolean){
+  return coordinatorRequest<{phase:string;active_pending_or_retryable:number;active_running:number;created_count:number;scan_complete:boolean}>(config,`/workflows/bbc-pipeline-v1/discovery-sweeps/${encodeURIComponent(sweepId)}/finish`,{
+    method:"POST",headers:{"idempotency-key":`bbc-discovery-finish-${randomUUID()}`},body:JSON.stringify({scan_complete:scanComplete}),
+  });
+}
+
+export type RemoteDiscoveryResult={listed:number;raw_count:number;ignored_entry_count:number;created_or_known:number;newly_created_count:number;new_video_ids:string[];scanned_video_ids:string[];scan_complete:boolean;source:string;authority:string;phase:string;reason?:string};
+export async function discoverRemote(config:RemoteConfig,limit:number):Promise<RemoteDiscoveryResult> {
+  if(!Number.isInteger(limit)||limit<1||limit>200)throw new Error("BBC_DISCOVERY_LIMIT_INVALID");
+  const sweep=await beginDiscoverySweep(config);
+  if(!sweep.acquired||!sweep.sweep_id)return {listed:0,raw_count:0,ignored_entry_count:0,created_or_known:0,newly_created_count:0,new_video_ids:[],scanned_video_ids:[],scan_complete:false,source:"discovery sweep not acquired",authority:"vps-coordinator",phase:sweep.phase,reason:sweep.reason??"DISCOVERY_SWEEP_UNAVAILABLE"};
+  const sweepId=sweep.sweep_id,videoIds:string[]=[],newVideoIds:string[]=[];
+  let listedCount=0,rawCount=0,knownCount=0,ignoredCount=0,scanComplete=false,phase=sweep.phase;
+  try{
+    let start=1;
+    while(true){
+      await renewDiscoverySweep(config,sweepId);
+      const page=metadata(limit,start),listed=page.entries,ignoredPage=page.raw_count-listed.length;
+      rawCount+=page.raw_count;ignoredCount+=ignoredPage;
+      if(page.raw_count===0){scanComplete=true;break;}
+      if(!listed.length){
+        if(page.raw_count<limit){scanComplete=true;break;}
+        start+=page.raw_count;continue;
+      }
+      const requestId=`bbc-discover-${sweepId}-${start}-${createHash("sha256").update(JSON.stringify(listed)).digest("hex").slice(0,24)}`;
+      const result=await coordinatorRequest<{jobs:Array<Record<string,unknown>>;newly_created_job_keys:string[]}>(config,`/workflows/${WORKFLOW_ID}/jobs`,{
+        method:"POST",headers:{"idempotency-key":requestId},body:JSON.stringify({discovery_sweep_id:sweepId,jobs:listed.map(x=>({job_key:x.id,title:x.title,stage:"DISCOVERY",max_attempts:4,checkpoint:{source_url:x.source_url,...(x.published_at?{published_at:x.published_at}:{})}}))}),
+      });
+      listedCount+=listed.length;knownCount+=result.jobs.length;videoIds.push(...listed.map(x=>x.id));
+      const created=new Set(result.newly_created_job_keys??[]),pageNew=listed.filter(x=>created.has(x.id)).map(x=>x.id);
+      newVideoIds.push(...pageNew);
+      if((pageNew.length===0&&ignoredPage===0)||page.raw_count<limit){scanComplete=true;break;}
+      start+=page.raw_count;
+    }
+  }finally{
+    const finished=await finishDiscoverySweep(config,sweepId,scanComplete);phase=finished.phase;
+  }
+  return {listed:listedCount,raw_count:rawCount,ignored_entry_count:ignoredCount,created_or_known:knownCount,newly_created_count:newVideoIds.length,new_video_ids:newVideoIds,scanned_video_ids:videoIds,
+    scan_complete:scanComplete,source:"yt-dlp newest-first flat playlist metadata; no media downloaded",authority:"vps-coordinator",phase};
 }
 
 async function requireRemotePool(config:RemoteConfig) {
@@ -100,12 +143,12 @@ export async function runRemote(config:RemoteConfig,limit:number,requestedJobKey
     method:"POST",headers:{"idempotency-key":`claim-${config.workerId}-${crypto.randomUUID()}`},body:JSON.stringify({lease_ms:300_000,...(config.agentSlot!==undefined?{agent_slot:config.agentSlot}:{}),...(jobKey?{job_key:jobKey}:{})}),
   });
   let result:{job:Record<string,unknown>|null}={job:null};
-  let discovery:Awaited<ReturnType<typeof discoverRemote>>={listed:0,created_or_known:0,video_ids:[],source:"existing Coordinator jobs first; discovery skipped",authority:"vps-coordinator"};
+  let discovery:RemoteDiscoveryResult={listed:0,raw_count:0,ignored_entry_count:0,created_or_known:0,newly_created_count:0,new_video_ids:[],scanned_video_ids:[],scan_complete:false,source:"existing Coordinator jobs first; discovery skipped",authority:"vps-coordinator",phase:"unknown"};
   if(requestedJobKey){
     for(const key of videoJobKeyCandidates(requestedJobKey)){result=await claim(key);if(result.job)break;}
   }else{
     result=await claim();
-    if(!result.job&&allowDiscovery&&config.agentSlot===undefined){
+    if(!result.job&&allowDiscovery){
       const page=await listRemote(config,1);
       if(!page.worker_pool||page.worker_pool.active_count===0){
         discovery=await discover(config,limit);
@@ -122,10 +165,10 @@ export async function listRemote(config:RemoteConfig,limit:number,offset=0) {
   if(!Number.isSafeInteger(offset)||offset<0)throw Error("BBC_COORDINATOR_OFFSET_INVALID");
   const result=await coordinatorRequest<{jobs:Array<Record<string,unknown>>;next_offset?:number|null;
     summary?:{total_count:number;matching_count:number;status_counts:Record<string,number>;pending_or_retryable:number;not_completed_or_cancelled_count:number};
-    worker_pool?:WorkerPoolSnapshot;coordinator_maintenance?:{enabled:boolean;generation:string}}>(config,`/workflows/${WORKFLOW_ID}/jobs?limit=${pageSize}&offset=${offset}`);
+    worker_pool?:WorkerPoolSnapshot;coordinator_maintenance?:{enabled:boolean;generation:string};bbc_batch?:Record<string,unknown>}>(config,`/workflows/${WORKFLOW_ID}/jobs?limit=${pageSize}&offset=${offset}`);
   return {jobs:result.jobs,offset,limit:pageSize,next_offset:result.next_offset!==undefined?result.next_offset:result.jobs.length===pageSize?offset+pageSize:null,
     summary:result.summary??null,summary_authority:result.summary?"coordinator-snapshot":"unavailable",
-    worker_pool:result.worker_pool??null,coordinator_maintenance:result.coordinator_maintenance??null,authority:"vps-coordinator"};
+    worker_pool:result.worker_pool??null,coordinator_maintenance:result.coordinator_maintenance??null,bbc_batch:result.bbc_batch??null,authority:"vps-coordinator"};
 }
 export async function getRemoteJob(config:RemoteConfig,jobId:string,fencingToken:number) {
   return coordinatorRequest<{job:Record<string,unknown>}>(config,`/jobs/${encodeURIComponent(jobId)}`,{headers:{"x-fencing-token":String(fencingToken)}});

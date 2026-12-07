@@ -45,10 +45,12 @@ export function canUpdateWorkerCapabilities(current: string[], requested: string
 
 export function getCoordinatorMaintenance(db:Database.Database,now=Date.now()){
   const row=db.prepare("SELECT enabled,generation,updated_at_ms FROM coordinator_maintenance WHERE id=1").get() as {enabled:number;generation:string;updated_at_ms:number};
-  const running_job_count=Number((db.prepare("SELECT COUNT(*) AS count FROM coordinator_jobs WHERE status='RUNNING'").get() as {count:number}).count);
+  const running_job_count=Number((db.prepare("SELECT COUNT(*) AS count FROM coordinator_jobs WHERE status='RUNNING' AND lease_until_ms>?").get(now) as {count:number}).count);
+  const expired_job_count=Number((db.prepare("SELECT COUNT(*) AS count FROM coordinator_jobs WHERE status='RUNNING' AND (lease_until_ms IS NULL OR lease_until_ms<=?)").get(now) as {count:number}).count);
   const publishing_count=Number((db.prepare("SELECT COUNT(*) AS count FROM coordinator_publications WHERE state IN ('PUBLISHING','VERIFYING') AND publisher_lease_until_ms>?").get(now) as {count:number}).count);
-  const running_count=running_job_count+publishing_count;
-  return {enabled:row.enabled===1,generation:row.generation,updated_at_ms:row.updated_at_ms,running_count,running_job_count,publishing_count,drained:row.enabled===1&&running_count===0};
+  const discovery_sweep_count=Number((db.prepare("SELECT COUNT(*) AS count FROM coordinator_bbc_batch_state WHERE id=1 AND discovery_sweep_id IS NOT NULL AND discovery_lease_until_ms>?").get(now) as {count:number}).count);
+  const running_count=running_job_count+publishing_count+discovery_sweep_count;
+  return {enabled:row.enabled===1,generation:row.generation,updated_at_ms:row.updated_at_ms,running_count,running_job_count,expired_job_count,publishing_count,discovery_sweep_count,drained:row.enabled===1&&running_count===0};
 }
 
 export function setCoordinatorMaintenance(db:Database.Database,enabled:boolean,generation?:string,now=Date.now()){
@@ -108,6 +110,20 @@ export function openCoordinatorDatabase(path: string): Database.Database {
       fencing_token INTEGER NOT NULL DEFAULT 0, available_at_ms INTEGER NOT NULL,
       checkpoint_json TEXT NOT NULL DEFAULT '{}', created_at_ms INTEGER NOT NULL, updated_at_ms INTEGER NOT NULL,
       UNIQUE(workflow_id, job_key)
+    ) STRICT;
+    CREATE TABLE IF NOT EXISTS coordinator_bbc_batch_state (
+      id INTEGER PRIMARY KEY CHECK(id=1),
+      phase TEXT NOT NULL CHECK(phase IN ('DRAIN_STARTED_AND_NEW','BACKLOG')),
+      baseline_cutoff_ms INTEGER NOT NULL,
+      discovery_sweep_id TEXT,
+      discovery_worker_id TEXT,
+      discovery_agent_slot INTEGER CHECK(discovery_agent_slot IS NULL OR discovery_agent_slot BETWEEN 1 AND 5),
+      discovery_lease_until_ms INTEGER,
+      discovery_created_count INTEGER NOT NULL DEFAULT 0 CHECK(discovery_created_count>=0),
+      updated_at_ms INTEGER NOT NULL
+    ) STRICT;
+    CREATE TABLE IF NOT EXISTS coordinator_bbc_deferred_jobs (
+      job_id TEXT PRIMARY KEY REFERENCES coordinator_jobs(job_id)
     ) STRICT;
     CREATE INDEX IF NOT EXISTS coordinator_jobs_claim ON coordinator_jobs(workflow_id, status, available_at_ms, priority DESC, created_at_ms);
     CREATE TABLE IF NOT EXISTS coordinator_bbc_agent_slots (
@@ -178,12 +194,18 @@ export function openCoordinatorDatabase(path: string): Database.Database {
     const update=db.prepare("UPDATE coordinator_workers SET tool_capabilities_json=? WHERE worker_id=?");
     db.transaction(()=>{for(const worker of workers){const capabilities=JSON.parse(worker.capabilities_json) as string[];update.run(JSON.stringify(capabilities.filter(capability=>BBC_WORKER_TOOL_CAPABILITIES.has(capability))),worker.worker_id);}})();
   }
-  if(schemaVersion>0&&schemaVersion<=2){
-    const now=Date.now(),generation=randomUUID();
-    db.prepare("UPDATE coordinator_maintenance SET enabled=1,generation=?,updated_at_ms=? WHERE id=1").run(generation,now);
-    event(db,{workflow_id:"system",event_type:"COORDINATOR_MAINTENANCE_ENTER",payload:{generation,reason:"schema-upgrade"},now});
-  }
-  if (schemaVersion <= 2) db.pragma("user_version = 3");
+  const initializeBbcBatch=db.transaction(()=>{
+    const now=Date.now();
+    const inserted=db.prepare(`INSERT OR IGNORE INTO coordinator_bbc_batch_state(id,phase,baseline_cutoff_ms,updated_at_ms)
+      VALUES(1,'DRAIN_STARTED_AND_NEW',?,?)`).run(now,now).changes;
+    if(inserted){
+      db.prepare(`INSERT OR IGNORE INTO coordinator_bbc_deferred_jobs(job_id)
+        SELECT job_id FROM coordinator_jobs WHERE workflow_id=? AND stage='DISCOVERY' AND attempt=0 AND status IN ('PENDING','RETRYABLE')`)
+        .run(BBC_WORKFLOW_ID);
+      event(db,{workflow_id:BBC_WORKFLOW_ID,event_type:"BBC_BATCH_PHASE_INITIALIZED",payload:{phase:"DRAIN_STARTED_AND_NEW",deferred_count:Number((db.prepare("SELECT COUNT(*) AS count FROM coordinator_bbc_deferred_jobs").get() as {count:number}).count)},now});
+    }
+  });
+  initializeBbcBatch.immediate();
   db.exec(`CREATE INDEX IF NOT EXISTS coordinator_publications_queue ON coordinator_publications(state,publisher_lease_until_ms,created_at_ms);
     CREATE INDEX IF NOT EXISTS coordinator_publications_target ON coordinator_publications(target_key,publication_generation);`);
   return db;
@@ -359,37 +381,125 @@ export function getBbcWorkerToolCapabilities(db:Database.Database,workerId:strin
   return JSON.parse(row.tool_capabilities_json) as string[];
 }
 
-export function createJobs(db: Database.Database, workflowId: string, items: Array<{job_key:string;title:string;stage?:string;priority?:number;max_attempts?:number;checkpoint?:Record<string,unknown>}>, now = Date.now()) {
+export type CreateJobsResult={jobs:CoordinatorJob[];newly_created_job_keys:string[]};
+export type BbcDiscoverySweep={sweep_id:string;worker_id:string;agent_slot:number};
+const BBC_DISCOVERY_SWEEP_LEASE_MS=5*60_000;
+
+export function createJobs(db: Database.Database, workflowId: string, items: Array<{job_key:string;title:string;stage?:string;priority?:number;max_attempts?:number;checkpoint?:Record<string,unknown>}>, now = Date.now(), discoverySweep?:BbcDiscoverySweep,requireSweepForNewDuringDrain=false):CreateJobsResult {
   const definition = workflow(db,workflowId), stages = new Set(definition.stages.map(x=>x.id));
   if (items.length > 500) throw new Error("COORDINATOR_JOB_BATCH_LIMIT");
   const insert = db.prepare(`INSERT INTO coordinator_jobs(job_id,workflow_id,job_key,title,stage,status,priority,max_attempts,required_capabilities_json,available_at_ms,checkpoint_json,created_at_ms,updated_at_ms)
     VALUES(?,?,?,?,?,'PENDING',?,?,?,?,?,?,?) ON CONFLICT(workflow_id,job_key) DO NOTHING`);
-  const rows: CoordinatorJob[] = [];
+  const rows: CoordinatorJob[] = [],newlyCreated:string[]=[];
   const tx = db.transaction(() => {
+    if(workflowId===BBC_WORKFLOW_ID){
+      const state=db.prepare("SELECT phase,discovery_sweep_id,discovery_worker_id,discovery_agent_slot,discovery_lease_until_ms FROM coordinator_bbc_batch_state WHERE id=1").get() as {phase:string;discovery_sweep_id:string|null;discovery_worker_id:string|null;discovery_agent_slot:number|null;discovery_lease_until_ms:number|null};
+      if(state.phase==="DRAIN_STARTED_AND_NEW"&&discoverySweep){
+        if(state.discovery_sweep_id!==discoverySweep.sweep_id||state.discovery_worker_id!==discoverySweep.worker_id||state.discovery_agent_slot!==discoverySweep.agent_slot||!state.discovery_lease_until_ms||state.discovery_lease_until_ms<=now)throw new Error("COORDINATOR_BBC_DISCOVERY_SWEEP_LOST");
+      }
+      if(state.phase==="DRAIN_STARTED_AND_NEW"&&state.discovery_sweep_id&&state.discovery_lease_until_ms&&state.discovery_lease_until_ms>now&&requireSweepForNewDuringDrain&&!discoverySweep)
+        throw new Error("COORDINATOR_BBC_DISCOVERY_SWEEP_REQUIRED");
+    }
     for (const item of items) {
       const stage = item.stage ?? definition.stages[0]!.id;
       if (!JOB_KEY_PATTERN.test(item.job_key) || !item.title.trim() || item.title.length > 500 || !stages.has(stage) ||
           (item.priority !== undefined && (!Number.isInteger(item.priority) || item.priority < -1000 || item.priority > 1000)) ||
           (item.max_attempts !== undefined && (!Number.isInteger(item.max_attempts) || item.max_attempts < 1 || item.max_attempts > 20))) throw new Error("COORDINATOR_JOB_INPUT_INVALID");
+      if(workflowId===BBC_WORKFLOW_ID){
+        const videoId=item.job_key.match(/^(?:bbc-)?([A-Za-z0-9_-]{11})$/)?.[1];
+        if(videoId){
+          const alias=db.prepare("SELECT * FROM coordinator_jobs WHERE workflow_id=? AND job_key IN (?,?) LIMIT 1").get(workflowId,videoId,`bbc-${videoId}`) as Record<string,unknown>|undefined;
+          if(alias){rows.push(decodeJob(alias));continue;}
+        }
+      }
       const stageDefinition = definition.stages.find(x=>x.id===stage)!;
       const jobId = randomUUID();
       const result = insert.run(jobId,workflowId,item.job_key,item.title,stage,item.priority??0,item.max_attempts??4,
         JSON.stringify(stageDefinition.required_capabilities),now,JSON.stringify(item.checkpoint??{}),now,now);
       const row = db.prepare("SELECT * FROM coordinator_jobs WHERE workflow_id=? AND job_key=?").get(workflowId,item.job_key) as Record<string,unknown>;
       rows.push(decodeJob(row));
-      if (result.changes) event(db,{workflow_id:workflowId,job_id:jobId,event_type:"JOB_CREATED",payload:{job_key:item.job_key,stage},now});
+      if (result.changes) {
+        newlyCreated.push(item.job_key);
+        event(db,{workflow_id:workflowId,job_id:jobId,event_type:"JOB_CREATED",payload:{job_key:item.job_key,stage},now});
+      }
+    }
+    if(workflowId===BBC_WORKFLOW_ID&&discoverySweep&&newlyCreated.length){
+      const changed=db.prepare(`UPDATE coordinator_bbc_batch_state SET discovery_created_count=discovery_created_count+?,updated_at_ms=?
+        WHERE id=1 AND phase='DRAIN_STARTED_AND_NEW' AND discovery_sweep_id=? AND discovery_worker_id=? AND discovery_agent_slot=? AND discovery_lease_until_ms>?`)
+        .run(newlyCreated.length,now,discoverySweep.sweep_id,discoverySweep.worker_id,discoverySweep.agent_slot,now).changes;
+      if(changed!==1)throw new Error("COORDINATOR_BBC_DISCOVERY_SWEEP_LOST");
     }
   });
   tx();
-  return rows;
+  return {jobs:rows,newly_created_job_keys:newlyCreated};
+}
+
+function bbcActiveCounts(db:Database.Database){
+  const row=db.prepare(`SELECT
+    SUM(CASE WHEN j.status IN ('PENDING','RETRYABLE') THEN 1 ELSE 0 END) AS pending_or_retryable,
+    SUM(CASE WHEN j.status='RUNNING' THEN 1 ELSE 0 END) AS running
+    FROM coordinator_jobs j LEFT JOIN coordinator_bbc_deferred_jobs d ON d.job_id=j.job_id
+    WHERE j.workflow_id=? AND d.job_id IS NULL AND j.status IN ('PENDING','RETRYABLE','RUNNING')`).get(BBC_WORKFLOW_ID) as {pending_or_retryable:number|null;running:number|null};
+  return {pending_or_retryable:Number(row.pending_or_retryable??0),running:Number(row.running??0)};
+}
+export function getBbcBatchState(db:Database.Database){
+  const row=db.prepare("SELECT phase,baseline_cutoff_ms,discovery_sweep_id,discovery_worker_id,discovery_agent_slot,discovery_lease_until_ms,discovery_created_count,updated_at_ms FROM coordinator_bbc_batch_state WHERE id=1").get() as {phase:string;baseline_cutoff_ms:number;discovery_sweep_id:string|null;discovery_worker_id:string|null;discovery_agent_slot:number|null;discovery_lease_until_ms:number|null;discovery_created_count:number;updated_at_ms:number};
+  const active=bbcActiveCounts(db);
+  const deferred=Number((db.prepare(`SELECT COUNT(*) AS count FROM coordinator_jobs j JOIN coordinator_bbc_deferred_jobs d ON d.job_id=j.job_id
+    WHERE j.status IN ('PENDING','RETRYABLE')`).get() as {count:number}).count);
+  return {phase:row.phase,baseline_cutoff_ms:row.baseline_cutoff_ms,active_pending_or_retryable:active.pending_or_retryable,active_running:active.running,
+    deferred_pending_or_retryable:deferred,discovery_in_progress:Boolean(row.discovery_sweep_id&&row.discovery_lease_until_ms&&row.discovery_lease_until_ms>Date.now()),
+    discovery_created_count:row.discovery_created_count,updated_at_ms:row.updated_at_ms};
+}
+export function beginBbcDiscoverySweep(db:Database.Database,workerId:string,agentSlot=1,now=Date.now()){
+  validateAgentSlot(agentSlot);
+  return db.transaction(()=>{
+    if(Number((db.prepare("SELECT enabled FROM coordinator_maintenance WHERE id=1").get() as {enabled:number}).enabled)===1)throw new Error("COORDINATOR_MAINTENANCE_DRAINING");
+    const row=db.prepare("SELECT phase,discovery_sweep_id,discovery_lease_until_ms FROM coordinator_bbc_batch_state WHERE id=1").get() as {phase:string;discovery_sweep_id:string|null;discovery_lease_until_ms:number|null};
+    if(row.phase!=="DRAIN_STARTED_AND_NEW")return {acquired:false,reason:"BACKLOG_PHASE",phase:row.phase};
+    const active=bbcActiveCounts(db),activeCount=active.pending_or_retryable+active.running;
+    if(activeCount>0)return {acquired:false,reason:"ACTIVE_WORK_REMAINS",phase:row.phase,...active};
+    if(row.discovery_sweep_id&&row.discovery_lease_until_ms&&row.discovery_lease_until_ms>now)return {acquired:false,reason:"DISCOVERY_SWEEP_IN_PROGRESS",phase:row.phase};
+    const sweepId=randomUUID();
+    db.prepare(`UPDATE coordinator_bbc_batch_state SET discovery_sweep_id=?,discovery_worker_id=?,discovery_agent_slot=?,discovery_lease_until_ms=?,discovery_created_count=0,updated_at_ms=? WHERE id=1`)
+      .run(sweepId,workerId,agentSlot,now+BBC_DISCOVERY_SWEEP_LEASE_MS,now);
+    event(db,{workflow_id:BBC_WORKFLOW_ID,worker_id:workerId,event_type:"BBC_DISCOVERY_SWEEP_STARTED",payload:{agent_slot:agentSlot,sweep_id:sweepId},now});
+    return {acquired:true,sweep_id:sweepId,phase:row.phase,lease_until_ms:now+BBC_DISCOVERY_SWEEP_LEASE_MS};
+  }).immediate();
+}
+export function renewBbcDiscoverySweep(db:Database.Database,workerId:string,agentSlot:number,sweepId:string,now=Date.now()){
+  validateAgentSlot(agentSlot);
+  const changed=db.prepare(`UPDATE coordinator_bbc_batch_state SET discovery_lease_until_ms=?,updated_at_ms=?
+    WHERE id=1 AND phase='DRAIN_STARTED_AND_NEW' AND discovery_sweep_id=? AND discovery_worker_id=? AND discovery_agent_slot=? AND discovery_lease_until_ms>?`)
+    .run(now+BBC_DISCOVERY_SWEEP_LEASE_MS,now,sweepId,workerId,agentSlot,now).changes;
+  if(changed!==1)throw new Error("COORDINATOR_BBC_DISCOVERY_SWEEP_LOST");
+  return {sweep_id:sweepId,lease_until_ms:now+BBC_DISCOVERY_SWEEP_LEASE_MS};
+}
+export function finishBbcDiscoverySweep(db:Database.Database,workerId:string,agentSlot:number,sweepId:string,scanComplete:boolean,now=Date.now()){
+  validateAgentSlot(agentSlot);
+  return db.transaction(()=>{
+    const row=db.prepare("SELECT phase,discovery_lease_until_ms,discovery_created_count FROM coordinator_bbc_batch_state WHERE id=1 AND discovery_sweep_id=? AND discovery_worker_id=? AND discovery_agent_slot=?")
+      .get(sweepId,workerId,agentSlot) as {phase:string;discovery_lease_until_ms:number|null;discovery_created_count:number}|undefined;
+    if(!row||!row.discovery_lease_until_ms||row.discovery_lease_until_ms<=now)throw new Error("COORDINATOR_BBC_DISCOVERY_SWEEP_LOST");
+    let phase=row.phase;
+    const active=bbcActiveCounts(db),activeCount=active.pending_or_retryable+active.running;
+    if(scanComplete&&phase==="DRAIN_STARTED_AND_NEW"&&row.discovery_created_count===0&&activeCount===0){
+      phase="BACKLOG";
+      event(db,{workflow_id:BBC_WORKFLOW_ID,worker_id:workerId,event_type:"BBC_BATCH_BACKLOG_ENABLED",payload:{sweep_id:sweepId},now});
+    }
+    db.prepare(`UPDATE coordinator_bbc_batch_state SET phase=?,discovery_sweep_id=NULL,discovery_worker_id=NULL,discovery_agent_slot=NULL,discovery_lease_until_ms=NULL,discovery_created_count=0,updated_at_ms=? WHERE id=1`)
+      .run(phase,now);
+    event(db,{workflow_id:BBC_WORKFLOW_ID,worker_id:workerId,event_type:"BBC_DISCOVERY_SWEEP_FINISHED",payload:{agent_slot:agentSlot,sweep_id:sweepId,scan_complete:scanComplete,created_count:row.discovery_created_count,phase,active_count:activeCount},now});
+    return {...getBbcBatchState(db),phase,scan_complete:scanComplete,created_count:row.discovery_created_count,active_count:activeCount};
+  }).immediate();
 }
 
 function recoverExpired(db: Database.Database, now: number) {
-  const expired = db.prepare("SELECT job_id,workflow_id,lease_owner,fencing_token,attempt,max_attempts FROM coordinator_jobs WHERE status='RUNNING' AND lease_until_ms<=?").all(now) as Array<{job_id:string;workflow_id:string;lease_owner:string|null;fencing_token:number;attempt:number;max_attempts:number}>;
+  const expired = db.prepare("SELECT job_id,workflow_id,lease_owner,fencing_token,attempt,max_attempts FROM coordinator_jobs WHERE status='RUNNING' AND (lease_until_ms IS NULL OR lease_until_ms<=?)").all(now) as Array<{job_id:string;workflow_id:string;lease_owner:string|null;fencing_token:number;attempt:number;max_attempts:number}>;
   for (const job of expired) {
     const status = job.attempt >= job.max_attempts ? "FAILED" : "RETRYABLE";
     const backoff = Math.min(60 * 60_000, 1000 * 2 ** Math.min(job.attempt, 12));
-    db.prepare("UPDATE coordinator_jobs SET status=?,lease_owner=NULL,lease_until_ms=NULL,available_at_ms=?,updated_at_ms=? WHERE job_id=? AND status='RUNNING' AND lease_until_ms<=?")
+    db.prepare("UPDATE coordinator_jobs SET status=?,lease_owner=NULL,lease_until_ms=NULL,available_at_ms=?,updated_at_ms=? WHERE job_id=? AND status='RUNNING' AND (lease_until_ms IS NULL OR lease_until_ms<=?)")
       .run(status,now+(status==="RETRYABLE"?backoff:0),now,job.job_id,now);
     event(db,{workflow_id:job.workflow_id,job_id:job.job_id,...(job.lease_owner?{worker_id:job.lease_owner}:{}),event_type:"LEASE_EXPIRED",fencing_token:job.fencing_token,payload:{status},now});
   }
@@ -432,11 +542,14 @@ export function claimNextJob(db: Database.Database, workerId: string, workflowId
     if(isBbcWorkflow&&!poolSlotAvailable(active,agentSlot))return null;
     const saturated=isBbcWorkflow?saturatedPoolStages(active):[];
     const stageFilter=saturated.length?` AND stage NOT IN (${saturated.map(()=>"?").join(",")})`:"";
+    const batchState=isBbcWorkflow?db.prepare("SELECT phase FROM coordinator_bbc_batch_state WHERE id=1").get() as {phase:string}:undefined;
+    const deferredFilter=isBbcWorkflow&&batchState?.phase==="DRAIN_STARTED_AND_NEW"?" AND NOT EXISTS (SELECT 1 FROM coordinator_bbc_deferred_jobs d WHERE d.job_id=coordinator_jobs.job_id)":"";
+    const startedFirstOrder=isBbcWorkflow&&batchState?.phase==="DRAIN_STARTED_AND_NEW"?"CASE WHEN stage='DISCOVERY' AND attempt=0 THEN 1 ELSE 0 END,":"";
     const stageRank=definition.stages.map((stage,index)=>`WHEN '${stage.id}' THEN ${index+1}`).join(" ");
     const candidates = jobKey
-      ? db.prepare(`SELECT * FROM coordinator_jobs WHERE workflow_id=? AND job_key=? AND status IN ('PENDING','RETRYABLE') AND available_at_ms<=?${stageFilter}`).all(workflowId,jobKey,now,...saturated) as Array<Record<string,unknown>>
-      : db.prepare(`SELECT * FROM coordinator_jobs WHERE workflow_id=? AND status IN ('PENDING','RETRYABLE') AND available_at_ms<=?${stageFilter}
-        ORDER BY priority DESC,CASE stage ${stageRank} ELSE 0 END DESC,CASE status WHEN 'RETRYABLE' THEN 0 ELSE 1 END,updated_at_ms ASC,job_id ASC LIMIT 100`).all(workflowId,now,...saturated) as Array<Record<string,unknown>>;
+      ? db.prepare(`SELECT * FROM coordinator_jobs WHERE workflow_id=? AND job_key=? AND status IN ('PENDING','RETRYABLE') AND available_at_ms<=?${stageFilter}${deferredFilter}`).all(workflowId,jobKey,now,...saturated) as Array<Record<string,unknown>>
+      : db.prepare(`SELECT * FROM coordinator_jobs WHERE workflow_id=? AND status IN ('PENDING','RETRYABLE') AND available_at_ms<=?${stageFilter}${deferredFilter}
+        ORDER BY ${startedFirstOrder}priority DESC,CASE stage ${stageRank} ELSE 0 END DESC,CASE status WHEN 'RETRYABLE' THEN 0 ELSE 1 END,updated_at_ms ASC,job_id ASC LIMIT 100`).all(workflowId,now,...saturated) as Array<Record<string,unknown>>;
     const job = candidates.find(row => {
       const checkpoint=JSON.parse(String(row.checkpoint_json)) as Record<string,unknown>;
       const migration=checkpoint.migration_provenance as Record<string,unknown>|undefined;
