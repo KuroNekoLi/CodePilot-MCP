@@ -6,7 +6,7 @@ import {commitRef} from './inspect.js';
 import {getDataDirectory} from '../storage.js';
 export type GitOperation='unstage'|'branch_create'|'branch_switch'|'branch_delete'|'tag_create'|'tag_delete'|'stash_push'|'stash_apply'|'stash_drop'|'fetch'|'pull_ff'|'push';
 export type GitOperationInput={operation:GitOperation;name?:string|undefined;ref?:string|undefined;remote?:string|undefined;paths?:string[]|undefined;message?:string|undefined};
-type Plan=GitProposalTarget & {id:string;created:number;state:'pending'|'executing'|'applied'|'failed';input:GitOperationInput;args:string[];baseline:string;summary:Record<string,unknown>;target_sha?:string;remote_url_hash?:string;remote_sha?:string};
+type Plan=GitProposalTarget & {id:string;created:number;state:'pending'|'executing'|'applied'|'failed';input:GitOperationInput;args:string[];baseline:string;summary:Record<string,unknown>;target_sha?:string;remote_url_hash?:string;remote_sha?:string;failure_code?:string};
 const digest=(s:string|Buffer)=>createHash('sha256').update(s).digest('hex');
 function file(id:string){if(!/^gitop_[a-f0-9]{32}$/.test(id))throw new Error('GIT_PROPOSAL_INVALID');return resolve(getDataDirectory(),'git-operations',id+'.json');}
 async function save(plan:Plan){const f=file(plan.id);await mkdir(dirname(f),{recursive:true,mode:0o700});const t=f+'.'+randomUUID()+'.tmp';await writeFile(t,JSON.stringify(plan),{mode:0o600,flag:'wx'});await rename(t,f);}
@@ -26,7 +26,7 @@ function safeMessage(message:string|undefined){if(message&&(/[\x00-\x1f\x7f]/.te
 function cleanWorktree(root:string){if(git(root,['status','--porcelain=v1','-z','--untracked-files=all']).length)throw new Error('GIT_CLEAN_WORKTREE_REQUIRED');}
 function remote(root:string,name:string|undefined){const names=git(root,['remote']).toString().trim().split('\n');if(!name||name.startsWith('-')||!names.includes(name))throw new Error('GIT_REMOTE_REQUIRED');return name;}
 function remoteHash(root:string,name:string){const urls=[git(root,['remote','get-url','--all',name]).toString(),git(root,['remote','get-url','--push','--all',name]).toString()];for(const url of urls.join('\n').split('\n').filter(Boolean)){if(/[\x00-\x1f\x7f]/.test(url)||(/^[a-z][\w+.-]*:/i.test(url)&&! /^(https?|ssh|git|file):/i.test(url)&&! /^[^@\s]+@[^:]+:/.test(url)&&! /^[a-z]:[\\/]/i.test(url)))throw new Error('GIT_REMOTE_PROTOCOL_DENIED');}return digest(JSON.stringify(urls));}
-function remoteBranch(root:string,name:string,branchName:string){return git(root,['ls-remote','--refs',name,'refs/heads/'+branchName]).toString().split(/\s/)[0]??'';}
+function remoteBranch(root:string,name:string,branchName:string){return git(root,['ls-remote','--refs',name,'refs/heads/'+branchName],undefined,true).toString().split(/\s/)[0]??'';}
 export async function previewGitOperation(project:string|null,input:GitOperationInput,repositoryPath="."){
  const root=await projectRoot(project,repositoryPath);await requireGitWriteAccess(project);
  const repository = gitProposalTarget(project, repositoryPath, root);
@@ -44,7 +44,7 @@ export async function previewGitOperation(project:string|null,input:GitOperation
  case 'stash_push':{args.push('stash','push','-m',safeMessage(input.message));summary.tracked_files_only=true;summary.message=safeMessage(input.message);break;}
  case 'stash_apply':case 'stash_drop':{const ref=input.ref;if(!ref||!/^stash@\{\d+\}$/.test(ref))throw new Error('GIT_STASH_SELECTOR_REQUIRED');target=commitRef(root,ref);if(input.operation==='stash_apply')cleanWorktree(root);args.push('stash',input.operation==='stash_apply'?'apply':'drop',ref);summary.stash=ref;summary.commit_sha=target;summary.stash_retained=input.operation==='stash_apply';break;}
  case 'fetch':{const name=remote(root,input.remote);args.push('fetch','--no-tags','--no-recurse-submodules',name);remoteUrlHash=remoteHash(root,name);summary.remote=name;break;}
- case 'pull_ff':case 'push':{if(!bare)cleanWorktree(root);const name=remote(root,input.remote),branchName=branch(root,input.name);const current=git(root,['symbolic-ref','--short','HEAD']).toString().trim();if(current!==branchName)throw new Error('GIT_CURRENT_BRANCH_REQUIRED');remoteUrlHash=remoteHash(root,name);remoteSha=remoteBranch(root,name,branchName);args.push(...(input.operation==='push'?['push','--porcelain','--no-verify','--recurse-submodules=no',name,'refs/heads/'+branchName+':refs/heads/'+branchName]:['pull','--ff-only','--no-rebase','--no-tags','--recurse-submodules=no',name,branchName]));summary.remote=name;summary.branch=branchName;summary.remote_sha=remoteSha;summary.local_sha=currentHead(root);summary.force=false;break;}
+ case 'pull_ff':case 'push':{if(!bare)cleanWorktree(root);const name=remote(root,input.remote),branchName=branch(root,input.name);const current=git(root,['symbolic-ref','--short','HEAD']).toString().trim();if(current!==branchName)throw new Error('GIT_CURRENT_BRANCH_REQUIRED');remoteUrlHash=remoteHash(root,name);remoteSha=remoteBranch(root,name,branchName);args.push(...(input.operation==='push'?['push','--porcelain','--no-verify','--recurse-submodules=no',name,'refs/heads/'+branchName+':refs/heads/'+branchName]:['pull','--ff-only','--no-rebase','--no-tags','--recurse-submodules=no',name,branchName]));summary.remote=name;summary.branch=branchName;summary.remote_sha=remoteSha;summary.local_sha=currentHead(root);summary.force=false;if(input.operation==='push'){git(root,['-c','core.sshCommand=ssh','-c','protocol.ext.allow=never','push','--dry-run','--porcelain','--no-verify','--recurse-submodules=no',name,'refs/heads/'+branchName+':refs/heads/'+branchName],undefined,true);summary.authentication_preflight='passed';}break;}
  default:throw new Error('GIT_OPERATION_UNSUPPORTED');
  }
  const plan:Plan={...repository,id:'gitop_'+randomUUID().replaceAll('-',''),created:Date.now(),state:'pending',input,args,baseline:snapshot(root),summary,...(target?{target_sha:target}:{}),...(remoteUrlHash?{remote_url_hash:remoteUrlHash}:{}),...(remoteSha!==undefined?{remote_sha:remoteSha}:{})};await save(plan);return {proposal_id:plan.id,project_id:project,status:'preview',summary,head_sha:currentHead(root),expires_in_seconds:600};
@@ -63,8 +63,8 @@ export async function applyGitOperation(id:string,project:string|null){
  const hooks=resolve(getDataDirectory(),'git-empty-hooks');await mkdir(hooks,{recursive:true,mode:0o700});
  if (plan.repository_binding) await gitProposalRoot(plan);
  plan.state='executing';await save(plan);
- try{git(root,['-c','core.hooksPath='+hooks,'-c','core.sshCommand=ssh','-c','protocol.ext.allow=never','-c','commit.gpgSign=false','-c','tag.gpgSign=false',...plan.args]);}
- catch{plan.state='failed';await save(plan);throw new Error('GIT_WRITE_FAILED_REVIEW_STATE');}
+ try{git(root,['-c','core.hooksPath='+hooks,'-c','core.sshCommand=ssh','-c','protocol.ext.allow=never','-c','commit.gpgSign=false','-c','tag.gpgSign=false',...plan.args],undefined,['fetch','pull_ff','push'].includes(plan.input.operation));}
+ catch(error){plan.state='failed';const code=error instanceof Error && /^GIT_[A-Z_]+$/.test(error.message)?error.message:'GIT_WRITE_FAILED_REVIEW_STATE';plan.failure_code=code;await save(plan);throw new Error(code);}
  plan.state='applied';await save(plan);return {status:'applied',project_id:project,proposal_id:id,operation:plan.input.operation,head_sha:currentHead(root),summary:plan.summary};
  }finally{await lock.close();await rm(lockPath,{force:true});}
 }

@@ -3,6 +3,7 @@ import { validateCommitSubject } from "./commit-policy.js";
 import { verifyCommitGovernance } from "./governance.js";
 import { randomUUID, createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
+import { approvedSystemCredentialHelpers, classifyGitFailure } from "./authentication.js";
 import { realpathSync } from "node:fs";
 import { lstat, mkdir, readFile, realpath, rename, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, parse, relative, resolve, sep } from "node:path";
@@ -44,6 +45,7 @@ function gitEnvironment(): NodeJS.ProcessEnv {
   env.GIT_LITERAL_PATHSPECS="1";
   env.GIT_PAGER = "cat";
   env.GIT_CONFIG_NOSYSTEM = "1";
+  env.GCM_INTERACTIVE = "Never";
   return env;
 }
 export function checkDiff(diff: string, sourcePath = ""): void {
@@ -68,20 +70,35 @@ async function saveProposals(items: GitProposal[]): Promise<void> {
   await rename(temp, file);
 }
 
-export function git(projectRoot: string, args: string[], input?: Buffer): Buffer {
-  const result = spawnSync("git", ["-c", "core.fsmonitor=false", ...args], {
-    cwd: projectRoot,
-    input,
-    encoding: "buffer",
-    maxBuffer: MAX_DIFF_BYTES + 1024 * 1024,
-    timeout: 30_000,
-    windowsHide: true,
-    shell: false,
-    env: gitEnvironment(),
-  });
-  if (result.error) throw new Error(result.error.message.includes("ENOENT") ? "GIT_NOT_AVAILABLE" : (result.error as NodeJS.ErrnoException).code === "ENOBUFS" ? "GIT_DIFF_TOO_LARGE" : "GIT_COMMAND_FAILED");
-  if (result.status !== 0) throw new Error(clean(result.stderr?.toString("utf8") ?? "GIT_COMMAND_FAILED").trim() || "GIT_COMMAND_FAILED");
-  return result.stdout ?? Buffer.alloc(0);
+export function git(projectRoot: string, args: string[], input?: Buffer, network = false): Buffer {
+  const env=gitEnvironment();
+  const options={cwd:projectRoot, encoding:"buffer" as const, maxBuffer:MAX_DIFF_BYTES+1024*1024, timeout:30_000, windowsHide:true, shell:false, env};
+  const prefix=["-c","core.fsmonitor=false"];
+  if(network){
+    // Preserve system-config isolation. Only recover a known native helper when
+    // no explicit effective credential helper (including an empty reset) exists.
+    const effective=spawnSync("git", [...prefix,"config","--get-regexp","^credential(\\..*)?\\.helper$"],options);
+    if(effective.error || (effective.status!==0 && effective.status!==1))throw Error("GIT_CREDENTIAL_CONFIG_UNAVAILABLE");
+    if(effective.status===1){
+      const system=spawnSync("git", [...prefix,"config","--system","--no-includes","--get-all","credential.helper"],options);
+      if(!system.error && system.status===0){
+        for(const helper of approvedSystemCredentialHelpers(system.stdout.toString("utf8"),process.platform))
+          prefix.push("-c","credential.helper="+helper);
+      }
+    }
+    prefix.push("-c","credential.interactive=false");
+  }
+  const result=spawnSync("git",[...prefix,...args],{...options,input});
+  if(result.error){
+    const code=(result.error as NodeJS.ErrnoException).code;
+    if(network)throw Error(classifyGitFailure("", "", code));
+    throw Error(code==="ENOENT"?"GIT_NOT_AVAILABLE":code==="ENOBUFS"?"GIT_DIFF_TOO_LARGE":"GIT_COMMAND_FAILED");
+  }
+  if(result.status!==0){
+    if(network)throw Error(classifyGitFailure(result.stderr?.toString("utf8")??"",result.stdout?.toString("utf8")??""));
+    throw Error(clean(result.stderr?.toString("utf8")??"GIT_COMMAND_FAILED").trim()||"GIT_COMMAND_FAILED");
+  }
+  return result.stdout??Buffer.alloc(0);
 }
 
 function within(root: string, candidate: string): boolean {

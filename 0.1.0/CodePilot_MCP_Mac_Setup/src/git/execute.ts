@@ -28,7 +28,7 @@ export async function executeGitMutation(
   try {
     data = JSON.parse(result.stdout);
   } catch {
-    throw Error("GIT_WRITE_FAILED_REVIEW_STATE");
+    throw Error("GIT_WORKER_OUTPUT_INVALID");
   }
   if (result.exit_code !== 0 || data.ok === false)
     throw Error(

@@ -39,7 +39,7 @@
     "test:workflow": "npm run build && node --test --test-concurrency=1 dist/workflows/gbp.test.js dist/workflows/boa-session.test.js dist/workflows/readiness.test.js dist/workflows/empty-collection.test.js dist/api/typescript-class-url.test.js dist/workflows/request-verification.test.js dist/workflows/ctbc-downstream.test.js",
     "test:postman-approval": "npm run build && node --test dist/postman-approvals.test.js",
     "test:readiness": "npm run build && node --test --test-concurrency=1 dist/workflows/boa-session.test.js dist/workflows/readiness.test.js",
-    "test:git": "npm run build && node --test --test-concurrency=1 dist/git/git.test.js dist/git/governance.test.js",
+    "test:git": "npm run build && node --test --test-concurrency=1 dist/git/git.test.js dist/git/governance.test.js dist/git/authentication.test.js",
     "test:benchmark": "npm run build && node --test --test-concurrency=1 dist/adapters/run-permissions.test.js dist/runner/ide-benchmark.test.js",
     "test:cards": "npm run build && node --test --test-concurrency=1 dist/approval-ui-stability.test.js dist/postman-approvals.test.js dist/index.test.js",
     "test:adapters": "npm run build && node --test --test-concurrency=1 dist/mcp-adapters/adapters.test.js dist/mcp-adapters/guards.test.js",

@@ -1,5 +1,6 @@
 import { COMMIT_MESSAGE_INSTRUCTIONS } from "./commit-policy.js";
 import { executeGitMutation } from "./execute.js";
+import { gitRecoveryMessage } from "./authentication.js";
 import { McpServer } from "@modelcontextprotocol/server";
 import {
   registerAppResource,
@@ -139,7 +140,7 @@ export function registerGitTools(
           error: {
             code,
             message:
-              "Inspect Git status before retrying. No approval can be reused.",
+              gitRecoveryMessage(code) ?? "Inspect Git status before retrying. No approval can be reused.",
           },
         };
         return {
@@ -417,7 +418,7 @@ export function registerGitTools(
                   ? "Provide an absolute repository_path when omitting project_id."
                 : code === "GIT_COMMIT_MESSAGE_POLICY_INVALID"
                   ? COMMIT_MESSAGE_INSTRUCTIONS
-                  : "Git operation failed; inspect status before retrying a write.",
+                  : (gitRecoveryMessage(code) ?? "Git operation failed; inspect status before retrying a write."),
           },
         };
         return {
