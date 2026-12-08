@@ -397,3 +397,38 @@ test("manifest is deterministic for identical hashes registered at different sta
   assert.notEqual(current,coordinatorPublicationManifestHash(job,[rows[0]!]));
   assert.notEqual(current,coordinatorPublicationManifestHash(job,[rows[0]!,{...rows[1]!,dependency_hash:"c".repeat(64)}]));
 });
+
+test("Historical title repair over existing checkpoint API honors recovery fence and agent slot",async()=>{
+  const f=await fixture();try{
+    const workflowId="bbc-pipeline-v1",video="DemoTitle01",title="Verified historical BBC title";
+    await json(f.base,"/api/v1/admin/workflows",admin("POST",{workflow_id:workflowId,version:"1",stages:[{id:"DISCOVERY",required_capabilities:["bbc.pipeline"]},{id:"LOCAL_PUBLICATION",required_capabilities:["bbc.library.write"]},{id:"FIREBASE_SYNCHRONIZATION"}]}));
+    const identity={worker_id:"title-repair-test",device_id:"title-repair-device",runtime_id:"codepilot",session_id:"title-repair-session",instance_id:"title-repair-instance",platform:"win32",capabilities:["bbc.pipeline"]};
+    const created=await json(f.base,"/api/v1/admin/workers",{...admin("POST",identity),headers:{...admin("POST",identity).headers,"idempotency-key":"title-test-enroll"}});
+    const credential=created.body.token as string;
+    const seeded=await json(f.base,"/api/v1/workflows/"+workflowId+"/jobs",worker(credential,"POST",{jobs:[{job_key:video,title:video,checkpoint:{migration_provenance:{legacy_video_id:video,reconciliation_required:false}}}]},{"idempotency-key":"title-test-seed"}));
+    const job=seeded.body.jobs[0],route="/api/v1/jobs/"+job.job_id;
+    const claim=async(key:string)=>{const x=await json(f.base,"/api/v1/workflows/"+workflowId+"/jobs/claim",worker(credential,"POST",{job_key:video},{"idempotency-key":key}));assert.equal(x.response.status,200);return x.body.job;};
+    let lease=await claim("title-test-claim1");
+    assert.equal((await json(f.base,route+"/checkpoint",worker(credential,"PUT",{fencing_token:lease.fencing_token,stage:"DISCOVERY",status:"PENDING"}))).response.status,200);
+    lease=await claim("title-test-claim2");
+    assert.equal((await json(f.base,route+"/checkpoint",worker(credential,"PUT",{fencing_token:lease.fencing_token,stage:"LOCAL_PUBLICATION",status:"BLOCKED"}))).response.status,200);
+    const recovered=await json(f.base,route+"/recovery-claim",worker(credential,"POST",{expected_status:"BLOCKED",agent_slot:2},{"idempotency-key":"title-test-recover","x-bbc-agent-slot":"2"}));
+    assert.equal(recovered.response.status,200);lease=recovered.body.job;
+    assert.equal(lease.agent_slot,2);
+    const source={video_id:video,title,channel_id:"UC16niRr50-MSBwiO3YDb3RA",availability:"public",method:"yt-dlp-source-metadata"};
+    const bytes=Buffer.from(JSON.stringify(source)),sha=createHash("sha256").update(bytes).digest("hex"),headers={"x-fencing-token":String(lease.fencing_token),"x-bbc-agent-slot":"2"};
+    const upload=await fetch(f.base+route+"/artifacts/"+sha+"/content",{...worker(credential,"PUT",undefined,headers),body:bytes});
+    assert.equal(upload.status,201);
+    const artifact=await json(f.base,route+"/artifacts",worker(credential,"POST",{fencing_token:lease.fencing_token,sha256:sha,size_bytes:bytes.length,artifact_type:"historical_source_metadata"},headers));
+    assert.equal(artifact.response.status,201);
+    const payload={...source,source_artifact_sha256:sha,fencing_token:lease.fencing_token};
+    const receipt=await json(f.base,route+"/quality-receipts",worker(credential,"POST",{fencing_token:lease.fencing_token,receipt_type:"historical_metadata_review",receipt_sha256:hashCanonical(payload),dependency_hash:sha,validator_version:"fixture",payload},headers));
+    assert.equal(receipt.response.status,201);
+    const body={fencing_token:lease.fencing_token,stage:"LOCAL_PUBLICATION",status:"RUNNING",patch:{historical_title_repair:{title,receipt_id:receipt.body.receipt_id}}};
+    const denied=await json(f.base,route+"/checkpoint",worker(credential,"PUT",body,{"x-bbc-agent-slot":"1"}));assert.notEqual(denied.response.status,200);
+    const repaired=await json(f.base,route+"/checkpoint",worker(credential,"PUT",body,headers));assert.equal(repaired.response.status,200);assert.equal(repaired.body.job.title,title);assert.equal(repaired.body.job.status,"RUNNING");
+    const snapshot=await json(f.base,route+"/artifacts",worker(credential,"GET",undefined,headers));
+    assert.equal(snapshot.response.status,200);assert.equal(snapshot.body.manifest_hash,coordinatorPublicationManifestHash(repaired.body.job,snapshot.body.artifacts));
+    assert.notEqual(snapshot.body.manifest_hash,coordinatorPublicationManifestHash(lease,snapshot.body.artifacts));
+  }finally{await f.close();}
+});

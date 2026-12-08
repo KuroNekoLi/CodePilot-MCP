@@ -471,3 +471,50 @@ test("BBC CSV projects canonical URL and only current readback-verified artifact
     assert.ok(csv().includes("coordinator://artifacts/sha256/"+subtitle));
   }finally{f.close();}
 });
+
+test("historical BBC title repair is fenced, evidence-bound, idempotent and preserves content",()=>{
+  const f=fixture();try{
+    registerWorkflow(f.db,BBC_COORDINATOR_WORKFLOW,NOW);
+    issueWorker(f.db,worker("repair-worker",["bbc.pipeline"]),NOW);
+    const video="DemoV3Test1", title="Verified BBC report | BBC News", evidenceSha="a".repeat(64);
+    const hashes={media:"b".repeat(64),subtitle:"c".repeat(64),learning_content:"d".repeat(64)};
+    const seed=createJobs(f.db,BBC_COORDINATOR_WORKFLOW.workflow_id,[{job_key:video,title:video,stage:"LOCAL_PUBLICATION",checkpoint:{hashes,migration_provenance:{legacy_video_id:video,reconciliation_required:false},category:"news"}}],NOW).jobs[0]!;
+    let job=claimNextJob(f.db,"repair-worker",BBC_COORDINATOR_WORKFLOW.workflow_id,120000,NOW,video)!;
+    let lease={worker_id:"repair-worker",fencing_token:job.fencing_token};
+    const payload={video_id:video,title,channel_id:"UC16niRr50-MSBwiO3YDb3RA",availability:"public",method:"yt-dlp-source-metadata",source_artifact_sha256:evidenceSha,fencing_token:lease.fencing_token};
+    const command=(receiptId:string,newTitle=title)=>({stage:"LOCAL_PUBLICATION",status:"RUNNING" as const,patch:{historical_title_repair:{title:newTitle,receipt_id:receiptId}}});
+    assert.throws(()=>reportCheckpoint(f.db,seed.job_id,lease,command("missing"),NOW+1),/REPAIR_SCOPE_INVALID/);
+    reportCheckpoint(f.db,seed.job_id,lease,{stage:job.stage,status:"BLOCKED"},NOW+2);
+    job=claimNextJob(f.db,"repair-worker",BBC_COORDINATOR_WORKFLOW.workflow_id,120000,NOW+3,undefined,1,{jobId:seed.job_id,expectedStatus:"BLOCKED"})!;
+    const stale=lease;lease={worker_id:"repair-worker",fencing_token:job.fencing_token};
+    assert.throws(()=>reportCheckpoint(f.db,job.job_id,stale,command("missing"),NOW+4),/LEASE_LOST/);
+    assert.throws(()=>reportCheckpoint(f.db,job.job_id,lease,command("missing"),NOW+4),/EVIDENCE_REQUIRED/);
+    const makeReceipt=(p:Record<string,unknown>)=>submitQualityReceipt(f.db,job.job_id,lease,{receipt_type:"historical_metadata_review",receipt_sha256:hashCanonical(p),dependency_hash:evidenceSha,validator_version:"fixture",payload:p},NOW+5).receipt_id;
+    const current={...payload,fencing_token:lease.fencing_token};
+    const receiptId=makeReceipt(current);
+    assert.throws(()=>reportCheckpoint(f.db,job.job_id,lease,command(receiptId),NOW+6),/EVIDENCE_REQUIRED/);
+    registerArtifact(f.db,job.job_id,lease,{sha256:evidenceSha,size_bytes:100,artifact_type:"historical_source_metadata",storage_key:evidenceSha.slice(0,2)+"/"+evidenceSha},NOW+7);
+    const invalid=makeReceipt({...current,channel_id:"wrong-channel"});
+    assert.throws(()=>reportCheckpoint(f.db,job.job_id,lease,command(invalid),NOW+8),/EVIDENCE_REQUIRED/);
+    assert.throws(()=>reportCheckpoint(f.db,job.job_id,lease,command(receiptId,"X".repeat(81)),NOW+8),/INPUT_INVALID/);
+    assert.throws(()=>reportCheckpoint(f.db,job.job_id,lease,{...command(receiptId),checkpoint:{hashes:{}}},NOW+8),/INPUT_INVALID/);
+    const before=getJob(f.db,job.job_id)!;const repaired=reportCheckpoint(f.db,job.job_id,lease,command(receiptId),NOW+9);
+    assert.equal(repaired.title,title);assert.equal(repaired.stage,before.stage);assert.equal(repaired.status,before.status);
+    assert.equal(repaired.fencing_token,before.fencing_token);assert.equal(repaired.lease_until_ms,before.lease_until_ms);
+    assert.deepEqual(repaired.checkpoint.hashes,hashes);assert.deepEqual(repaired.checkpoint.migration_provenance,before.checkpoint.migration_provenance);
+    assert.equal(listJobArtifacts(f.db,job.job_id).length,1);
+    const auditCount=()=>Number((f.db.prepare("SELECT COUNT(*) AS n FROM coordinator_events WHERE job_id=? AND event_type='HISTORICAL_BBC_TITLE_REPAIRED'").get(job.job_id) as {n:number}).n);
+    assert.equal(auditCount(),1);assert.deepEqual(reportCheckpoint(f.db,job.job_id,lease,command(receiptId),NOW+10),repaired);assert.equal(auditCount(),1);
+    const different="Another report";const otherReceipt=makeReceipt({...current,title:different});
+    assert.throws(()=>reportCheckpoint(f.db,job.job_id,lease,command(otherReceipt,different),NOW+11),/NOT_PLACEHOLDER/);
+    assert.throws(()=>reportCheckpoint(f.db,job.job_id,lease,{stage:job.stage,status:"RUNNING",checkpoint:{historical_title_repair:null}},NOW+11),/INPUT_INVALID/);
+    assert.throws(()=>reportCheckpoint(f.db,job.job_id,lease,{stage:job.stage,status:"PENDING"},NOW+12),/RECOVERY_EVIDENCE_REQUIRED/);
+    assert.equal(getJob(f.db,job.job_id)!.title,title);
+    // Fixture-only history injection: even a prior failed publication must fence metadata changes.
+    f.db.prepare("INSERT INTO coordinator_publications(publication_id,job_id,idempotency_key,manifest_hash,state,request_hash,created_at_ms,updated_at_ms) VALUES(?,?,?,?,?,?,?,?)")
+      .run("prior-publication",job.job_id,"prior-key","e".repeat(64),"PERMANENT_FAILURE","f".repeat(64),NOW,NOW);
+    assert.throws(()=>reportCheckpoint(f.db,job.job_id,lease,command(receiptId),NOW+13),/PUBLICATION_EXISTS/);
+    assert.equal(auditCount(),1);
+    assert.equal(getJob(f.db,job.job_id)!.title,title);
+  }finally{f.close();}
+});

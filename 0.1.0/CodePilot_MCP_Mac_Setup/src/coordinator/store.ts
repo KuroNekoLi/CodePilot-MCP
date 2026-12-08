@@ -1,3 +1,4 @@
+import { BBC_PUBLICATION_MAX_TITLE_LENGTH } from "../workflows/bbc-publication-limits.js";
 import { BBC_WORKER_POOL, poolSlotAvailable, saturatedPoolStages, validateAgentSlot, type LiveAgentLease, type WorkerPoolSnapshot } from "./worker-pool.js";
 import { JOB_KEY_PATTERN, bbcVideoId } from "./job-key.js";
 import { migrateBbcJobIdentity } from "./bbc-job-dedup.js";
@@ -662,7 +663,54 @@ function assertV3FinalPreflight(db:Database.Database,jobId:string,checkpoint:Rec
   if(p.status!=="READY"||p.dependency_hash!==dep||!v3Ref(db,jobId,"v3_final_preflight",p.sha256,dep))throw Error("COORDINATOR_V3_FINAL_PREFLIGHT_REQUIRED");
 }
 
+// Narrow repair of an imported placeholder title, not a general job editor.
+// Only an active BLOCKED recovery lease before publication may change identity metadata.
+function repairHistoricalBbcTitle(db:Database.Database,jobId:string,lease:Lease,raw:unknown,now:number){
+  return db.transaction(()=>{
+    const row=assertLease(db,jobId,lease,now);
+    const job=getJob(db,jobId)!;
+    const videoId=bbcVideoId(job.job_key);
+    if(row.workflow_id!==BBC_WORKFLOW_ID||row.stage!=="LOCAL_PUBLICATION"||
+      recoveryStatus(db,jobId,lease.fencing_token)!=="BLOCKED"||!videoId||
+      v3Object(job.checkpoint.migration_provenance).legacy_video_id!==videoId||
+      v3Object(job.checkpoint.migration_provenance).reconciliation_required===true||
+      job.checkpoint.quality_pipeline_version===3)throw Error("COORDINATOR_HISTORICAL_TITLE_REPAIR_SCOPE_INVALID");
+    if(db.prepare("SELECT 1 FROM coordinator_publications WHERE job_id=? LIMIT 1").get(jobId))
+      throw Error("COORDINATOR_HISTORICAL_TITLE_PUBLICATION_EXISTS");
+    const input=v3Object(raw),title=input.title,receiptId=input.receipt_id;
+    if(Object.keys(input).length!==2||typeof title!=="string"||!title.trim()||title!==title.trim()||
+      title.length>BBC_PUBLICATION_MAX_TITLE_LENGTH||/[\x00-\x1f\x7f]/.test(title)||
+      title===videoId||title===job.job_key||typeof receiptId!=="string")
+      throw Error("COORDINATOR_HISTORICAL_TITLE_REPAIR_INPUT_INVALID");
+    const receipt=db.prepare("SELECT stage,receipt_type,receipt_sha256,dependency_hash,payload_json,producer_worker_id,fencing_token FROM coordinator_quality_receipts WHERE receipt_id=? AND job_id=?").get(receiptId,jobId) as {stage:string;receipt_type:string;receipt_sha256:string;dependency_hash:string;payload_json:string;producer_worker_id:string;fencing_token:number}|undefined;
+    if(!receipt||receipt.stage!==row.stage||receipt.receipt_type!=="historical_metadata_review"||
+      receipt.producer_worker_id!==lease.worker_id||receipt.fencing_token!==lease.fencing_token)
+      throw Error("COORDINATOR_HISTORICAL_TITLE_REPAIR_EVIDENCE_REQUIRED");
+    const evidence=JSON.parse(receipt.payload_json) as Record<string,unknown>;
+    if(hashCanonical(evidence)!==receipt.receipt_sha256||evidence.video_id!==videoId||
+      evidence.title!==title||evidence.channel_id!=="UC16niRr50-MSBwiO3YDb3RA"||
+      evidence.availability!=="public"||evidence.method!=="yt-dlp-source-metadata"||
+      evidence.fencing_token!==lease.fencing_token||evidence.source_artifact_sha256!==receipt.dependency_hash||
+      !db.prepare("SELECT 1 FROM coordinator_artifact_refs WHERE job_id=? AND stage=? AND artifact_type='historical_source_metadata' AND sha256=? AND producer_worker_id=? LIMIT 1").get(jobId,row.stage,receipt.dependency_hash,lease.worker_id))
+      throw Error("COORDINATOR_HISTORICAL_TITLE_REPAIR_EVIDENCE_REQUIRED");
+    const prior=v3Object(job.checkpoint.historical_title_repair);
+    if(job.title===title&&prior.receipt_id===receiptId)return job;
+    if(job.title!==videoId&&job.title!==job.job_key)throw Error("COORDINATOR_HISTORICAL_TITLE_NOT_PLACEHOLDER");
+    const repair={old_title:job.title,new_title:title,video_id:videoId,receipt_id:receiptId,
+      source_artifact_sha256:receipt.dependency_hash,repaired_at_ms:now,worker_id:lease.worker_id,fencing_token:lease.fencing_token};
+    db.prepare("UPDATE coordinator_jobs SET title=?,checkpoint_json=?,updated_at_ms=? WHERE job_id=? AND fencing_token=?")
+      .run(title,JSON.stringify({...job.checkpoint,historical_title_repair:repair}),now,jobId,lease.fencing_token);
+    event(db,{workflow_id:row.workflow_id,job_id:jobId,worker_id:lease.worker_id,event_type:"HISTORICAL_BBC_TITLE_REPAIRED",fencing_token:lease.fencing_token,payload:repair,now});
+    return getJob(db,jobId)!;
+  }).immediate();
+}
+
 export function reportCheckpoint(db: Database.Database, jobId: string, lease: Lease, input: { stage:string;status:CoordinatorStatus;patch?:Record<string,unknown>;checkpoint?:Record<string,unknown>;receipt_types?:string[] }, now = Date.now()) {
+  if(input.patch&&Object.hasOwn(input.patch,"historical_title_repair")){
+    if(input.stage!=="LOCAL_PUBLICATION"||input.status!=="RUNNING"||Object.keys(input.patch).length!==1||input.checkpoint!==undefined)
+      throw Error("COORDINATOR_HISTORICAL_TITLE_REPAIR_INPUT_INVALID");
+    return repairHistoricalBbcTitle(db,jobId,lease,input.patch.historical_title_repair,now);
+  }
   const row = assertLease(db,jobId,lease,now);
   if (!COORDINATOR_STATUSES.includes(input.status)) throw new Error("COORDINATOR_STATUS_INVALID");
   const definition = workflow(db,row.workflow_id), stageIndex = definition.stages.findIndex(x=>x.id===row.stage);
@@ -671,6 +719,8 @@ export function reportCheckpoint(db: Database.Database, jobId: string, lease: Le
   const stage = definition.stages[stageIndex]!;
   const previous=JSON.parse(String((db.prepare("SELECT checkpoint_json FROM coordinator_jobs WHERE job_id=?").get(jobId) as {checkpoint_json:string}).checkpoint_json)) as Record<string,unknown>;
   const checkpoint = { ...previous, ...(input.patch??{}), ...(input.checkpoint??{}) };
+  if(Object.hasOwn(input.checkpoint??{},"historical_title_repair"))
+    throw Error("COORDINATOR_HISTORICAL_TITLE_REPAIR_INPUT_INVALID");
   const v3=previous.quality_pipeline_version===3||checkpoint.quality_pipeline_version===3;
   if(v3){
     if(row.workflow_id!=="bbc-pipeline-v1"||(previous.quality_pipeline_version!==3&&row.stage!=="DOWNLOAD"))throw Error("COORDINATOR_V3_ADOPTION_STAGE_REQUIRED");
