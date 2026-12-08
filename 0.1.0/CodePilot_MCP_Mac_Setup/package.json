@@ -36,7 +36,7 @@
     "test:bbc-quality-v3": "node --test --test-concurrency=1 dist/workflows/bbc-quality-v3.test.js dist/coordinator/store.test.js",
     "test:coordinator": "npm run build && node --test --test-concurrency=1 dist/coordinator/store.test.js dist/coordinator/server.test.js",
     "test:firebase-emulator": "npm run build && node --test --test-concurrency=1 dist/coordinator/firebase-emulator.test.js",
-    "test:launcher": "node --test scripts/codepilot.test.mjs scripts/bbc-coordinator-tunnel.test.mjs",
+    "test:launcher": "node --test scripts/codepilot.test.mjs scripts/bbc-coordinator-tunnel.test.mjs scripts/release-lifecycle.test.mjs",
     "test:workflow": "npm run build && node --test --test-concurrency=1 dist/workflows/gbp.test.js dist/workflows/boa-session.test.js dist/workflows/readiness.test.js dist/workflows/empty-collection.test.js dist/api/typescript-class-url.test.js dist/workflows/request-verification.test.js dist/workflows/ctbc-downstream.test.js",
     "test:postman-approval": "npm run build && node --test dist/postman-approvals.test.js",
     "test:readiness": "npm run build && node --test --test-concurrency=1 dist/workflows/boa-session.test.js dist/workflows/readiness.test.js",

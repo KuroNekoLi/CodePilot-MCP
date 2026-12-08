@@ -21,7 +21,8 @@ Get the official tunnel-client release from <https://github.com/openai/tunnel-cl
 Copy or clone the CodePilot MCP project directory onto the Mac. In Terminal, run:
 
 ```sh
-bash scripts/connect-macos.sh
+node scripts/codepilot.mjs setup
+  node scripts/codepilot.mjs connect
 ```
 
 The launcher verifies macOS and Node.js 22+, installs the locked npm dependencies, builds CodePilot locally, then asks for the Tunnel ID. It reads the Runtime key from Keychain when available; otherwise it prompts with hidden input. It creates or reuses the local runtime alias `codepilot-macos`, starts `bash <project>/scripts/start-macos.sh` behind the tunnel, and prints runtime status.
@@ -76,7 +77,7 @@ To store or replace the Postman key, run `bash scripts/configure-postman-macos.s
 
 The test sandbox is intentionally not configured at the user's request. Docker Desktop is available, but no Node/Gradle/Flutter sandbox image has been configured. No GBP tests were run during adapter setup.
 
-When ready, run `connect-macos.sh`, accept the Mac Tunnel ID, and enter the current Runtime key at the hidden prompt. Then refresh the CodePilot tools in ChatGPT and use a new chat to verify `jetbrains_search`, `code_find`, `postman_status`, and `code_graph_status` against the approved project. This live check is pending.
+When ready, run the unified launcher setup, provide the Mac Tunnel ID, and run `node scripts/codepilot.mjs connect`; the runtime key is loaded from the OS credential store or entered through the local hidden prompt. Then refresh the CodePilot tools in ChatGPT and use a new chat to verify `jetbrains_search`, `code_find`, `postman_status`, and `code_graph_status` against the approved project. This live check is pending.
 
 ### Serena reference lookup timeout hardening
 
@@ -88,6 +89,6 @@ On 2026-11-02, a separate local Gateway successfully looked up `EAMPageSubmit` i
 
 Once, run `bash scripts/configure-tunnel-key-macos.sh` in Terminal and enter the current Runtime API key at the hidden system prompt. The key is stored in macOS Keychain under service `CodePilot-MCP-Runtime-tunnel_6ae53a0f73ac8191b0a64ecfceadb501`, scoped to the current user and Mac Tunnel. It is not written to source or passed as a literal command argument. A locked Keychain may require macOS authentication.
 
-After that, `bash scripts/update-macos.sh` automatically uses the Mac Tunnel ID and stored key, rebuilds, and reconnects the existing alias. It reinstalls locked dependencies only when the lockfile or Node major changes (or on the first update without a dependency stamp). No Tunnel stop happens if key retrieval or the build fails. The assistant can execute this update command after authorized code changes; the user does not need to run it manually each time. A revoked/expired key must be replaced using the same configuration helper.
+For release updates, use a clean SHA-addressed release checkout and the guarded [Mac Release Lifecycle](MACOS_RELEASE_LIFECYCLE.md). Run `bash scripts/update-macos.sh --bbc-drain-generation LOCAL_GENERATION_UUID` from an independent Mac owner process after local and central maintenance are safely drained. The unified launcher uses the configured alias and OS-stored key. Do not use version-specific launchd jobs or the old direct connect-macos.sh launcher for updates.
 
 This flow was checked with mocked system/Keychain/Tunnel commands: missing credentials, successful restart order, unchanged dependencies, and build failure. These tests did not restart the live Tunnel. Tool schema or MCP App resource changes can still require refreshing ChatGPT's tool metadata.

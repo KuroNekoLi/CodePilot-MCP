@@ -6,6 +6,7 @@ import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { createInterface } from 'node:readline/promises';
 import { coordinatorReadiness } from './bbc-coordinator-tunnel.mjs';
+import { assertImmutableRelease, cleanupLegacyReleaseJobs, releaseTargetMatches, withReleaseLock } from './release-lifecycle.mjs';
 
 export const projectRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const tunnelPattern = /^tunnel_[a-z0-9_]{16,80}$/;
@@ -174,8 +175,9 @@ export function mcpCommand(nodePath = process.execPath, scriptPath = fileURLToPa
   return `${quote(nodePath)} ${quote(scriptPath)} start`;
 }
 
-export function connectRuntime(config, { tunnel, npm, root = projectRoot, env = process.env, execute = run, getKey = loadKey, getWorkerKey = () => keyAction('load', config, 'bbc-worker'), bbcDrainGeneration } = {}) {
+export function connectRuntime(config, { tunnel, npm, root = projectRoot, env = process.env, execute = run, getKey = loadKey, getWorkerKey = () => keyAction('load', config, 'bbc-worker'), bbcDrainGeneration, releaseLifecycle, initialMacConnect = false } = {}) {
   validateConfig(config);
+  if (releaseLifecycle && !bbcDrainGeneration) throw new Error('RELEASE_REQUIRES_BBC_DRAIN');
   let key = getKey(config);
   if (!key || /[\r\n\0]/.test(key)) throw new Error('Runtime key unavailable or invalid. The runtime was not stopped.');
   const childEnv = runtimeEnvironment(config, env);
@@ -199,39 +201,71 @@ export function connectRuntime(config, { tunnel, npm, root = projectRoot, env = 
   delete buildEnv.BBC_WORKFLOW_WORKER_TOKEN;
   const alias = config.alias || platformPaths().alias;
   const profile = config.profile || alias;
+  const target = mcpCommand(process.execPath, join(root, 'scripts', 'codepilot.mjs'));
+  const readStatus = () => JSON.parse(execute(tunnel, ['runtimes','status',alias,'--json'], {capture:true,timeout:15000,env:childEnv}));
+  const assertKnownStatus = status => {
+    if (!status || typeof status.process_running !== 'boolean') throw new Error('BBC deployment requires known runtime status; runtime was not stopped.');
+    if (status.process_running && status.tunnel_id !== config.tunnelId) throw new Error('The alias is connected to another or unknown Tunnel.');
+  };
   try {
-    const fingerprint = createHash('sha256').update(readFileSync(join(root, 'package-lock.json'))).update(`${process.platform}-${process.arch}-${process.versions.modules}`).digest('hex');
-    const stamp = join(root, 'node_modules', '.codepilot-platform-dependencies');
-    if (!existsSync(stamp) || readFileSync(stamp, 'utf8').trim() !== fingerprint) {
-      execute(process.execPath, [npm, 'ci'], { cwd: root, env: buildEnv });
-      mkdirSync(dirname(stamp), { recursive: true });
-      writeFileSync(stamp, fingerprint + '\n');
-    }
-    execute(process.execPath, [npm, 'run', 'build'], { cwd: root, env: buildEnv });
-    if (!existsSync(join(root, 'dist', 'index.js'))) throw new Error('Build completed without dist/index.js. The runtime was not stopped.');
     let status;
-    try {
-      const raw = execute(tunnel, ['runtimes', 'status', alias, '--json'], { capture: true, timeout: 15000, env: childEnv });
-      status = JSON.parse(raw);
-    } catch { status = null; }
+    if (releaseLifecycle || initialMacConnect) { status = readStatus(); assertKnownStatus(status); }
+    if (initialMacConnect && status.process_running) {
+      if (releaseTargetMatches(status, config.tunnelId, alias, target)) { console.log(JSON.stringify({release_cutover:'already_current'})); return; }
+      throw new Error('MAC_CONNECT_REQUIRES_GUARDED_UPDATE: a runtime is already running.');
+    }
+    const sameRunningTarget = releaseLifecycle && status.process_running && status.process?.target_kind === 'command' && status.process.target_value === target;
+    if (!sameRunningTarget) {
+      const fingerprint = createHash('sha256').update(readFileSync(join(root, 'package-lock.json'))).update(`${process.platform}-${process.arch}-${process.versions.modules}`).digest('hex');
+      const stamp = join(root, 'node_modules', '.codepilot-platform-dependencies');
+      if (!existsSync(stamp) || readFileSync(stamp, 'utf8').trim() !== fingerprint) {
+        execute(process.execPath, [npm, 'ci'], { cwd: root, env: buildEnv });
+        mkdirSync(dirname(stamp), { recursive: true });
+        writeFileSync(stamp, fingerprint + '\n');
+      }
+      execute(process.execPath, [npm, 'run', 'build'], { cwd: root, env: buildEnv });
+      if (!existsSync(join(root, 'dist', 'index.js'))) throw new Error('Build completed without dist/index.js. The runtime was not stopped.');
+    }
+    if (!existsSync(join(root, 'dist', 'index.js'))) throw new Error('Release build missing; runtime was not stopped.');
+    try { status = readStatus(); } catch { status = null; }
+    if (initialMacConnect) {
+      assertKnownStatus(status);
+      if (status.process_running) throw new Error('MAC_CONNECT_REQUIRES_GUARDED_UPDATE: a runtime is already running.');
+    }
     if (status?.process_running === true && status.tunnel_id && status.tunnel_id !== config.tunnelId) throw new Error('The alias is connected to another Tunnel. Choose a separate alias in config.json.');
+    const coordinatorEnv = {...childEnv};
+    delete coordinatorEnv.POSTMAN_API_KEY;
+    if (releaseLifecycle) execute(process.execPath,[join(root,'scripts','bbc-release-drain-check.mjs')],{env:coordinatorEnv});
     let reservation;
     if (bbcDrainGeneration) {
-      if (!status || typeof status.process_running !== 'boolean') throw new Error('BBC deployment requires known runtime status; runtime was not stopped.');
+      assertKnownStatus(status);
       reservation = JSON.parse(execute(process.execPath, [join(root,'scripts','bbc-drain-control.mjs'),'reserve',bbcDrainGeneration], {capture:true,env:buildEnv}));
       if (!reservation.drained || reservation.generation !== bbcDrainGeneration || !reservation.deployment_id) throw new Error('BBC deployment reservation invalid; runtime was not stopped.');
       console.log(JSON.stringify({bbc_deployment_reservation:reservation.deployment_id,generation:bbcDrainGeneration}));
+    }
+    if (releaseLifecycle) {
+      const retired = releaseLifecycle.cleanup();
+      execute(process.execPath,[join(root,'scripts','bbc-release-drain-check.mjs')],{env:coordinatorEnv});
+      console.log(JSON.stringify({retired_release_jobs:retired}));
+      status = readStatus();
+      assertKnownStatus(status);
+      if (releaseTargetMatches(status, config.tunnelId, alias, target)) {
+        execute(process.execPath,[join(root,'scripts','bbc-drain-control.mjs'),'release',bbcDrainGeneration,reservation.deployment_id],{env:buildEnv});
+        console.log(JSON.stringify({release_cutover:'already_current'}));
+        return;
+      }
     }
     if (status?.process_running === true) {
       if (status.tunnel_id && status.tunnel_id !== config.tunnelId) throw new Error('The alias is connected to another Tunnel. Choose a separate alias in config.json.');
       execute(tunnel, ['runtimes', 'stop', alias], { env: childEnv });
     }
     childEnv.CONTROL_PLANE_API_KEY = key;
-    execute(tunnel, ['runtimes', 'connect', '--alias', alias, '--profile', profile, '--tunnel-id', config.tunnelId, '--mcp-command', mcpCommand(process.execPath, join(root, 'scripts', 'codepilot.mjs')), '--runtime-api-key', 'env:CONTROL_PLANE_API_KEY'], { env: childEnv });
+    execute(tunnel, ['runtimes', 'connect', '--alias', alias, '--profile', profile, '--tunnel-id', config.tunnelId, '--mcp-command', target, '--runtime-api-key', 'env:CONTROL_PLANE_API_KEY'], { env: childEnv });
     const raw = execute(tunnel, ['runtimes', 'status', alias, '--json'], { capture: true, timeout: 30000, env: childEnv });
     const ready = JSON.parse(raw);
     console.log(raw);
     if (![ready.process_running, ready.healthy, ready.ready].every(v => v === true)) throw new Error('Runtime started but is not ready. Inspect tunnel-client status before connecting ChatGPT.');
+    if (releaseLifecycle && !releaseTargetMatches(ready, config.tunnelId, alias, target)) throw new Error('RELEASE_TARGET_UNVERIFIED: retaining BBC deployment reservation.');
     if (reservation) execute(process.execPath,[join(root,'scripts','bbc-drain-control.mjs'),'release',bbcDrainGeneration,reservation.deployment_id],{env:buildEnv});
   } finally {
     delete childEnv.CONTROL_PLANE_API_KEY;
@@ -309,6 +343,17 @@ export async function main(args = process.argv.slice(2)) {
   }
   const tunnel = findTunnel(config);
   if (action === 'status' || action === 'stop') return run(tunnel, ['runtimes', action, config.alias || paths.alias, ...(action === 'status' ? ['--json'] : [])]);
+  if (process.platform === 'darwin' && action === 'update') {
+    if (!bbcDrainGeneration) throw new Error('Mac release update requires --bbc-drain-generation UUID and an immutable SHA checkout.');
+    return withReleaseLock(paths.configDir, () => {
+      const root = realpathSync(projectRoot);
+      assertImmutableRelease(root, args => run('git', args, {cwd:root,capture:true}));
+      return connectRuntime(config, {tunnel,npm:findNpm(),root,bbcDrainGeneration,releaseLifecycle:{
+        cleanup:() => cleanupLegacyReleaseJobs({home:homedir(),uid:process.getuid()})
+      }});
+    });
+  }
+  if (process.platform === 'darwin' && action === 'connect') return withReleaseLock(paths.configDir, () => connectRuntime(config,{tunnel,npm:findNpm(),initialMacConnect:true}));
   return connectRuntime(config, { tunnel, npm: findNpm(), bbcDrainGeneration });
 }
 
