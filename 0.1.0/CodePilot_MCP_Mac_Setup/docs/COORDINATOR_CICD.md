@@ -68,3 +68,16 @@ VPS 在既有 flock 保護下拉取 Digest，核對 revision 與 fingerprint，�
 
 本機：`node --test scripts/coordinator-build-fingerprint.test.mjs`、`bash scripts/coordinator-image-release.test.sh`、`tsc -p tsconfig.coordinator.json`、`tsc -p tsconfig.coordinator-tests.json`。Registry 模擬測試不連線 GHCR 或 VPS。
 V2 額外執行 `node --test scripts/coordinator-deployment-plan.test.mjs`，覆蓋指紋未變、變更、缺失收據、前序失敗、重跑與收據承接。正式驗收需實際驗證首次收據建立、純 Gateway／文件提交 skip publish/deploy 且 VPS PID/啟動時間及 Maintenance generation 不變、Coordinator 修改建置新 image、重試部署不重建、部署鎖、Safe Drain、Backup、Rollback 與 Status；不可用本機模擬測試替代。
+
+## V2 正式驗收紀錄
+
+2026-12-09（Asia/Taipei）首次上線：commit `c9905b2`，GitHub Actions
+[48188490200](https://github.com/KuroNekoLi/CodePilot-MCP/actions/runs/48188490200)。
+8 項 Fingerprint/Decision 測試與 88 項 Coordinator/Publisher 回歸測試通過。
+因前版無收據而走既有部署驗證路徑；GHCR fingerprint image 命中，
+VPS 確認相同 digest 已運行（no restart or maintenance required），
+並成功上傳 `coordinator-deployment-receipt-1`。正式映像仍為 `510f69b`，
+不必因本次 CI/CD 控制面變更更新 Gateway 或 Coordinator Runtime。
+本份文件更新亦作為後續 doc-only skip 的驗收輸入；以實際 Actions
+`verify` 成功、`publish` 與 `deploy` skipped，以及 VPS 啟動時間與
+Maintenance generation 不變為通過條件。
