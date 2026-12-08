@@ -1,3 +1,4 @@
+import { BBC_AGENT_EXECUTION_POLICY, planParentExecution, planCueExecution } from "./bbc-agent-execution.js";
 import { resolveYoutubeDateRange } from "../coordinator/bbc-retention.js";
 import type { McpServer } from "@modelcontextprotocol/server";
 import Database from "better-sqlite3";
@@ -461,11 +462,15 @@ export function coordinatorValidationHashes(checkpoint:Record<string,unknown>,pr
 export function registerBbcPipeline(server: McpServer) {
   server.registerTool("bbc_news_pipeline", {
     title: "BBC News Pipeline / BBC 流程",
-    description: "For explicit today/yesterday/date-range requests use action=discover with date_mode=today/yesterday/range (Asia/Taipei), range requires start_date and end_date YYYY-MM-DD; process only returned video IDs with claim. Call FIRST for YouTube 教材同步 and multi-source YouTube learning materials. Also call FIRST for 執行 BBC 流程、BBC 同步與相關驗收。For first use call action=run or action=bootstrap; Full Trust reuses configured enrollment authority and discovers local ELP tooling automatically. Preflight/status remain read-only. Do not infer VPS authorization from Full Trust. Never start Legacy unless explicitly configured. The VPS Coordinator is the sole task, lease, checkpoint and publication authority; requests fail closed if it is unreachable and never fall back to the Mac ledger. Use publication-prepare/status for the fenced server-owned Firebase Publisher and never publish directly from a Worker in Coordinator mode. Maintenance Mode blocks new claims; existing workers may checkpoint, heartbeat and release. Local maintenance, release and recover-stage retain their guarded behavior. Without central configuration return SETUP_REQUIRED; do not create a local BBC ledger. The BBC Skill delegates DOWNLOAD work to youtube_download_workflow. Phased batches use run: drain checkpointed work, serialize new-video discovery sweeps, and defer the initial untouched queue until a complete empty sweep. Fixed backlog-only processing uses claim. In pool mode assign a distinct agent_slot (1-5), pass it on every lease-scoped call, and inspect status.worker_pool before claiming. The same Worker credential is a shared trust boundary.",
+    description: "For explicit today/yesterday/date-range requests use action=discover with date_mode=today/yesterday/range (Asia/Taipei), range requires start_date and end_date YYYY-MM-DD; process only returned video IDs with claim. Call FIRST for YouTube 教材同步 and multi-source YouTube learning materials. Also call FIRST for 執行 BBC 流程、BBC 同步與相關驗收。For first use call action=preflight or action=bootstrap; prefer the Parent Agent pool for multi-video synchronization when actual host capacity permits; use action=run for sequential operation; Full Trust reuses configured enrollment authority and discovers local ELP tooling automatically. Preflight/status remain read-only. Do not infer VPS authorization from Full Trust. Never start Legacy unless explicitly configured. The VPS Coordinator is the sole task, lease, checkpoint and publication authority; requests fail closed if it is unreachable and never fall back to the Mac ledger. Use publication-prepare/status for the fenced server-owned Firebase Publisher and never publish directly from a Worker in Coordinator mode. Maintenance Mode blocks new claims; existing workers may checkpoint, heartbeat and release. Local maintenance, release and recover-stage retain their guarded behavior. Without central configuration return SETUP_REQUIRED; do not create a local BBC ledger. The BBC Skill delegates DOWNLOAD work to youtube_download_workflow. Phased batches use run: drain checkpointed work, serialize new-video discovery sweeps, and defer the initial untouched queue until a complete empty sweep. Fixed backlog-only processing uses claim. In pool mode only a Parent Agent owns a distinct agent_slot (1-5); Subagents never claim or use lease credentials. Read action=execution-plan for adaptive advisory allocation using actual host capacity. Pass the parent slot on every lease-scoped call and inspect status.worker_pool before claiming. The same Worker credential is a shared trust boundary.",
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
     inputSchema: z.object({
       project_id: z.string().min(1).max(100),
-      action: z.enum(["run", "skill", "preflight", "bootstrap", "status", "category-list", "discover", "validate", "configure-owner", "sync", "claim", "recovery-claim", "heartbeat", "recover", "recover-stage", "checkpoint", "advance", "release", "capabilities", "artifact-upload", "artifact-download", "artifact-list", "quality-receipt", "publication-prepare", "publication-status", "quality-v3", "maintenance-enter", "maintenance-exit", "drain-status"]).default("run"),
+      action: z.enum(["run", "skill", "preflight", "bootstrap", "status", "category-list", "discover", "validate", "configure-owner", "sync", "claim", "recovery-claim", "heartbeat", "recover", "recover-stage", "checkpoint", "advance", "release", "capabilities", "artifact-upload", "artifact-download", "artifact-list", "quality-receipt", "publication-prepare", "publication-status", "quality-v3", "maintenance-enter", "maintenance-exit", "drain-status", "execution-plan"]).default("run"),
+      execution_mode:z.enum(["parents","cues"]).optional(), available_agent_launches:z.number().int().min(0).max(100).optional(),
+      controller_can_execute:z.boolean().optional(), execution_eligible_jobs:z.number().int().nonnegative().optional(),
+      execution_duration_ms:z.number().int().positive().max(21600000).optional(), execution_cue_count:z.number().int().positive().max(100000).optional(),
+      execution_input_sha256:z.string().regex(/^[a-f0-9]{64}$/).optional(), execution_material_complexity:z.boolean().optional(),
       date_mode:z.enum(["today","yesterday","range"]).optional(), start_date:z.string().optional(), end_date:z.string().optional(),
       source_channel_id:z.string().regex(/^UC[A-Za-z0-9_-]{22}$/).optional(), video_id: z.string().optional(), worker_id: z.string().optional(), stage: z.enum([...BBC_STAGES, "NATIVE_VALIDATION"]).optional(),
       coordinator_job_id: z.string().optional(), recovery_expected_status:z.enum(["REVIEW_REQUIRED","FAILED","BLOCKED"]).optional(), fencing_token: z.number().int().positive().optional(), capabilities: z.array(z.string()).optional(),
@@ -488,7 +493,7 @@ export function registerBbcPipeline(server: McpServer) {
       const {readFile}=await import("node:fs/promises");
       const legacy=process.env.BBC_WORKFLOW_MODE==="legacy"&&!process.env.BBC_WORKFLOW_COORDINATOR_URL&&process.env.BBC_WORKFLOW_REQUIRE_COORDINATOR!=="1";
       const skill=await readFile(new URL(legacy?"../../skills/bbc-news-pipeline/LEGACY.md":"../../skills/bbc-news-pipeline/SKILL.md",import.meta.url),"utf8");
-      return {content:[{type:"text" as const,text:skill}],structuredContent:{name:"bbc-news-pipeline",version:legacy?"0.2.0":"0.5.0",instructions:skill}};
+      return {content:[{type:"text" as const,text:skill}],structuredContent:{name:"bbc-news-pipeline",version:legacy?"0.2.0":"0.6.0",instructions:skill}};
     }
     if(input.action==="bootstrap"||input.action==="run"){
       const initial=await bbcPreflight();
@@ -521,6 +526,21 @@ export function registerBbcPipeline(server: McpServer) {
     if(input.agent_slot!==undefined&&!configuredCoordinator)throw Error("BBC_COORDINATOR_WORKER_POOL_REQUIRED");
     if(input.agent_slot!==undefined&&(input.action==="run"||input.action==="discover"))throw Error("BBC_AGENT_SLOT_REQUIRES_CLAIM_ONLY");
     const coordinator=configuredCoordinator&&input.agent_slot!==undefined?{...configuredCoordinator,agentSlot:input.agent_slot}:configuredCoordinator;
+    if(input.action==="execution-plan"){
+      if(!coordinator||input.agent_slot!==undefined)throw Error("BBC_AGENT_EXECUTION_PLAN_REQUIRES_COORDINATOR_CONTROLLER");
+      if(input.available_agent_launches===undefined)throw Error("BBC_AGENT_EXECUTION_HOST_CAPACITY_REQUIRED");
+      let result;
+      if(input.execution_mode==="cues"){
+        if(!input.stage||!input.execution_duration_ms||!input.execution_cue_count||!input.execution_input_sha256)throw Error("BBC_AGENT_EXECUTION_CUE_INPUT_REQUIRED");
+        result=planCueExecution({stage:input.stage,durationMs:input.execution_duration_ms,cueCount:input.execution_cue_count,inputSha256:input.execution_input_sha256,availableChildLaunches:input.available_agent_launches,materialComplexity:input.execution_material_complexity??false});
+      }else{
+        if(input.execution_eligible_jobs===undefined)throw Error("BBC_AGENT_EXECUTION_ELIGIBLE_JOBS_REQUIRED");
+        const snapshot=await listRemote(coordinator,1);
+        if(!snapshot.coordinator_maintenance)throw Error("BBC_AGENT_EXECUTION_MAINTENANCE_UNKNOWN");
+        result=planParentExecution({pool:snapshot.worker_pool,maintenance:snapshot.coordinator_maintenance.enabled||bbcDrainStatus().enabled,eligibleJobs:input.execution_eligible_jobs,availableAgentLaunches:input.available_agent_launches,controllerCanExecute:input.controller_can_execute??false});
+      }
+      return {content:[{type:"text" as const,text:JSON.stringify(result)}],structuredContent:result};
+    }
     if(input.action==="category-list"){
       if(!coordinator)throw new Error("BBC_COORDINATOR_REQUIRED");
       const result=await listCategoriesRemote(coordinator);
@@ -530,9 +550,9 @@ export function registerBbcPipeline(server: McpServer) {
     if(coordinator){
       const jobId=input.coordinator_job_id,token=input.fencing_token;
       if(input.action==="configure-owner")throw new Error("BBC_COORDINATOR_PUBLISHER_OWNS_FIREBASE_CONFIGURATION");
-      if(input.action==="run"){const result=await runRemote(coordinator,Math.min(input.limit,200),input.video_id,undefined,true,input.source_channel_id);const skillUrl=new URL("../../skills/bbc-news-pipeline/SKILL.md",import.meta.url);const {readFile}=await import("node:fs/promises");const skill=await readFile(skillUrl,"utf8");return {content:[{type:"text" as const,text:`${JSON.stringify(result)}\n\n${skill}`}],structuredContent:{...result,skill}};}
+      if(input.action==="run"){const result=await runRemote(coordinator,Math.min(input.limit,200),input.video_id,undefined,true,input.source_channel_id);const skillUrl=new URL("../../skills/bbc-news-pipeline/SKILL.md",import.meta.url);const {readFile}=await import("node:fs/promises");const skill=await readFile(skillUrl,"utf8");return {content:[{type:"text" as const,text:`${JSON.stringify(result)}\n\n${skill}`}],structuredContent:{...result,skill,agent_execution_policy:BBC_AGENT_EXECUTION_POLICY}};}
       if(input.action==="discover"){if(bbcDrainStatus().enabled)throw new Error("BBC_MAINTENANCE_DRAINING");const result=await discoverRemote(coordinator,Math.min(input.limit,200),undefined,input.source_channel_id,dateRange);return {content:[{type:"text" as const,text:JSON.stringify(result)}],structuredContent:result};}
-      if(input.action==="status"){const result={...(await listRemote(coordinator,input.limit,input.offset)),maintenance:bbcDrainStatus()};return {content:[{type:"text" as const,text:JSON.stringify(result)}],structuredContent:result};}
+      if(input.action==="status"){const result={...(await listRemote(coordinator,input.limit,input.offset)),maintenance:bbcDrainStatus(),agent_execution_policy:BBC_AGENT_EXECUTION_POLICY};return {content:[{type:"text" as const,text:JSON.stringify(result)}],structuredContent:result};}
       if(input.action==="recovery-claim"){if(!jobId||!input.recovery_expected_status)throw new Error("BBC_RECOVERY_TARGET_REQUIRED");const result=await claimRecoveryRemote(coordinator,jobId,input.recovery_expected_status);return {content:[{type:"text" as const,text:JSON.stringify(result)}],structuredContent:result};}
       if(input.action==="recover"){const result=await recoverRemote(coordinator);return {content:[{type:"text" as const,text:JSON.stringify(result)}],structuredContent:result};}
       if(input.action==="capabilities"){const result=input.capabilities?await capabilityRemote(coordinator,input.capabilities):await workerAuthorizationRemote(coordinator);return {content:[{type:"text" as const,text:JSON.stringify(result)}],structuredContent:result};}

@@ -35,7 +35,17 @@ is only for scheduling. Re-fetch the exact caption and validate it against actua
 at DOWNLOAD; hints never satisfy the publisher quality gate.
 
 ## First call in every chat
-Call bbc_news_pipeline action=run for BBC 同步 (preflight before claim, automatic Bootstrap under global Full Trust); action=bootstrap prepares without claiming and action=preflight remains read-only. On READY read action=skill and use action=run; status is read-only. Do not call an older tool without preflight: update the connected Runtime from the approved main release, refresh the Connector and verify the new tool schema. Never use local Firebase credentials or legacy files to compensate for a missing Coordinator.
+For normal YouTube/BBC synchronization, first call action=preflight, then
+action=skill and status. On READY prefer Worker Pool V2 parallel execution when
+the host actually exposes agent launch capacity and the request includes multiple
+eligible jobs. For a single-video request or a host without agents, use one parent.
+Bootstrap without claiming if setup is necessary. Only the controller may
+run a discovery sweep; use action=run for sequential operation when appropriate
+and retain any lease it returns as a parent slot. Do not call unslotted run to
+probe capacity before parallel dispatch. Do not simulate agents when no spawn tool
+exists. Do not call an older tool without preflight: update the connected Runtime
+from the approved main release, refresh the Connector and verify the new tool schema.
+Never use local Firebase credentials or legacy files to compensate for a missing Coordinator.
 
 On SETUP_REQUIRED, read the platform guide returned in guide, relative to the CodePilot Runtime root. Windows: docs/WINDOWS_BBC_SYNC_GUIDE.md; Mac: docs/BBC_COORDINATOR_TUNNEL.md and the common setup section of the Windows guide. Inspect next_actions; use already authorized local tools to prepare dependencies from official sources, confirm actual binary versions and configure persistent executable paths. Do not ask the user to paste credentials into chat. First reuse and verify the existing independent Worker credential. If missing, action=bootstrap invokes only the administrator-configured enrollment provider via the existing official API and stores the verified Worker credential in DPAPI/Keychain. A missing delegation, revoked credential, storage error or rejected external authorization requires explicit administrator intervention; never extract an admin token or assume Full Trust implies central authorization. Prepare missing local tools and the ELP repo/dependencies under existing local Full Trust, then rerun bootstrap. Keep admin credentials and Firebase Publisher credentials on the trusted admin/server side. DPAPI on Windows / Keychain on Mac protects the Worker token. Do not reuse another machine's private key, ID or credential. Never disable SSH host verification.
 
@@ -51,7 +61,62 @@ For the phased BBC batch, Coordinator persists the initial untouched Discovery b
 
 For a requested batch target, record the initial Coordinator COMPLETED count, then count only jobs whose Coordinator status becomes COMPLETED after this run. Never count discovery, downloads, ASR, generated materials, legacy CSV rows or locally published files as completed. Page action=status with limit and offset until next_offset is null when you need an exact count; status snapshots may change while workers run, so confirm the target with a final fresh read. In phased batches, report status.bbc_batch.phase, active_pending_or_retryable, active_running and deferred_pending_or_retryable separately; do not include the deferred baseline in the active/new phase target. Use summary.pending_or_retryable for the Coordinator-wide queue and separately report held/failed jobs and summary.not_completed_or_cancelled_count. Do not treat a page or a missing summary as a global count.
 
-For an explicitly requested parallel batch, verify status.worker_pool.version=1 before claiming. Assign each actual executing Agent a distinct agent_slot (1..5); the Coordinator permits one current fenced lease per slot, at most five per registered Worker, with up to five leases in any single stage, including DOWNLOAD, TRANSCRIPTION and FIREBASE_SYNCHRONIZATION. Actual Firebase publication remains central and serialized. A slot is a logical routing boundary, not a separate authentication principal. Do not share job_id/fencing_token or impersonate another slot; pass your own agent_slot on every heartbeat, checkpoint, validation, artifact, receipt, advance, publication preparation and release call. Heartbeat your own active lease every 60 seconds and before long operations; checkpoint before releasing or advancing. If a claim returns null, do not discover or busy-loop: inspect active slots and use bounded retry or stop. Resource caps apply to active stage leases, not arbitrary Terminal subprocesses; keep each job's scratch directory separate and never spawn additional ASR processes for a single lease. Use the platform's actual concurrent-agent limit; five Coordinator slots do not create five subagents or raise ChatGPT limits. Maintenance blocks new claims; drain all actual central live leases and publisher work before deployment. After reconnect, recheck version, maintenance and current leases; expired leases must be freshly claimed, never reused. If subagents cannot run, continue a bounded cue range yourself.
+### Worker Pool V2 ??Adaptive Hierarchical Agent Execution
+The server lease protocol remains version 1 (five slots per registered Worker).
+Only a Parent Agent claims and owns one slot at a time. A Subagent is a bounded
+collaborator on the same job, never a second claimant: do not give it the Worker
+credential, job lease/fencing token, slot, publication or checkpoint authority.
+This is an Agent orchestration rule, not a separate server authentication principal.
+
+For multi-video synchronization, prefer a parallel batch when host capacity permits. The controller checks preflight/status, actual host agent
+capacity, eligible active-cohort work and request scope. Call action=execution-plan
+execution_mode=parents with available_agent_launches (actual free host launches,
+excluding the controller), execution_eligible_jobs (eligible jobs in the requested
+scope), and controller_can_execute (true only if the controller itself is free to
+own a parent slot). The read-only plan proposes free slots, not reservations.
+Launch independent parents first, up to five. Keep any remaining host capacity
+for children. Reconcile capacity across all parents; never assume five slots mean
+five host agents or three children each. Do not recursively spawn or oversubscribe.
+If the host cannot spawn agents, the controller can execute one parent slot.
+
+Each parent uses action=claim with its assigned agent_slot, optional source_channel_id
+and explicit video_id when required by a date-range or fixed-ID batch. It processes
+the current stage, preserves affinity to its eligible current video on reclaim
+when useful, and continues claiming the next eligible job independently without
+a global barrier. All claims must respect current active cohort, source/date scope,
+stage limits, maintenance and actual host capacity. Stop on a null claim, refresh
+status and use bounded retry; the controller alone discovers after the active cohort
+has drained. Never unlock the deferred cohort after a partial or scoped sweep.
+Do not claim additional work if the requested completion target is already reached.
+
+For SUBTITLE_GENERATION, SUBTITLE_REVIEW or LEARNING_CONTENT_GENERATION, use
+action=execution-plan execution_mode=cues with stage, actual media duration in
+execution_duration_ms, number of cues in execution_cue_count, exact input hash in
+execution_input_sha256, actual globally available child launches, and optional
+execution_material_complexity=true when evidence warrants. Short clips (<=3 min)
+normally stay with the parent; medium clips (<=10 min) suggest up to 2 children;
+long clips suggest up to 3. At least 15 cues per partition for parallel work.
+This is advisory, not a fixed threshold or guarantee. The parent owns one
+partition; each child gets a nonoverlapping inclusive cue range and up to two
+adjacent context cues read-only, plus the exact input hash. Learning authoring must
+use the frozen SRT; never parallelize against an unfrozen translation. Children
+return cue IDs, draft or findings, evidence references, uncertainty and input hash
+in their reply or unique scratch output. Parent rejects stale, missing, conflicting
+or out-of-range results and checks complete coverage and contextual meaning before
+merging. Only the parent submits artifacts, quality receipts and stage transitions.
+Do not double-translate, duplicate reviews or equate independent text review with
+original audio evidence. On child failure, parent completes the bounded range or
+checkpoints and releases safely; no child independently claims the same video.
+
+DOWNLOAD, full/targeted ASR, native validation and publication are serial within
+a job. Do not spawn duplicate ASR processes for one lease. Existing stage caps
+remain unchanged; actual CPU, memory and disk pressure must inform dispatch.
+Parent maintains heartbeat every 60 seconds and before long operations; use the
+same agent_slot on every lease-scoped call, and retain exact fencing tokens only
+in the parent. On expiry, stop and obtain a fresh claim; stale child output is
+not automatically accepted. Maintenance blocks new claims and drains all leases
+and central Publisher work. Existing quality/receipt/publication gates are unchanged.
+
 
 For each lease, finish the current stage or save a checkpoint and set the correct disposition. On a per-video error, preserve trusted artifacts and evidence, checkpoint RETRYABLE for a transient repairable error, BLOCKED for a missing prerequisite, or REVIEW_REQUIRED for unresolved evidence, so Coordinator releases the lease. Do not use generic release when a status must be retained. Continue with the next eligible claim after any terminal disposition; an unavailable video is not a batch stop. Never claim another Worker's live lease. Coordinator claims only PENDING/RETRYABLE; held REVIEW_REQUIRED/BLOCKED jobs are skipped. Requeue a held job only after materially new subtitle/audio/tool evidence, an actual fix, or one documented V2 reassessment of existing verified evidence that resolves the previous blocker. A policy revision alone is not evidence. Stop only at the requested new COMPLETED count, no eligible jobs, the current execution/time budget, sustained Coordinator outage, or a true external authorization/credential blocker with no other eligible work. Save the next action and checkpoint for the next Automation run when the target remains unmet.
 
@@ -61,7 +126,7 @@ When selecting work, prefer a job nearest completion, then RETRYABLE with trustw
 For an explicitly authorized repair batch, capture the original held job IDs and expected statuses first. Use action=recovery-claim with coordinator_job_id, recovery_expected_status (REVIEW_REQUIRED, FAILED or BLOCKED), and the assigned agent_slot. Never use a normal claim or discovery to recover held jobs. The server grants a fresh fenced lease only for the exact held job, excludes currently deferred and reconciliation-required jobs and active or already completed Publisher work, and preserves the normal attempt budget. Inspect the returned checkpoint and verified artifacts; acquire genuinely new evidence, restore the missing prerequisite, or conduct a one-time V2 reassessment of verified historical evidence. Retain previous severities and decisions; justify every downgrade with evidence of non-material impact, not merely the policy version. Release or expiry restores the original held status. If unresolved, checkpoint the truthful disposition and next evidence condition. Before advancing or preparing publication submit a new recovery_review quality receipt for the current fence, with resolved:true, evidence describing actual verified sources/artifacts and the new resolution (including any evidence-supported V2 reassessment), and canonical receipt hash. Existing stage gates and exact-hash publication requirements remain mandatory. A Recovery Lease is not permission to bypass L5, fabricate evidence, or claim completed jobs. Do not repeatedly recover an unchanged unresolved task.
 
 ## Quality-First Production V3 (new DOWNLOAD jobs; existing V2 jobs stay compatible)
-Runtime Skill 0.5.0 and a Coordinator exposing fenced job publication limits are required.
+Runtime Skill 0.6.0 and a Coordinator exposing fenced job publication limits are required.
 Use action=quality-v3 with quality_operation and the same live coordinator_job_id, fencing_token and agent_slot as other stage calls.
 See docs/BBC_PIPELINE_V3.md for the operation contract and recovery limits. Do NOT run the Python runner directly in production; the adapter maintains lease, cache, SHA-256, uploads and checkpoints.
 New DOWNLOAD jobs must adopt V3 before expensive ASR. Existing jobs already beyond DOWNLOAD without the V3 marker stay on their existing V2 path; never reset them merely to adopt V3. Keep V2 semantic criteria in all cases.
