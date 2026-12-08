@@ -69,7 +69,15 @@ test("Storage uploads enforce create-only generation preconditions and reject co
   const media = fixtureBytes[0]!, subtitle = fixtureBytes[1]!, learning = fixtureBytes[2]!;
   const digest = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
   let uploadUrl: URL | undefined;
+  let existingIdentity = false;
   const stub = createServer((req, res) => {
+    if (existingIdentity && req.method === "GET" && req.url?.includes("/materialIdentities/")) {
+      res.writeHead(200, {"content-type":"application/json"}).end(JSON.stringify({fields:{
+        schemaVersion:{integerValue:"1"},ownerId:{stringValue:"adapter-test-owner"},
+        sha256:{stringValue:digest(media)},materialId:{stringValue:"existing-material"},
+      },updateTime:"2026-01-01T00:00:00Z"}));
+      return;
+    }
     if (req.method === "POST" && req.url?.startsWith("/upload/storage/v1/")) {
       uploadUrl = new URL(req.url, "http://127.0.0.1");
       req.resume();
@@ -83,7 +91,7 @@ test("Storage uploads enforce create-only generation preconditions and reject co
   assert.ok(address && typeof address !== "string");
   const base = `http://127.0.0.1:${address.port}`;
   try {
-    await assert.rejects(publishBbcArtifacts({
+    const publish = () => publishBbcArtifacts({
       video_id: videoId,
       title: "Synthetic BBC publication",
       category: null,
@@ -100,7 +108,12 @@ test("Storage uploads enforce create-only generation preconditions and reject co
       publisherIdentity: { service: "adapter-test", publication_id: "adapter-test-publication", generation: 1 },
       credentialProvider: () => "adapter-test-token",
       artifactProvider: { root: fixtureRoot, resolve: async () => ({ media_path: mediaPath, subtitle_path: subtitlePath, learning_content_path: learningPath }) },
-    }), /BBC_FIREBASE_HTTP_412/);
+    });
+    existingIdentity = true;
+    await assert.rejects(publish(), /BBC_FIREBASE_MATERIAL_IDENTITY_CONFLICT/);
+    assert.equal(Boolean(uploadUrl), false, "Conflicting canonical material is rejected before Storage upload");
+    existingIdentity = false;
+    await assert.rejects(publish(), /BBC_FIREBASE_HTTP_412/);
     assert.ok(uploadUrl, "Storage upload adapter was reached");
     assert.equal(uploadUrl.searchParams.get("ifGenerationMatch"), "0");
     assert.equal(uploadUrl.searchParams.get("uploadType"), "multipart");

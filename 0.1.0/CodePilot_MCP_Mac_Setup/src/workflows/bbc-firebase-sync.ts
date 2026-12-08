@@ -232,6 +232,11 @@ export async function publishBbcArtifacts(job: BbcPublicationJob, context:BbcPub
   const mediaHash = verified.hashes.media!, subtitleHash = verified.hashes.subtitle!, learningHash = verified.hashes.learning_content!;
   const mediaBytes = media.size, subtitleBytes = srt.size, learningBytes = learning.size;
   const uid = cfg.uid, materialId = `bbc_${job.video_id}`, assetId = `bbc_${job.video_id}_${mediaHash.slice(0, 20)}`;
+  const identityRef = ["users", uid, "materialIdentities", mediaHash];
+  const identityDocument = {schemaVersion:1,ownerId:uid,sha256:mediaHash,materialId};
+  const identity = await client.readDoc(identityRef);
+  if(identity && Object.entries(identityDocument).some(([key,value])=>identity.fields[key]!==value))
+    throw new Error("BBC_FIREBASE_MATERIAL_IDENTITY_CONFLICT");
   const opId = randomUUID(), payloadHash = hash(Buffer.from([job.video_id, mediaHash, subtitleHash, learningHash].join("\n")));
   const uploaded: string[] = [], skipped: string[] = [];
   const mediaPath = `users/${uid}/assets/${assetId}/${mediaHash}`;
@@ -259,6 +264,10 @@ export async function publishBbcArtifacts(job: BbcPublicationJob, context:BbcPub
   const materialDocument = { schemaVersion: 1, ownerId: uid, materialId, title: job.title, audioAssetId: assetId, assetSha256: mediaHash, byteLength: mediaBytes, mediaType, storagePath: mediaPath, opId, payloadHash, status: "cloudReady" };
   const materialRef = ["users", uid, "materials", materialId];
   await stage(materialRef,materialDocument,"BBC_FIREBASE_MATERIAL_INDEX_CONFLICT");
+  // Include the unique identity in the same atomic commit as the material
+  // and generation marker. Admin credentials bypass Rules, so the explicit
+  // updateTime / exists:false precondition is mandatory even on retries.
+  writes.push({path:identityRef,fields:identityDocument,previous:identity});
   const libraryChanges = ["users", uid, "libraryChanges"];
   const folderId = await planCategory(client,writes,libraryChanges,uid,job.category);
   await planLibraryChange(client,writes,libraryChanges,uid,"materialTitle",materialId,job.title);
@@ -301,7 +310,7 @@ export async function publishBbcArtifacts(job: BbcPublicationJob, context:BbcPub
     await client.verifyObject(path, digest, size, Object.fromEntries(Object.entries(metadata).filter(([key]) => !["opId", "payloadHash"].includes(key))));
     checks[label] = digest;
   }
-  for (const [label, path, fields] of [["asset_index", assetRef, assetDocument], ["material_index", materialRef, materialDocument], ["subtitle_en", [...materialRef, "subtitleTracks", "en"], { sha256: subtitleHash }], ["subtitle_zh", [...materialRef, "subtitleTracks", "zh"], { sha256: subtitleHash }], ["learning_index", learningRef, learningManifest]] as const) {
+  for (const [label, path, fields] of [["asset_index", assetRef, assetDocument], ["material_index", materialRef, materialDocument], ["material_identity", identityRef, identityDocument], ["subtitle_en", [...materialRef, "subtitleTracks", "en"], { sha256: subtitleHash }], ["subtitle_zh", [...materialRef, "subtitleTracks", "zh"], { sha256: subtitleHash }], ["learning_index", learningRef, learningManifest]] as const) {
     const current = await client.readDoc(path);
     if (!current || Object.entries(fields).some(([key, value]) => ["opId", "payloadHash"].includes(key) ? false : current.fields[key] !== value)) throw new Error(`BBC_FIREBASE_INDEX_READBACK_MISMATCH_${label}`);
     checks[label] = hash(Buffer.from(JSON.stringify(current.fields)));
