@@ -5,7 +5,7 @@ COPY package.json package-lock.json ./
 RUN npm ci --ignore-scripts && npm rebuild better-sqlite3
 COPY tsconfig.json tsconfig.coordinator.json ./
 COPY src/coordinator/main.ts src/coordinator/server.ts src/coordinator/store.ts src/coordinator/bbc-job-dedup.ts src/coordinator/worker-pool.ts src/coordinator/job-key.ts src/coordinator/firebase-service-account.ts src/coordinator/backup-db.ts src/coordinator/verify-backup.ts ./src/coordinator/
-COPY src/workflows/bbc-firebase-sync.ts src/workflows/bbc-quality.ts ./src/workflows/
+COPY src/workflows/bbc-firebase-sync.ts src/workflows/bbc-quality.ts src/workflows/bbc-publication-limits.ts ./src/workflows/
 COPY src/storage.ts ./src/
 COPY skills/learning-content/chatgpt-learning-kit ./skills/learning-content/chatgpt-learning-kit
 RUN ./node_modules/.bin/tsc -p tsconfig.coordinator.json && npm prune --omit=dev
