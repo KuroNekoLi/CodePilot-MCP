@@ -254,6 +254,14 @@ test('secret review distinguishes credential literals from source references and
  blocked('export '+literal(capabilityName,opaque),capabilityModule);
  blocked(capabilityDeclaration+'\n'+literal(pw,opaque),capabilityModule);
  blocked(capabilityDeclaration+' '+literal(pw,opaque),capabilityModule);
+ const emulatorRules='test/firebase/rules.test.cjs';
+ const contextName='ordinary'+pw[0]!.toUpperCase()+pw.slice(1);
+ const contextCall='const '+contextName+' = environment.authenticatedContext('+JSON.stringify('ordinary-password')+', {\n';
+ allowed(contextCall+'firebase: { sign_in_provider: "password" }\n}).firestore();',emulatorRules);
+ blocked(contextCall+'firebase: { sign_in_provider: "password" }\n}).firestore();',src);
+ blocked(contextCall+literal(pw,opaque)+'\n}).firestore();',emulatorRules);
+ blocked(literal(contextName,opaque),emulatorRules);
+ blocked(contextCall.replace('ordinary-password',opaque)+'}).firestore();',emulatorRules);
  const tick=String.fromCharCode(96);
  allowed(header(tick+'{{'+'$'+'{authVar}}}'+tick));
  blocked(header(tick+'{{'+'$'+'{authVar}}}'+opaque+tick));

@@ -109,6 +109,12 @@ function scanContent(raw:string,path:string){
     const prefix=text.slice(lineStart,at);
     // Complete call/member grammar excludes literals and operators; nested assignments remain scanned.
     if(reference.test(rest)&&(pattern===header||declaration.test(prefix)||compactSource.test(prefix)||propertyContext.test(prefix)))continue;
+    // Firebase Rules emulator returns a test context, not a password. Recognize
+    // only the reviewed UID fixtures and exact API call in the owning test.
+    // The claims object and all other assignments remain independently scanned.
+    if(/(?:^|\/)test\/firebase\/rules\.test\.cjs$/.test(path.replaceAll('\\','/')) &&
+       /^\s*const ordinaryPassword\s*=\s*$/.test(prefix) &&
+       /^environment\.authenticatedContext\(['"](?:ordinary-password|ordinary-storage-user)['"],\s*\{[ \t]*\r?\n/.test(rest))continue;
     if(typeDeclaration.test(rest)&&/\b(?:function|constructor)\b[^\n]*\([^\n]*$/.test(prefix))continue;
     if(pattern===header&&(bareRef.test(rest)||placeholderChoice.test(rest)))continue;
     if((declaration.test(prefix)||propertyContext.test(prefix))&&bareRef.test(rest))continue;
