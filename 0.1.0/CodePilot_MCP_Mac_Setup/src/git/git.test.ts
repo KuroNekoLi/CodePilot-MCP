@@ -2,6 +2,7 @@ import {hasSecretText,hasSecretDiff} from './secret-scanner.js';
 import {validateCommitSubject, COMMIT_MESSAGE_INSTRUCTIONS} from './commit-policy.js';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
+import sharp from 'sharp';
 import {mkdtemp,mkdir,writeFile,readFile,rm,rename,symlink,unlink} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {resolve} from 'node:path';
@@ -334,4 +335,82 @@ test('stage preview and commit preview enforce the same secret boundary without 
   const plan=await previewGitCommit(f.id,'fix: 驗證來源變數');await applyGitCommit(plan.proposal_id);
   assert.notEqual(command(f.root,'rev-parse','HEAD'),initial);
  }finally{await f.close();}
+});
+
+test('image review supports add, modify, delete and mixed staged text with byte-bound receipts', async () => {
+ const f = await fixture();
+ try {
+  const png = (width: number) => sharp({create:{width,height:16,channels:3,background:'#00aa66'}}).png().toBuffer();
+  const a = await png(16), b = await png(32);
+  await writeFile(resolve(f.root,'existing.png'),a);
+  await writeFile(resolve(f.root,'remove.png'),a);
+  await writeFile(resolve(f.root,'note.txt'),'old');
+  await commit(f.root,'initial');
+  await writeFile(resolve(f.root,'existing.png'),b);
+  await writeFile(resolve(f.root,'new icon.png'),a);
+  await unlink(resolve(f.root,'remove.png'));
+  await writeFile(resolve(f.root,'note.txt'),'new');
+  const stage = await previewGitStage(f.id,['existing.png','new icon.png','remove.png','note.txt']);
+  assert.match(stage.diff,/Image resource: existing.png/);
+  assert.match(stage.diff,/32x16/);
+  assert.match(stage.diff,/SHA-256/);
+  await applyGitStage(stage.proposal_id);
+  const plan = await previewGitCommit(f.id,'feat: 新增應用程式圖示');
+  assert.match(plan.diff,/Image resource: new icon.png/);
+  assert.match(plan.diff,/After: \(deleted\)/);
+  assert.match(plan.diff,/\+new/);
+  assert.doesNotMatch(plan.diff,/GIT binary patch/);
+  await writeFile(resolve(f.root,'existing.png'),a); // unstaged change must not alter staged review
+  const result = await applyGitCommit(plan.proposal_id);
+  assert.equal(command(f.root,'rev-parse','HEAD'),result.commit_sha);
+  assert.equal(command(f.root,'status','--porcelain'),'M existing.png');
+ } finally { await f.close(); }
+});
+
+test('image review refuses invalid formats, unknown binaries and stale previews', async () => {
+ const f = await fixture();
+ try {
+  await writeFile(resolve(f.root,'note.txt'),'old'); await commit(f.root,'initial');
+  const a = await sharp({create:{width:8,height:8,channels:3,background:'#123456'}}).png().toBuffer();
+  const b = await sharp({create:{width:9,height:8,channels:3,background:'#654321'}}).png().toBuffer();
+  await writeFile(resolve(f.root,'fake.png'),Buffer.from([0,1,2,3]));
+  await assert.rejects(()=>previewGitStage(f.id,['fake.png']),/GIT_IMAGE_FORMAT_INVALID/);
+  command(f.root,'add','fake.png');
+  await assert.rejects(()=>previewGitCommit(f.id,'fix: 驗證錯誤圖示'),/GIT_IMAGE_FORMAT_INVALID/);
+  command(f.root,'reset','--','fake.png'); await unlink(resolve(f.root,'fake.png'));
+  await writeFile(resolve(f.root,'unknown.bin'),Buffer.from([0,1,2,3]));
+  await assert.rejects(()=>previewGitStage(f.id,['unknown.bin']),/BINARY_FILE_DENIED/);
+  command(f.root,'add','unknown.bin');
+  await assert.rejects(()=>previewGitCommit(f.id,'fix: 驗證未知資源'),/GIT_BINARY_REVIEW_BLOCKED/);
+  command(f.root,'reset','--','unknown.bin'); await unlink(resolve(f.root,'unknown.bin'));
+  await writeFile(resolve(f.root,'wrong.jpg'),a);
+  await assert.rejects(()=>previewGitStage(f.id,['wrong.jpg']),/GIT_IMAGE_FORMAT_INVALID/);
+  await writeFile(resolve(f.root,'icon.png'),a);
+  const stage = await previewGitStage(f.id,['icon.png']);
+  await writeFile(resolve(f.root,'icon.png'),b);
+  await assert.rejects(()=>applyGitStage(stage.proposal_id),/GIT_WORKTREE_CHANGED/);
+  const next = await previewGitStage(f.id,['icon.png']); await applyGitStage(next.proposal_id);
+  const plan = await previewGitCommit(f.id,'fix: 驗證圖示變更');
+  await writeFile(resolve(f.root,'icon.png'),a); command(f.root,'add','icon.png');
+  await assert.rejects(()=>applyGitCommit(plan.proposal_id),/GIT_STATE_CHANGED/);
+ } finally { await f.close(); }
+});
+
+test('image-only review supports initial commits and leaves staged credential checks intact', async () => {
+ const f = await fixture();
+ try {
+  const png = await sharp({create:{width:16,height:16,channels:3,background:'#123456'}}).png().toBuffer();
+  await writeFile(resolve(f.root,'icon.png'),png);
+  command(f.root,'add','icon.png');
+  const plan = await previewGitCommit(f.id,'feat: 新增圖示');
+  assert.match(plan.diff,/Image resource: icon.png/);
+  // Runtime-assembled synthetic secret; never use a real token in tests.
+  await writeFile(resolve(f.root,'credentials.ts'),'const token = "' + 'gh' + 'p_' + 'a'.repeat(36) + '";');
+  command(f.root,'add','credentials.ts');
+  await assert.rejects(()=>previewGitCommit(f.id,'fix: 驗證敏感內容'),/GIT_SECRET_REVIEW_BLOCKED/);
+  command(f.root,'rm','--cached','credentials.ts');
+  const next = await previewGitCommit(f.id,'feat: 新增圖示');
+  await applyGitCommit(next.proposal_id);
+  assert.equal(command(f.root,'ls-tree','--name-only','HEAD'),'icon.png');
+ } finally { await f.close(); }
 });

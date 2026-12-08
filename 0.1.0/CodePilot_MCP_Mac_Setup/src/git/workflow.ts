@@ -1,4 +1,5 @@
 import {hasSecretText,hasSecretDiff} from './secret-scanner.js';
+import sharp from "sharp";
 import { validateCommitSubject } from "./commit-policy.js";
 import { verifyCommitGovernance } from "./governance.js";
 import { randomUUID, createHash } from "node:crypto";
@@ -6,7 +7,7 @@ import { spawnSync } from "node:child_process";
 import { approvedSystemCredentialHelpers, classifyGitFailure } from "./authentication.js";
 import { realpathSync } from "node:fs";
 import { lstat, mkdir, readFile, realpath, rename, writeFile } from "node:fs/promises";
-import { dirname, isAbsolute, parse, relative, resolve, sep } from "node:path";
+import { dirname, extname, isAbsolute, parse, relative, resolve, sep } from "node:path";
 import { createPatch } from "diff";
 import { getDataDirectory } from "../storage.js";
 import { getApprovedProject, requireProjectWriteAccess } from "../workspace/registry.js";
@@ -33,6 +34,8 @@ type GitProposal = GitProposalTarget & {
 };
 
 const MAX_DIFF_BYTES = 2 * 1024 * 1024;
+const MAX_IMAGE_BYTES = 16 * 1024 * 1024;
+const MAX_IMAGE_PIXELS = 40_000_000;
 const TTL_MS = 10 * 60 * 1000;
 function proposalsFile(): string { return resolve(getDataDirectory(), "git-proposals.json"); }
 function sha256(value: string | Buffer): string { return createHash("sha256").update(value).digest("hex"); }
@@ -70,9 +73,9 @@ async function saveProposals(items: GitProposal[]): Promise<void> {
   await rename(temp, file);
 }
 
-export function git(projectRoot: string, args: string[], input?: Buffer, network = false): Buffer {
+export function git(projectRoot: string, args: string[], input?: Buffer, network = false, maxBuffer = MAX_DIFF_BYTES + 1024 * 1024): Buffer {
   const env=gitEnvironment();
-  const options={cwd:projectRoot, encoding:"buffer" as const, maxBuffer:MAX_DIFF_BYTES+1024*1024, timeout:30_000, windowsHide:true, shell:false, env};
+  const options={cwd:projectRoot, encoding:"buffer" as const, maxBuffer, timeout:30_000, windowsHide:true, shell:false, env};
   const prefix=["-c","core.fsmonitor=false"];
   if(network){
     // Preserve system-config isolation. Only recover a known native helper when
@@ -221,6 +224,86 @@ function stagedPathMode(root: string, path: string): "100644" | "100755" | undef
   return match[1] as "100644" | "100755";
 }
 
+// Raster assets are reviewed by their actual bytes, never just their extension.
+const rasterFormats = new Map(Object.entries({
+  png: "png", jpg: "jpeg", jpeg: "jpeg", webp: "webp", gif: "gif", tiff: "tiff", tif: "tiff",
+}));
+function imageFormat(path: string): string | undefined {
+  return rasterFormats.get(extname(path).slice(1).toLowerCase());
+}
+
+function readImageBlob(root: string, object: string): Buffer {
+  const size = Number(git(root, ["cat-file", "-s", object]).toString("utf8").trim());
+  if (!Number.isSafeInteger(size) || size <= 0 || size > MAX_IMAGE_BYTES) throw new Error("GIT_IMAGE_SIZE_INVALID");
+  return git(root, ["cat-file", "blob", object], undefined, false, MAX_IMAGE_BYTES + 1024);
+}
+
+async function reviewImage(path: string, bytes: Buffer): Promise<string> {
+  const format = imageFormat(path);
+  if (!format) throw new Error("GIT_BINARY_REVIEW_BLOCKED");
+  if (!bytes.length || bytes.length > MAX_IMAGE_BYTES) throw new Error("GIT_IMAGE_SIZE_INVALID");
+  // Keep high-confidence credential scanning on available text and embedded metadata.
+  if (hasSecretText(bytes.toString("latin1"), path)) throw new Error("GIT_SECRET_REVIEW_BLOCKED");
+  let metadata: Awaited<ReturnType<ReturnType<typeof sharp>["metadata"]>>;
+  try {
+    const image = sharp(bytes, { failOn: "warning", limitInputPixels: MAX_IMAGE_PIXELS });
+    metadata = await image.metadata();
+    if (metadata.format !== format || !metadata.width || !metadata.height ||
+        metadata.width * metadata.height * (metadata.pages ?? 1) > MAX_IMAGE_PIXELS) {
+      throw new Error("invalid image format or dimensions");
+    }
+    // Decode image data, not only the magic bytes or header.
+    await image.resize(32, 32, { fit: "inside" }).png().toBuffer();
+  } catch {
+    throw new Error("GIT_IMAGE_FORMAT_INVALID");
+  }
+  for (const value of [metadata.exif, metadata.iptc, metadata.xmp, metadata.icc]) {
+    if (value && hasSecretText(value.toString("latin1"), path)) throw new Error("GIT_SECRET_REVIEW_BLOCKED");
+  }
+  if (hasSecretText(JSON.stringify(metadata.comments ?? []), path)) throw new Error("GIT_SECRET_REVIEW_BLOCKED");
+  return `${format} ${metadata.width}x${metadata.height} ${bytes.length} bytes SHA-256 ${sha256(bytes)}`;
+}
+
+async function imageDiff(path: string, before?: Buffer, after?: Buffer): Promise<string> {
+  const old = before ? await reviewImage(path, before) : "(new file)";
+  const next = after ? await reviewImage(path, after) : "(deleted)";
+  return `Image resource: ${path}\n  Before: ${old}\n  After: ${next}\n`;
+}
+
+// Bind the review to the staged blobs, not to mutable worktree files. Avoid
+// embedding compressed binary patches in approval payloads.
+async function stagedReview(root: string): Promise<{ diff: string; paths: string[] }> {
+  const raw = git(root, ["diff", "--cached", "--raw", "--no-abbrev", "--no-renames", "-z"]).toString("utf8").split("\0").filter(Boolean);
+  const numstat = git(root, ["diff", "--cached", "--numstat", "--no-renames", "--no-ext-diff", "--no-textconv", "-z"]).toString("utf8");
+  const binaries = new Set(numstat.split("\0").filter(entry => entry.startsWith("-\t-\t")).map(entry => entry.slice(4)));
+  const textPaths: string[] = [];
+  const paths: string[] = [];
+  const images: string[] = [];
+  for (let i = 0; i < raw.length; i += 2) {
+    const match = /^:(\d{6}) (\d{6}) ([a-f0-9]+) ([a-f0-9]+) [AMDT]$/u.exec(raw[i]!);
+    if (!match || !raw[i + 1]) throw new Error("GIT_INDEX_CONFLICT");
+    const path = raw[i + 1]!;
+    if (/[\x00-\x1f\x7f\uFFFD]/u.test(path)) throw new Error("INVALID_GIT_PATH");
+    paths.push(path);
+    const [, oldMode, newMode, oldSha, newSha] = match;
+    if (!imageFormat(path) && !binaries.has(path)) {
+      textPaths.push(path);
+      continue;
+    }
+    if (path !== normalizeGitPath(path)) throw new Error("INVALID_GIT_PATH");
+    if (!imageFormat(path) || ![oldMode, newMode].every(mode => mode === "000000" || mode === "100644" || mode === "100755"))
+      throw new Error("GIT_BINARY_REVIEW_BLOCKED");
+    images.push(await imageDiff(path,
+      oldMode === "000000" ? undefined : readImageBlob(root, oldSha!),
+      newMode === "000000" ? undefined : readImageBlob(root, newSha!)));
+  }
+  const text = textPaths.length ? clean(git(root, ["diff", "--cached", "--no-renames", "--no-ext-diff", "--no-textconv", "--unified=3", "--", ...textPaths]).toString("utf8")) : "";
+  checkDiff(text);
+  const diff = [text, ...images].filter(Boolean).join("\n");
+  if (Buffer.byteLength(diff, "utf8") > MAX_DIFF_BYTES) throw new Error("GIT_DIFF_TOO_LARGE");
+  return { diff, paths };
+}
+
 async function stageFilePreview(root: string, path: string): Promise<{ file: StageFile; diff: string }> {
   const normalized = normalizeGitPath(path);
   const target = resolve(root, normalized);
@@ -243,14 +326,24 @@ async function stageFilePreview(root: string, path: string): Promise<{ file: Sta
     if (info.isSymbolicLink() || !info.isFile()) throw new Error("SYMLINK_WRITE_DENIED");
     const real = await realpath(target);
     if (!within(root, real)) throw new Error("PATH_ESCAPE_DENIED");
+    if (imageFormat(normalized) && info.size > MAX_IMAGE_BYTES) throw new Error("GIT_IMAGE_SIZE_INVALID");
     current = await readFile(real);
-    if (current.includes(0)) throw new Error("BINARY_FILE_DENIED");
-    const text = current.toString("utf8");
-    if (text.includes("\uFFFD") || hasSecretText(text, normalized)) throw new Error("GIT_SECRET_REVIEW_BLOCKED");
+    if (!imageFormat(normalized)) {
+      if (current.includes(0)) throw new Error("BINARY_FILE_DENIED");
+      const text = current.toString("utf8");
+      if (text.includes("\uFFFD") || hasSecretText(text, normalized)) throw new Error("GIT_SECRET_REVIEW_BLOCKED");
+    }
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
   }
   if (!current && !mode) throw new Error("GIT_PATH_NOT_TRACKED");
+  if (imageFormat(normalized)) {
+    const previous = mode && currentHead(root) !== "(unborn)" &&
+      git(root, ["ls-tree", "-z", "HEAD", "--", normalized]).length > 0
+      ? readImageBlob(root, `HEAD:${normalized}`) : undefined;
+    const diff = await imageDiff(normalized, previous, current);
+    return { file: { path: normalized, expected_hash: current ? sha256(current) : null, mode: current ? mode ?? "100644" : "delete" }, diff };
+  }
   let old = "";
   if (mode && currentHead(root) !== "(unborn)") {
     const inHead = git(root, ["ls-tree", "-z", "HEAD", "--", normalized]).length > 0;
@@ -334,7 +427,7 @@ export async function applyGitStage(proposalId: string) {
   git(root, ["update-index", "--add", "-z", "--index-info"], Buffer.concat(indexLines));
   all[index] = { ...proposal, state: "applied" };
   await saveProposals(all);
-  return { proposal_id: proposalId, status: "staged", project_id: proposal.project_id, files: proposal.files.map((file) => file.path), staged_diff_hash: sha256(git(root, ["diff", "--cached", "--binary", "--no-ext-diff", "--no-textconv"])) };
+  return { proposal_id: proposalId, status: "staged", project_id: proposal.project_id, files: proposal.files.map((file) => file.path), staged_diff_hash: sha256(git(root, ["diff", "--cached", "--full-index", "--no-ext-diff", "--no-textconv"])) };
 }
 
 function validateCommitMessage(message: string): void {
@@ -347,14 +440,12 @@ export async function previewGitCommit(projectId: string | null, message: string
   const root = await projectRoot(projectId, repositoryPath);
   if (isAbsolute(repositoryPath) && isBareRepository(root)) throw new Error("GIT_WORKTREE_REQUIRED");
   const target = gitProposalTarget(projectId, repositoryPath, root);
-  const diff = clean(git(root, ["diff", "--cached", "--binary", "--no-ext-diff", "--no-textconv", "--unified=3"]).toString("utf8"));
-  if (!diff.trim()) throw new Error("GIT_INDEX_EMPTY");
-  const numstat = git(root, ["diff", "--cached", "--numstat", "-z"]).toString("utf8");
-  if (/(^|\0)-\t-\t/u.test(numstat)) throw new Error("GIT_BINARY_REVIEW_BLOCKED");
-  checkDiff(diff);
+  const head = currentHead(root);
   const indexHash = currentIndexHash(root);
-  const paths = git(root, ["diff", "--cached", "--name-only", "-z"]).toString("utf8").split("\0").filter(Boolean).map(clean);
-  const proposal: GitProposal = { ...target, proposal_id: `commit_${randomUUID().replaceAll("-", "")}`, kind: "commit", created_at: new Date().toISOString(), head_sha: currentHead(root), index_hash: indexHash, state: "pending_approval", diff, diff_hash: sha256(diff), message, paths };
+  const { diff, paths } = await stagedReview(root);
+  if (!diff.trim()) throw new Error("GIT_INDEX_EMPTY");
+  if (currentHead(root) !== head || currentIndexHash(root) !== indexHash) throw new Error("GIT_STATE_CHANGED");
+  const proposal: GitProposal = { ...target, proposal_id: `commit_${randomUUID().replaceAll("-", "")}`, kind: "commit", created_at: new Date().toISOString(), head_sha: head, index_hash: indexHash, state: "pending_approval", diff, diff_hash: sha256(diff), message, paths };
   const all = await readProposals();
   all.push(proposal);
   await saveProposals(all);
@@ -378,7 +469,7 @@ export async function applyGitCommit(proposalId: string) {
   validateCommitMessage(proposal.message);
   await requireGitWriteAccess(proposal.project_id);
   const root = await gitProposalRoot(proposal);
-  const currentDiff = clean(git(root, ["diff", "--cached", "--binary", "--no-ext-diff", "--no-textconv", "--unified=3"]).toString("utf8"));
+  const { diff: currentDiff } = await stagedReview(root);
   if (currentHead(root) !== proposal.head_sha || currentIndexHash(root) !== proposal.index_hash || sha256(currentDiff) !== proposal.diff_hash) throw new Error("GIT_STATE_CHANGED");
   const treeSha = git(root, ["write-tree"]).toString("utf8").trim();
   if (!/^[a-f0-9]{40,64}$/i.test(treeSha) || currentIndexHash(root) !== proposal.index_hash) throw new Error("GIT_STATE_CHANGED");

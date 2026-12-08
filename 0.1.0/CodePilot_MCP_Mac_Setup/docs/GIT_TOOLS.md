@@ -43,6 +43,10 @@ The shared runtime validates the subject during preview and again during apply, 
 
 Stage: `stage_preview` with paths; `stage_apply` with proposal_id. Commit: `commit_preview` with message; `commit_apply` with proposal_id. Existing CLI stage/commit remains a troubleshooting fallback.
 
+### Raster image review
+
+Stage and commit previews accept decoded PNG, JPEG, WebP, GIF and TIFF resources (including mixed text/image commits) up to 16 MiB per image and 40 million pixels including pages. Format must match the extension. Previews contain the path, before/after dimensions, byte size and SHA-256 rather than a large binary patch. Image data is not rewritten. Commit review reads the exact index blobs; worktree changes after staging do not silently change committed bytes. The same review is recomputed during apply, with HEAD, index, authorization and configured governance checks preserved. Unknown binary formats, malformed images and detected credential-like content are rejected. Raw image bytes and available embedded metadata receive credential checks; this is not OCR or a guarantee against secrets concealed in pixels or compressed payloads. Full Trust needs no additional image-specific approval, and Restricted mode retains its usual approval card. Existing history inspection still returns bounded original Git patches.
+
 Other operations use `operation_preview` with an operation and the parameters below, followed by `operation_apply` with the returned proposal ID. Repeat the same target for preview and apply. An absolute path preview is tied to the resolved repository, its Git directory and the active grant revision. In Restricted mode, apply creates a pending card where the person chooses **允許並執行** or **拒絕**. Proposals expire after ten minutes. Changes to HEAD, branch refs, index, tracked worktree, status or configured remote destinations invalidate the reviewed operation. A native Git failure may have changed partial state (for example a fetch). Inspect status before a new proposal.
 
 | operation | Parameters | Behavior |
