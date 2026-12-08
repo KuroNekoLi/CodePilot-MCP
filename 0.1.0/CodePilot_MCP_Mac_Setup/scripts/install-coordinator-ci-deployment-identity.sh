@@ -17,6 +17,8 @@ install -d -o root -g root -m 0755 /usr/local/libexec
 install -o root -g root -m 0644 "$state_source" /usr/local/libexec/codepilot-coordinator-deployment-state.sh
 install -o root -g root -m 0755 "$command_source" /usr/local/sbin/codepilot-coordinator-ci-command
 install -o root -g root -m 0755 "$ghcr_login_source" /usr/local/sbin/codepilot-coordinator-ghcr-login
+install -o root -g root -m 0644 "$script_dir/coordinator-image-retention.py" /usr/local/libexec/codepilot-coordinator-image-retention.py
+install -o root -g root -m 0644 "$script_dir/backup-coordinator-incremental.py" /usr/local/libexec/codepilot-coordinator-incremental-backup.py
 install -o root -g root -m 0755 "$deploy_source" /usr/local/sbin/codepilot-coordinator-deploy
 if ! getent passwd codepilot-deploy >/dev/null; then
   useradd --system --create-home --home-dir /var/lib/codepilot-deploy --shell /bin/sh codepilot-deploy

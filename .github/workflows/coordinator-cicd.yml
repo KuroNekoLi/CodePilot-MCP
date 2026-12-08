@@ -43,6 +43,7 @@ jobs:
           node --test scripts/coordinator-build-fingerprint.test.mjs
           node scripts/coordinator-build-fingerprint.mjs HEAD
           bash scripts/coordinator-image-release.test.sh
+          python3 -B scripts/backup-coordinator-incremental-test.py
           bash -n scripts/deploy-coordinator-production.sh
           bash -n scripts/codepilot-coordinator-ci-command.sh
           bash -n scripts/install-coordinator-ci-deployment-identity.sh

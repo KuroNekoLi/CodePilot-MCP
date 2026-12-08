@@ -58,3 +58,22 @@ Local regression: npm run test:vps and python -B scripts/coordinator-production-
 ## GitHub Actions / GHCR
 
 See [COORDINATOR_CICD.md](COORDINATOR_CICD.md) for the change-aware image pipeline, digest-based deployment and owner provisioning. The legacy SSH build remains available.
+
+## Incremental production backup (v2)
+
+The owner-installed incremental helper creates a SQLite online backup before every
+actual deployment, verifies integrity, and copies only missing SHA-256 objects
+into incremental-v1/objects. Each immutable snapshots/<UTC stamp> directory
+contains coordinator.sqlite3 and backup-manifest.json. Restore into a separate
+empty staging directory using that SQLite file and the shared objects directory
+as the artifact root; verify the manifest and all registered hashes first.
+The last seven verified SQLite snapshots are retained; shared objects are not
+garbage-collected automatically. Legacy tar archives are not automatically removed.
+This local backup is not offsite disaster recovery. The original full-backup
+script remains available for manual/offsite use.
+Production normally deploys GHCR immutable digests. After successful registry
+deployment, keep the current image, immediate rollback image and every image
+referenced by a container; prune only other production Coordinator references.
+The legacy manual build remains an explicit emergency fallback.
+Install the new root-owned backup and retention helpers together with the fixed
+deployment script before enabling this version of CI deployment.

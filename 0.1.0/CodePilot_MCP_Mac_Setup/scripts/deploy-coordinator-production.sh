@@ -182,14 +182,10 @@ trap on_error ERR
 wait_drained
 printf '%s\n' "$old_image" > "$rollback_file"
 chmod 600 "$rollback_file"
-backup_tmp=/opt/migration/backups/workflow-coordinator-production/.tmp
-install -d -m 700 "$backup_tmp"
-available_bytes="$(df -PB1 "$backup_tmp" | awk 'NR==2 {print $4}')"
-[[ "$available_bytes" =~ ^[0-9]+$ ]] && (( available_bytes >= 5 * 1024 * 1024 * 1024 )) || die "Insufficient filesystem space for consistent Coordinator backup"
-COORDINATOR_CONTAINER_NAME="$container" \
-COORDINATOR_BACKUP_DIR=/opt/migration/backups/workflow-coordinator-production \
-TMPDIR="$backup_tmp" \
-  bash "$base/backup-coordinator.sh"
+# Installed owner-managed helper; no full artifact tar per deploy.
+python3 /usr/local/libexec/codepilot-coordinator-incremental-backup.py \
+  --root /opt/migration/backups/workflow-coordinator-production/incremental-v1 \
+  --container "$container"
 updated=1
 set_env_image "$image"
 recreate
@@ -200,5 +196,10 @@ if [[ "$(other_containers_snapshot)" != "$before_others" ]]; then echo "An unrel
 disable_maintenance "$generation"
 updated=0
 rm -f "$state_file"
+# Registry retains historical images. Keep all container-referenced images and
+# the saved immediate rollback image; never prune volumes or other repositories.
+if [[ -n "$registry_image" ]]; then
+  python3 /usr/local/libexec/codepilot-coordinator-image-retention.py "$image" "$old_image" || echo "Coordinator image cleanup deferred; deployment remains healthy." >&2
+fi
 echo "Production Coordinator deployed: $image"
 echo "Verified: healthz, readyz schema v3, commit label, unchanged volumes and unrelated containers, maintenance disabled."
