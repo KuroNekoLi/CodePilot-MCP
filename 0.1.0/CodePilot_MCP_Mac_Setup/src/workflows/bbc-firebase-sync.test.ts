@@ -268,3 +268,12 @@ test("Automatic categories reuse normalized names, provision deterministically, 
   assert.throws(()=>planBbcCategoryFolder([...created,row("folderName","duplicate",name),row("folderParent","duplicate","root")],uid,name,decision),/CATEGORY_TARGET_INVALID/);
   assert.throws(()=>bbcCategoryTaxonomy([...existing,row("folderName","root2","英文學習")],uid),/ROOT_INVALID/);
 });
+
+
+test("publication source metadata is optional, normalized and preserves existing values",async()=>{
+  const {publicationSourceMetadata}=await import("./bbc-firebase-sync.js");
+  const metadata=publicationSourceMetadata({source_channel_id:"UC16niRr50-MSBwiO3YDb3RA",published_at:"2026-12-06T12:00:00Z"});
+  assert.deepEqual(metadata,{sourceChannelId:"UC16niRr50-MSBwiO3YDb3RA",sourceChannelName:"BBC News",publishedAt:"2026-12-06T12:00:00.000Z",publishedAtPrecision:"estimated"});
+  assert.deepEqual(publicationSourceMetadata({published_at:"not-a-date"}),{});
+  assert.deepEqual(publicationSourceMetadata({published_at:"2026-12-08T00:00:00Z"},{publishedAt:"2026-12-06T12:00:00Z",publishedAtPrecision:"exact"}),{publishedAt:"2026-12-06T12:00:00Z",publishedAtPrecision:"exact"});
+});

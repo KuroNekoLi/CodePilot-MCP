@@ -119,7 +119,7 @@ export async function discoverRemote(config:RemoteConfig,limit:number):Promise<R
       }
       const requestId=`bbc-discover-${sweepId}-${start}-${createHash("sha256").update(JSON.stringify(listed)).digest("hex").slice(0,24)}`;
       const result=await coordinatorRequest<{jobs:Array<Record<string,unknown>>;newly_created_job_keys:string[]}>(config,`/workflows/${WORKFLOW_ID}/jobs`,{
-        method:"POST",headers:{"idempotency-key":requestId},body:JSON.stringify({discovery_sweep_id:sweepId,jobs:listed.map(x=>({job_key:x.id,title:x.title,stage:"DISCOVERY",max_attempts:4,checkpoint:{source_url:x.source_url,source_channel_id:x.source_channel_id,published_at:x.published_at}}))}),
+        method:"POST",headers:{"idempotency-key":requestId},body:JSON.stringify({discovery_sweep_id:sweepId,jobs:listed.map(x=>({job_key:x.id,title:x.title,stage:"DISCOVERY",max_attempts:4,checkpoint:{source_url:x.source_url,source_channel_id:x.source_channel_id,source_channel_name:"BBC News",published_at:x.published_at,published_at_precision:"estimated"}}))}),
       });
       listedCount+=listed.length;knownCount+=result.jobs.length;videoIds.push(...listed.map(x=>x.id));
       const created=new Set(result.newly_created_job_keys??[]),pageNew=listed.filter(x=>created.has(x.id)).map(x=>x.id);

@@ -209,6 +209,24 @@ class FirebaseOwnerClient {
 
 export type BbcFirebaseSyncResult = { video_id: string; owner_uid: string; material_id: string; uploaded: string[]; skipped: string[]; readback: Record<string, string>; firebase_sync_status: "VERIFIED" };
 
+/** Optional, source-independent metadata; never manufacture dates from publication time. */
+export function publicationSourceMetadata(checkpoint:Record<string,unknown>,prior:Record<string,unknown>={}):Record<string,string>{
+  const result:Record<string,string>={};
+  const mappings=[["sourceChannelId","source_channel_id",128],["sourceChannelName","source_channel_name",256]] as const;
+  for(const [field,source,max] of mappings){
+    const value=prior[field]??checkpoint[source];
+    if(typeof value==="string"&&value.trim()&&value.length<=max)result[field]=value;
+  }
+  if(result.sourceChannelId==="UC16niRr50-MSBwiO3YDb3RA"&&!result.sourceChannelName)result.sourceChannelName="BBC News";
+  const raw=prior.publishedAt??checkpoint.published_at;
+  if(typeof raw==="string"&&Number.isFinite(Date.parse(raw))){
+    result.publishedAt=typeof prior.publishedAt==="string"?prior.publishedAt:new Date(raw).toISOString();
+    const precision=prior.publishedAtPrecision??checkpoint.published_at_precision;
+    result.publishedAtPrecision=precision==="exact"?"exact":"estimated";
+  }
+  return result;
+}
+
 /** Shared publication core. All targets, credentials and artifact paths are explicit. */
 export async function publishBbcArtifacts(job: BbcPublicationJob, context:BbcPublicationContext): Promise<BbcFirebaseSyncResult> {
   if (job.quality_review_status !== "PASSED") throw new Error("BBC_FIREBASE_QUALITY_REVIEW_REQUIRED");
@@ -267,9 +285,15 @@ export async function publishBbcArtifacts(job: BbcPublicationJob, context:BbcPub
   const assetDocument = { schemaVersion: 1, ownerId: uid, assetId, sha256: mediaHash, byteLength: mediaBytes, mediaType, storagePath: mediaPath, opId, payloadHash };
   const assetRef = ["users", uid, "mediaAssets", assetId];
   await stage(assetRef,assetDocument,"BBC_FIREBASE_ASSET_INDEX_CONFLICT");
-  const materialDocument = { schemaVersion: 1, ownerId: uid, materialId, title: job.title, audioAssetId: assetId, assetSha256: mediaHash, byteLength: mediaBytes, mediaType, storagePath: mediaPath, opId, payloadHash, status: "cloudReady" };
   const materialRef = ["users", uid, "materials", materialId];
-  await stage(materialRef,materialDocument,"BBC_FIREBASE_MATERIAL_INDEX_CONFLICT");
+  const priorMaterial = await client.readDoc(materialRef);
+  const sourceMetadata = publicationSourceMetadata(checkpoint, priorMaterial?.fields);
+  const materialDocument = { schemaVersion: 1, ownerId: uid, materialId, title: job.title, audioAssetId: assetId, assetSha256: mediaHash, byteLength: mediaBytes, mediaType, storagePath: mediaPath, opId, payloadHash, status: "cloudReady", ...sourceMetadata };
+  // Existing published metadata is authoritative; allow missing optional fields
+  // to be filled under the same updateTime precondition as the material index.
+  const sourceKeys = new Set(["publishedAt","publishedAtPrecision","sourceChannelId","sourceChannelName"]);
+  if(priorMaterial&&Object.entries(materialDocument).some(([key,value])=>!["opId","payloadHash"].includes(key)&&!(sourceKeys.has(key)&&priorMaterial.fields[key]===undefined)&&priorMaterial.fields[key]!==value))throw new Error("BBC_FIREBASE_MATERIAL_INDEX_CONFLICT");
+  if(!priorMaterial||Object.entries(materialDocument).some(([key,value])=>priorMaterial.fields[key]!==value))writes.push({path:materialRef,fields:materialDocument,previous:priorMaterial});
   // Include the unique identity in the same atomic commit as the material
   // and generation marker. Admin credentials bypass Rules, so the explicit
   // updateTime / exists:false precondition is mandatory even on retries.
