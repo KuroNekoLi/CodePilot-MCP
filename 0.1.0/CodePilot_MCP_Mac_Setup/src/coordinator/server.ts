@@ -180,7 +180,7 @@ export function selectPublicationArtifactByRole(rows:Array<Record<string,any>>,r
   if(unique.size!==1)throw new Error(unique.size?"COORDINATOR_PUBLICATION_ARTIFACT_AMBIGUOUS":"COORDINATOR_PUBLICATION_ARTIFACT_MISSING");
   return [...unique.values()][0]!;
 }
-async function executePublication(db:ReturnType<typeof openCoordinatorDatabase>,row:PublicationRow,owner:string,artifactRoot:string,options:NonNullable<CoordinatorServerOptions["firebasePublisher"]>,testHooks:CoordinatorServerOptions["publisherTestHooks"]){
+async function executePublication(db:ReturnType<typeof openCoordinatorDatabase>,row:PublicationRow,owner:string,artifactRoot:string,maxArtifactBytes:number,options:NonNullable<CoordinatorServerOptions["firebasePublisher"]>,testHooks:CoordinatorServerOptions["publisherTestHooks"]){
   let tempRoot="",ownershipLost=false;
   const leaseTimer=setInterval(()=>{try{renewPublicationOwnership(db,row.publication_id,owner);}catch{ownershipLost=true;}},30_000);
   try{
@@ -199,7 +199,7 @@ async function executePublication(db:ReturnType<typeof openCoordinatorDatabase>,
     const videoId=bbcVideoId(job.job_key)??job.job_key;
     if(!/^[A-Za-z0-9_-]{6,20}$/.test(videoId))throw new Error("COORDINATOR_VIDEO_ID_INVALID");
     if(job.title.trim().length>80)throw new Error("COORDINATOR_PUBLICATION_TITLE_TOO_LONG_FOR_ELP_LIBRARY_INDEX");
-    for(const ref of [mediaRef,subtitleRef,learningRef]){const path=artifactPath(artifactRoot,String(ref.sha256)).path,size=await verifyStoredArtifact(path,String(ref.sha256),20*1024*1024);if(size!==Number(ref.size_bytes))throw new Error("COORDINATOR_ARTIFACT_SIZE_MISMATCH");}
+    for(const ref of [mediaRef,subtitleRef,learningRef]){const path=artifactPath(artifactRoot,String(ref.sha256)).path,size=await verifyStoredArtifact(path,String(ref.sha256),maxArtifactBytes);if(size!==Number(ref.size_bytes))throw new Error("COORDINATOR_ARTIFACT_SIZE_MISMATCH");}
     tempRoot=await mkdtemp(join(tmpdir(),"coordinator-publish-"));
     const mediaPath=join(tempRoot,`[${videoId}].m4a`),subtitlePath=join(tempRoot,`[${videoId}].srt`),learningPath=join(tempRoot,`[${videoId}].learning.json`);
     copyFileSync(artifactPath(artifactRoot,String(mediaRef.sha256)).path,mediaPath);copyFileSync(artifactPath(artifactRoot,String(subtitleRef.sha256)).path,subtitlePath);copyFileSync(artifactPath(artifactRoot,String(learningRef.sha256)).path,learningPath);
@@ -449,7 +449,7 @@ export function createCoordinatorServer(options:CoordinatorServerOptions):Server
   let publisherBusy=false,publisherStopping=false,databaseClosed=false;
   const publisherPump=async()=>{
     if(!options.firebasePublisher||publisherBusy||publisherStopping)return;publisherBusy=true;
-    try{if(!publisherStopping){const row=claimPublication(db,publisherOwner);if(row)await executePublication(db,row,publisherOwner,artifactRoot,options.firebasePublisher,options.publisherTestHooks);}}
+    try{if(!publisherStopping){const row=claimPublication(db,publisherOwner);if(row)await executePublication(db,row,publisherOwner,artifactRoot,maxArtifactBytes,options.firebasePublisher,options.publisherTestHooks);}}
     catch(error){console.error(JSON.stringify({event:"coordinator_publisher_loop_failed",error_code:error instanceof Error?error.message:"COORDINATOR_PUBLISHER_LOOP_FAILED"}));}
     finally{publisherBusy=false;if(publisherStopping&&!databaseClosed){databaseClosed=true;db.close();}}
   };

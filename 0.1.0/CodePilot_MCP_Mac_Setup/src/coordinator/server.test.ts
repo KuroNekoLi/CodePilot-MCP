@@ -7,6 +7,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { createCoordinatorServer, selectPublicationArtifactByRole } from "./server.js";
+import { coordinatorPublicationManifestHash } from "./server.js";
+import { hashCanonical } from "./store.js";
 import { uploadArtifactRemote, downloadArtifactRemote } from "./bbc-client.js";
 
 const ADMIN="a".repeat(48);
@@ -336,4 +338,49 @@ test("Recovery API grants exact held job only and allows fenced artifact readbac
     assert.equal(list.body.jobs.find((job:any)=>job.job_id===held.job_id).status,"REVIEW_REQUIRED");
     assert.equal(list.body.jobs.find((job:any)=>job.job_key==="recovery-video-2").status,"PENDING");
   }finally{await f.close();}
+});
+
+test("Publisher reuses the configured artifact ceiling instead of the old 20 MiB ceiling",async()=>{
+  const root=mkdtempSync(join(tmpdir(),"coordinator-publisher-size-"));
+  // An intentionally invalid empty subtitle stops at the downstream file gate,
+  // before ffmpeg or any Firebase network calls. This isolates the Coordinator size gate.
+  const server=createCoordinatorServer({databasePath:join(root,"state.sqlite3"),artifactDirectory:join(root,"artifacts"),adminToken:ADMIN,
+    maxArtifactBytes:32*1024*1024,
+    firebasePublisher:{target:{project:"demo-size-test",bucket:"demo-size-test.appspot.com",uid:"size-test",firestoreBase:"http://127.0.0.1:1/",storageBase:"http://127.0.0.1:1/",storageUploadBase:"http://127.0.0.1:1/"},publisherId:"size-test",credentialProvider:()=>"test-only"}});
+  await new Promise<void>(resolve=>server.listen(0,"127.0.0.1",resolve));
+  const address=server.address();assert.ok(address&&typeof address!=="string");
+  const base="http://127.0.0.1:"+address.port;
+  try{
+    const workflowId="bbc-pipeline-v1";
+    assert.equal((await json(base,"/api/v1/admin/workflows",admin("POST",{workflow_id:workflowId,version:"1",stages:[{id:"DISCOVERY"},{id:"FIREBASE_SYNCHRONIZATION"}]}))).response.status,201);
+    const identity={worker_id:"publisher-size-worker",device_id:"device-size",runtime_id:"codepilot",session_id:"session-size",instance_id:"instance-size",platform:"win32",capabilities:["bbc.pipeline"]};
+    const enrolled=await json(base,"/api/v1/admin/workers",{...admin("POST",identity),headers:{...admin("POST",identity).headers,"idempotency-key":"publisher-size-worker"}});
+    assert.equal(enrolled.response.status,201);const token=enrolled.body.token as string;
+    const jobKey="DemoSize001",title="Synthetic publication size regression";
+    const seeded=await json(base,"/api/v1/workflows/"+workflowId+"/jobs",worker(token,"POST",{jobs:[{job_key:jobKey,title}]},{"idempotency-key":"size-seed"}));assert.equal(seeded.response.status,200);
+    const first=await json(base,"/api/v1/workflows/"+workflowId+"/jobs/claim",worker(token,"POST",{lease_ms:120_000},{"idempotency-key":"size-first"}));assert.equal(first.response.status,200);
+    const initial=first.body.job;
+    const advanced=await json(base,"/api/v1/jobs/"+initial.job_id+"/checkpoint",worker(token,"PUT",{fencing_token:initial.fencing_token,stage:"DISCOVERY",status:"PENDING"}));assert.equal(advanced.response.status,200);
+    const claimed=await json(base,"/api/v1/workflows/"+workflowId+"/jobs/claim",worker(token,"POST",{lease_ms:120_000},{"idempotency-key":"size-claim"}));assert.equal(claimed.response.status,200);const job=claimed.body.job;
+    const rows:Array<{artifact_type:string;sha256:string;size_bytes:number;stage:string;dependency_hash:null}>=[];
+    for(const [type,bytes] of [["media",Buffer.alloc(21*1024*1024,7)],["bilingual_srt",Buffer.alloc(0)],["learning_content",Buffer.from("{}")]] as const){
+      const sha=createHash("sha256").update(bytes).digest("hex");
+      const put=await fetch(base+"/api/v1/jobs/"+job.job_id+"/artifacts/"+sha+"/content",{method:"PUT",headers:{authorization:"Bearer "+token,"x-fencing-token":String(job.fencing_token)},body:bytes});
+      assert.equal(put.status,201,type);
+      const reg=await json(base,"/api/v1/jobs/"+job.job_id+"/artifacts",worker(token,"POST",{fencing_token:job.fencing_token,sha256:sha,size_bytes:bytes.length,artifact_type:type}));assert.equal(reg.response.status,201,type);
+      rows.push({artifact_type:type,sha256:sha,size_bytes:bytes.length,stage:job.stage,dependency_hash:null});
+    }
+    const manifest=coordinatorPublicationManifestHash({job_id:job.job_id,job_key:jobKey,title,checkpoint:{}},rows);
+    const quality={quality_review_status:"PASSED",quality_gate:{subtitle_reviewed:true,learning_reviewed:true,content_validation:true}};
+    const receipt=await json(base,"/api/v1/jobs/"+job.job_id+"/quality-receipts",worker(token,"POST",{fencing_token:job.fencing_token,receipt_type:"firebase_publication_quality",receipt_sha256:hashCanonical(quality),dependency_hash:manifest,validator_version:"synthetic-size-test",payload:quality}));assert.equal(receipt.response.status,201);
+    const prepared=await json(base,"/api/v1/jobs/"+job.job_id+"/publications/prepare",worker(token,"POST",{fencing_token:job.fencing_token,idempotency_key:"size-publication",manifest_hash:manifest},{"idempotency-key":"size-publication"}));assert.equal(prepared.response.status,202);
+    let publication:any;
+    for(let i=0;i<80;i++){
+      publication=(await json(base,"/api/v1/admin/publications/"+prepared.body.publication_id,admin("GET"))).body.publication;
+      if(publication?.last_error_code)break;
+      await delay(50);
+    }
+    assert.equal(publication?.last_error_code,"BBC_FIREBASE_ARTIFACT_FILE_INVALID","21 MiB media must reach the downstream subtitle gate, not fail the old 20 MiB stored-artifact check");
+    assert.equal(publication?.state,"PERMANENT_FAILURE");
+  }finally{await new Promise<void>(resolve=>server.close(()=>resolve()));rmSync(root,{recursive:true,force:true});}
 });
