@@ -275,7 +275,24 @@ test("BBC compatibility CSV preserves the seven legacy columns without claiming 
   const f=fixture();try{
     const workflow={workflow_id:"bbc-pipeline-v1",version:"1.0.0",stages:[{id:"DISCOVERY",completion_artifacts:[],completion_receipts:[]}]};registerWorkflow(f.db,workflow,NOW);
     createJobs(f.db,workflow.workflow_id,[{job_key:"bbc-video-compat",title:"Compatibility row",checkpoint:{source_url:"https://example.test/video",migration_provenance:{legacy_video_id:"video-compat",legacy_status:"FIREBASE_VERIFIED",reconciliation_required:true,legacy_csv_row:{index:"7",video_id:"video-compat",url:"https://example.test/video",audio:"legacy-artifact://media/sha256/abc",subtitle:"legacy-artifact://subtitle/sha256/def",status:"FIREBASE_VERIFIED",notes:"historical note"}}}}],NOW);
-    const csv=exportProgressCsv(f.db,workflow.workflow_id);assert.equal(csv.split("\r\n")[0],'"index","video_id","url","audio","subtitle","status","notes"');assert.match(csv,/"7","video-compat","https:\/\/example\.test\/video","legacy-artifact:\/\/media\/sha256\/abc","legacy-artifact:\/\/subtitle\/sha256\/def","RECONCILIATION_REQUIRED","historical note; historical_status=FIREBASE_VERIFIED; coordinator=reconciliation_required"/);
+    const csv=exportProgressCsv(f.db,workflow.workflow_id);assert.equal(csv.split("\r\n")[0],'"index","video_id","url","audio","subtitle","status","notes"');assert.match(csv,/"7","video-compat","https:\/\/example\.test\/video","legacy-artifact:\/\/media\/sha256\/abc","legacy-artifact:\/\/subtitle\/sha256\/def","RECONCILIATION_REQUIRED","historical note; historical_status=FIREBASE_VERIFIED; coordinator=reconciliation_required; coordinator_status=PENDING"/);
+  }finally{f.close();}
+});
+
+test("BBC CSV uses current status and preserves legacy audit notes",()=>{
+  const f=fixture();try{
+    registerWorkflow(f.db,BBC_COORDINATOR_WORKFLOW,NOW);
+    const statuses=["COMPLETED","FAILED","REVIEW_REQUIRED","RUNNING","RETRYABLE","PENDING","BLOCKED","CANCELLED"];
+    for(const [i,status] of statuses.entries()){
+      const id="csvtest"+i,legacy=status==="COMPLETED"?"FULL_TEXT_REVIEW_AUDIO_PENDING":"FIREBASE_VERIFIED";
+      createJobs(f.db,BBC_COORDINATOR_WORKFLOW.workflow_id,[{job_key:id,title:id,checkpoint:{migration_provenance:{legacy_video_id:id,legacy_csv_row:{status:legacy,notes:'quoted "note", comma'},reconciliation_required:false}}}],NOW);
+      f.db.prepare("UPDATE coordinator_jobs SET status=? WHERE workflow_id=? AND job_key=?").run(status,BBC_COORDINATOR_WORKFLOW.workflow_id,id);
+      const csv=exportProgressCsv(f.db,BBC_COORDINATOR_WORKFLOW.workflow_id);
+      const line=csv.split("\r\n").find(l=>l.includes(`,"${id}",`));
+      assert.ok(line?.includes(`,"${status}","quoted ""note"", comma; historical_status=${legacy}"`),line);
+    }
+    createJobs(f.db,BBC_COORDINATOR_WORKFLOW.workflow_id,[{job_key:"csvnew01",title:"New video"}],NOW);
+    assert.match(exportProgressCsv(f.db,BBC_COORDINATOR_WORKFLOW.workflow_id),/,"csvnew01","","","","PENDING",""/);
   }finally{f.close();}
 });
 

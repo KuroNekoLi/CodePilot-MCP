@@ -901,23 +901,28 @@ export function idempotent<T>(db: Database.Database, scope: string, key: string,
 export function exportProgressCsv(db: Database.Database, workflowId: string) {
   return db.transaction(()=>{
     workflow(db,workflowId);
-    const jobs=[] as CoordinatorJob[];for(let offset=0;;offset+=500){const batch=listJobs(db,{workflow_id:workflowId,limit:500,offset});jobs.push(...batch);if(batch.length<500)break;}
+    // One ordered scan avoids repeated OFFSET scans and retaining all checkpoints.
+    const jobs=db.prepare("SELECT * FROM coordinator_jobs WHERE workflow_id=? ORDER BY updated_at_ms DESC,job_id ASC").iterate(workflowId);
     const field=(value:unknown)=>`"${String(value??"").replace(/"/g,'""')}"`;
     if(workflowId==="bbc-pipeline-v1"){
       const header=["index","video_id","url","audio","subtitle","status","notes"];
-      const rows=jobs.map((job,index)=>{
+      const rows=Array.from(jobs,(row,index)=>{
+        const job=decodeJob(row as Record<string,unknown>);
         const provenance=job.checkpoint.migration_provenance&&typeof job.checkpoint.migration_provenance==="object"?job.checkpoint.migration_provenance as Record<string,any>:null;
         const legacy=provenance?.legacy_csv_row&&typeof provenance.legacy_csv_row==="object"?provenance.legacy_csv_row as Record<string,unknown>:{};
         const artifact=(type:string)=>String(provenance?.historical_artifact_metadata?.find((item:any)=>item.type===type)?.sha256??"");
         const subtitleRef=artifact("subtitle"),mediaRef=artifact("media");
         const legacyStatus=String(legacy.status??provenance?.legacy_status??"");
-        const notes=[String(legacy.notes??""),...(provenance?.reconciliation_required?[`historical_status=${legacyStatus||"unknown"}; coordinator=reconciliation_required`]:[])].filter(Boolean).join("; ");
-        return [legacy.index??index+1,provenance?.legacy_video_id??(bbcVideoId(job.job_key)??job.job_key.replace(/^bbc-/,"")),legacy.url??job.checkpoint.source_url??"",legacy.audio??(mediaRef?`legacy-artifact://media/sha256/${mediaRef}`:""),legacy.subtitle??(subtitleRef?`legacy-artifact://subtitle/sha256/${subtitleRef}`:""),provenance?.reconciliation_required?"RECONCILIATION_REQUIRED":legacyStatus||job.status,notes].map(field).join(",");
+        // Historical state is provenance, never evidence of current completion.
+        const reconciliationRequired=job.checkpoint.reconciliation_required===true||provenance?.reconciliation_required===true;
+        const status=job.status!=="COMPLETED"&&reconciliationRequired?"RECONCILIATION_REQUIRED":job.status;
+        const notes=[String(legacy.notes??""),...(legacyStatus||reconciliationRequired?[`historical_status=${legacyStatus||"unknown"}`]:[]),...(reconciliationRequired?["coordinator=reconciliation_required",`coordinator_status=${job.status}`]:[])].filter(Boolean).join("; ");
+        return [legacy.index??index+1,provenance?.legacy_video_id??(bbcVideoId(job.job_key)??job.job_key.replace(/^bbc-/,"")),legacy.url??job.checkpoint.source_url??"",legacy.audio??(mediaRef?`legacy-artifact://media/sha256/${mediaRef}`:""),legacy.subtitle??(subtitleRef?`legacy-artifact://subtitle/sha256/${subtitleRef}`:""),status,notes].map(field).join(",");
       });
       return [header.map(field).join(","),...rows].join("\r\n")+"\r\n";
     }
     const header=["job_id","job_key","title","stage","status","attempt","worker_id","lease_until_ms","updated_at_ms"];
-    return [header.map(field).join(","),...jobs.map(job=>[job.job_id,job.job_key,job.title,job.stage,job.status,job.attempt,job.lease_owner,job.lease_until_ms,job.updated_at_ms].map(field).join(","))].join("\r\n")+"\r\n";
+    return [header.map(field).join(","),...Array.from(jobs,row=>{const job=row as CoordinatorJob;return [job.job_id,job.job_key,job.title,job.stage,job.status,job.attempt,job.lease_owner,job.lease_until_ms,job.updated_at_ms].map(field).join(",");})].join("\r\n")+"\r\n";
   })();
 }
 
