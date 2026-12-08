@@ -266,6 +266,15 @@ test('secret review distinguishes credential literals from source references and
  blocked(availability+' '+literal(pw,opaque),dartSource);
  blocked('  '+pw+': entered.'+pw+' + '+JSON.stringify(opaque)+',',dartSource);
  blocked(namedArgument,src);
+ const storageDart='lib/features/sync/data/firebase_storage_objects.dart';
+ const firebaseHeader=(expression:string)=>"    headers: {'"+auth+"': "+expression+"},";
+ const interpolated="'Firebase "+'$'+"token'";
+ allowed(firebaseHeader(interpolated),storageDart);
+ blocked(firebaseHeader(interpolated),dartSource);
+ blocked(firebaseHeader("'Firebase "+opaque+"'"),storageDart);
+ blocked(firebaseHeader("'Firebase "+String.fromCharCode(92)+'$'+"token'"),storageDart);
+ blocked(firebaseHeader(interpolated+' + '+JSON.stringify(opaque)),storageDart);
+ blocked(firebaseHeader(interpolated)+'\n'+literal(pw,opaque),storageDart);
  const emulatorRules='test/firebase/rules.test.cjs';
  const contextName='ordinary'+pw[0]!.toUpperCase()+pw.slice(1);
  const contextCall='const '+contextName+' = environment.authenticatedContext('+JSON.stringify('ordinary-password')+', {\n';

@@ -89,6 +89,13 @@ function scanContent(raw:string,path:string){
    const matched=m[0];
    if(!quoted&&/:[ \t]*\r?\n[ \t]+$/.test(matched)&&/^[\w.-]+\s*:(?:[ \t]|$)/.test(rest))continue;
    if(quoted){
+    // A Dart interpolated Firebase authorization header is a runtime reference.
+    // Match the reviewed source location and complete expression, not escaped
+    // dollar signs, concatenation, arbitrary literals or other header schemes.
+    if(pattern===assignment&&value==='Firebase $'+'token'&&
+       /(?:^|\/)lib\/features\/sync\/data\/firebase_storage_objects\.dart$/.test(path.replaceAll('\\','/'))&&
+       /^\s*headers:\s*\{['"]Authorization['"]:\s*$/.test(text.slice(text.lastIndexOf('\n',m.index!)+1,at))&&
+       /^'Firebase \$token'\},[ \t]*(?:\r?\n|$)/.test(rest))continue;
     if(code&&text[at]===String.fromCharCode(96)&&/^\{\{\$\{[A-Za-z_][\w$]*\}\}\}$/.test(value))continue;
     // This exact BFF provenance label describes where a value comes from, not its value.
     if(code&&value==='CTBCInterceptor → sessionStorage → CustomPropertyService runtime JSON'&&/caller_header_evidence\s*:\s*\{\s*authorization\s*:\s*$/.test(text.slice(Math.max(0,m.index!-100),at)))continue;
