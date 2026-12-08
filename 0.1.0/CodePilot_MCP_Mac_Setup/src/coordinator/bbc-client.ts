@@ -1,3 +1,4 @@
+import { BBC_CHANNEL_ID, BBC_RETENTION_MS, isRecentBbcDiscovery } from "./bbc-retention.js";
 import { bbcVideoId } from "./job-key.js";
 import { validateAgentSlot, type WorkerPoolSnapshot } from "./worker-pool.js";
 import { execFileSync } from "node:child_process";
@@ -61,18 +62,19 @@ export async function coordinatorRequest<T>(config: RemoteConfig, path: string, 
   } finally { clearTimeout(timer); }
 }
 
-type MetadataEntry={id:string;title:string;source_url:string;published_at?:string};
+type MetadataEntry={id:string;title:string;source_url:string;published_at?:string;source_channel_id:string};
 function metadata(limit: number,start=1): {entries:MetadataEntry[];raw_count:number} {
-  let payload: {entries?:Array<{id?:string;title?:string;timestamp?:number}>};
+  let payload: {channel_id?:string;entries?:Array<{id?:string;title?:string;timestamp?:number|null}>};
   try {
-    const output = execFileSync(process.env.YT_DLP_PATH ?? "yt-dlp", ["--flat-playlist","--dump-single-json","--playlist-start",String(start),"--playlist-end",String(start+limit-1),"--no-warnings","https://www.youtube.com/@BBCNews/videos"],
+    const output = execFileSync(process.env.YT_DLP_PATH ?? "yt-dlp", ["--flat-playlist","--extractor-args","youtubetab:approximate_date","--dump-single-json","--playlist-start",String(start),"--playlist-end",String(start+limit-1),"--no-warnings","https://www.youtube.com/@BBCNews/videos"],
       {encoding:"utf8",timeout:120_000,maxBuffer:32*1024*1024,windowsHide:true,stdio:["ignore","pipe","pipe"]});
     payload = JSON.parse(output);
   } catch { throw new Error("BBC_DISCOVERY_SOURCE_UNAVAILABLE"); }
+  if(payload.channel_id!==BBC_CHANNEL_ID)throw new Error("BBC_DISCOVERY_CHANNEL_MISMATCH");
   const rawEntries=payload.entries??[];
   const entries=rawEntries.filter((x):x is typeof x&{id:string}=>/^[A-Za-z0-9_-]{11}$/.test(x.id??"")).map(x=>({
     id:x.id,title:(x.title?.trim()||`BBC News ${x.id}`).slice(0,500),source_url:`https://www.youtube.com/watch?v=${x.id}`,
-    ...(x.timestamp?{published_at:new Date(x.timestamp*1000).toISOString()}:{}),
+    source_channel_id:BBC_CHANNEL_ID,...(x.timestamp?{published_at:new Date(x.timestamp*1000).toISOString()}:{}),
   }));
   return {entries,raw_count:rawEntries.length};
 }
@@ -102,30 +104,35 @@ export async function discoverRemote(config:RemoteConfig,limit:number):Promise<R
   let listedCount=0,rawCount=0,knownCount=0,ignoredCount=0,scanComplete=false,phase=sweep.phase;
   try{
     let start=1;
+    const now=Date.now(),cutoff=now-BBC_RETENTION_MS;
     while(true){
       await renewDiscoverySweep(config,sweepId);
-      const page=metadata(limit,start),listed=page.entries,ignoredPage=page.raw_count-listed.length;
+      const page=metadata(limit,start),listed=page.entries.filter(x=>isRecentBbcDiscovery(x,now)),ignoredPage=page.raw_count-listed.length;
+      const oldBoundary=page.entries.length===page.raw_count&&page.raw_count>0&&page.entries.every(x=>x.published_at&&Date.parse(x.published_at)<cutoff-86400000);
       rawCount+=page.raw_count;ignoredCount+=ignoredPage;
       if(page.raw_count===0){scanComplete=true;break;}
       if(!listed.length){
-        if(page.raw_count<limit){scanComplete=true;break;}
+        if(oldBoundary&&rawCount>=100){scanComplete=true;break;}
+        if(page.raw_count<limit)break;
+        if(rawCount>=500)break;
         start+=page.raw_count;continue;
       }
       const requestId=`bbc-discover-${sweepId}-${start}-${createHash("sha256").update(JSON.stringify(listed)).digest("hex").slice(0,24)}`;
       const result=await coordinatorRequest<{jobs:Array<Record<string,unknown>>;newly_created_job_keys:string[]}>(config,`/workflows/${WORKFLOW_ID}/jobs`,{
-        method:"POST",headers:{"idempotency-key":requestId},body:JSON.stringify({discovery_sweep_id:sweepId,jobs:listed.map(x=>({job_key:x.id,title:x.title,stage:"DISCOVERY",max_attempts:4,checkpoint:{source_url:x.source_url,...(x.published_at?{published_at:x.published_at}:{})}}))}),
+        method:"POST",headers:{"idempotency-key":requestId},body:JSON.stringify({discovery_sweep_id:sweepId,jobs:listed.map(x=>({job_key:x.id,title:x.title,stage:"DISCOVERY",max_attempts:4,checkpoint:{source_url:x.source_url,source_channel_id:x.source_channel_id,published_at:x.published_at}}))}),
       });
       listedCount+=listed.length;knownCount+=result.jobs.length;videoIds.push(...listed.map(x=>x.id));
       const created=new Set(result.newly_created_job_keys??[]),pageNew=listed.filter(x=>created.has(x.id)).map(x=>x.id);
       newVideoIds.push(...pageNew);
-      if((pageNew.length===0&&ignoredPage===0)||page.raw_count<limit){scanComplete=true;break;}
+      if(oldBoundary&&rawCount>=100){scanComplete=true;break;}
+      if(page.raw_count<limit||rawCount>=500)break;
       start+=page.raw_count;
     }
   }finally{
     const finished=await finishDiscoverySweep(config,sweepId,scanComplete);phase=finished.phase;
   }
   return {listed:listedCount,raw_count:rawCount,ignored_entry_count:ignoredCount,created_or_known:knownCount,newly_created_count:newVideoIds.length,new_video_ids:newVideoIds,scanned_video_ids:videoIds,
-    scan_complete:scanComplete,source:"yt-dlp newest-first flat playlist metadata; no media downloaded",authority:"vps-coordinator",phase};
+    scan_complete:scanComplete,source:"yt-dlp newest-first channel metadata; rolling 168h estimated dates; no media downloaded",authority:"vps-coordinator",phase};
 }
 
 async function requireRemotePool(config:RemoteConfig) {

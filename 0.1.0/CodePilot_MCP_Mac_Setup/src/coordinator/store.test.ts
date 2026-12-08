@@ -1,3 +1,4 @@
+import { beginBbcDiscoverySweep,finishBbcDiscoverySweep } from "./store.js";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -546,5 +547,33 @@ test("Permanent category failure permits a new fenced publication generation wit
     const history=f.db.prepare("SELECT state,manifest_hash,publication_generation,last_error_code FROM coordinator_publications WHERE job_id=? ORDER BY publication_generation").all(job.job_id);
     assert.deepEqual(history,[{state:"PERMANENT_FAILURE",manifest_hash:manifest,publication_generation:1,last_error_code:"BBC_FIREBASE_CATEGORY_TARGET_INVALID"},{state:"REQUESTED",manifest_hash:manifest,publication_generation:2,last_error_code:null}]);
     assert.equal(preparePublication(f.db,job.job_id,lease,input,NOW+10).publication_id,second.publication_id);
+  }finally{f.close();}
+});
+
+test("BBC rolling retention filters old and unknown public jobs and reopens BACKLOG",()=>{
+  const f=fixture();try{
+    const flow=BBC_COORDINATOR_WORKFLOW.workflow_id;
+    registerWorkflow(f.db,BBC_COORDINATOR_WORKFLOW,NOW);
+    issueWorker(f.db,worker("rolling",["bbc.pipeline"]),NOW);
+    const fresh={source_channel_id:"UC16niRr50-MSBwiO3YDb3RA",published_at:new Date(NOW-1000).toISOString()};
+    const old={...fresh,published_at:new Date(NOW-168*3600000-1).toISOString()};
+    const boundary={...fresh,published_at:new Date(NOW-168*3600000).toISOString()};
+    const result=createJobs(f.db,flow,[
+      {job_key:"Recent00001",title:"recent",checkpoint:fresh},
+      {job_key:"Old00000001",title:"old",checkpoint:old},
+      {job_key:"Unknown0001",title:"unknown"},
+      {job_key:"Foreign0001",title:"foreign",checkpoint:{...fresh,source_channel_id:"other"}},
+      {job_key:"Boundary001",title:"boundary",checkpoint:boundary},
+    ],NOW,undefined,true);
+    assert.deepEqual(result.newly_created_job_keys,["Recent00001","Boundary001"]);
+    f.db.prepare("INSERT INTO coordinator_bbc_deferred_jobs(job_id) SELECT job_id FROM coordinator_jobs WHERE workflow_id=?").run(flow);
+    f.db.prepare("UPDATE coordinator_bbc_batch_state SET phase='BACKLOG' WHERE id=1").run();
+    assert.equal(claimNextJob(f.db,"rolling",flow,300000,NOW),null);
+    const sweep=beginBbcDiscoverySweep(f.db,"rolling",1,NOW);
+    assert.equal(sweep.acquired,true);assert.ok(sweep.sweep_id);
+    const added=createJobs(f.db,flow,[{job_key:"Recent00001",title:"recent",checkpoint:fresh}],NOW,{sweep_id:sweep.sweep_id,worker_id:"rolling",agent_slot:1},true);
+    assert.equal(added.newly_created_job_keys.length,0);
+    finishBbcDiscoverySweep(f.db,"rolling",1,sweep.sweep_id,true,NOW);
+    assert.equal(claimNextJob(f.db,"rolling",flow,300000,NOW)?.job_key,"Recent00001");
   }finally{f.close();}
 });

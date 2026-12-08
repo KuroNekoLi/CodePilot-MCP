@@ -28,7 +28,11 @@ async function fixture(maxArtifactBytes=20*1024*1024,maxArtifactStorageBytes=102
 }
 async function json(base:string,path:string,init:RequestInit={}){const response=await fetch(`${base}${path}`,init);return {response,body:await response.json() as any};}
 const admin=(method:string,body?:unknown)=>({method,headers:{"x-coordinator-admin-token":ADMIN,...(body?{"content-type":"application/json"}:{})},...(body?{body:JSON.stringify(body)}:{})});
-const worker=(token:string,method:string,body?:unknown,headers:Record<string,string>={})=>({method,headers:{authorization:`Bearer ${token}`,...(body?{"content-type":"application/json"}:{}),...headers},...(body?{body:JSON.stringify(body)}:{})});
+function seedDiscoveryMetadata(body:unknown):unknown{
+  if(!body||typeof body!=="object"||!("jobs" in body)||!Array.isArray(body.jobs))return body;
+  return {...body,jobs:body.jobs.map(job=>({...job,checkpoint:{source_channel_id:"UC16niRr50-MSBwiO3YDb3RA",published_at:new Date().toISOString(),...job.checkpoint}}))};
+}
+const worker=(token:string,method:string,body?:unknown,headers:Record<string,string>={})=>({method,headers:{authorization:`Bearer ${token}`,...(body?{"content-type":"application/json"}:{}),...headers},...(body?{body:JSON.stringify(seedDiscoveryMetadata(body))}:{})});
 
 test("publisher resolves a revised artifact from the current Coordinator checkpoint",()=>{
   const old={artifact_type:"bilingual_srt",sha256:"a".repeat(64)},current={artifact_type:"bilingual_srt",sha256:"b".repeat(64)};

@@ -1,3 +1,4 @@
+import { isRecentBbcDiscovery } from "./bbc-retention.js";
 import { BBC_PUBLICATION_MAX_TITLE_LENGTH } from "../workflows/bbc-publication-limits.js";
 import { BBC_WORKER_POOL, poolSlotAvailable, saturatedPoolStages, validateAgentSlot, type LiveAgentLease, type WorkerPoolSnapshot } from "./worker-pool.js";
 import { JOB_KEY_PATTERN, bbcVideoId } from "./job-key.js";
@@ -414,10 +415,10 @@ export function createJobs(db: Database.Database, workflowId: string, items: Arr
   const tx = db.transaction(() => {
     if(workflowId===BBC_WORKFLOW_ID){
       const state=db.prepare("SELECT phase,discovery_sweep_id,discovery_worker_id,discovery_agent_slot,discovery_lease_until_ms FROM coordinator_bbc_batch_state WHERE id=1").get() as {phase:string;discovery_sweep_id:string|null;discovery_worker_id:string|null;discovery_agent_slot:number|null;discovery_lease_until_ms:number|null};
-      if(state.phase==="DRAIN_STARTED_AND_NEW"&&discoverySweep){
+      if(discoverySweep){
         if(state.discovery_sweep_id!==discoverySweep.sweep_id||state.discovery_worker_id!==discoverySweep.worker_id||state.discovery_agent_slot!==discoverySweep.agent_slot||!state.discovery_lease_until_ms||state.discovery_lease_until_ms<=now)throw new Error("COORDINATOR_BBC_DISCOVERY_SWEEP_LOST");
       }
-      if(state.phase==="DRAIN_STARTED_AND_NEW"&&state.discovery_sweep_id&&state.discovery_lease_until_ms&&state.discovery_lease_until_ms>now&&requireSweepForNewDuringDrain&&!discoverySweep)
+      if(state.discovery_sweep_id&&state.discovery_lease_until_ms&&state.discovery_lease_until_ms>now&&requireSweepForNewDuringDrain&&!discoverySweep)
         throw new Error("COORDINATOR_BBC_DISCOVERY_SWEEP_REQUIRED");
     }
     for (const item of items) {
@@ -430,9 +431,17 @@ export function createJobs(db: Database.Database, workflowId: string, items: Arr
       if(workflowId===BBC_WORKFLOW_ID){
         if(videoId){
           const alias=db.prepare("SELECT * FROM coordinator_jobs WHERE workflow_id=? AND job_key IN (?,?) LIMIT 1").get(workflowId,videoId,`bbc-${videoId}`) as Record<string,unknown>|undefined;
-          if(alias){rows.push(decodeJob(alias));continue;}
+          if(alias){
+            // A recent, verified channel listing reactivates a formerly deferred item.
+            if(requireSweepForNewDuringDrain&&isRecentBbcDiscovery(item.checkpoint,now)){
+              db.prepare("DELETE FROM coordinator_bbc_deferred_jobs WHERE job_id=?").run(alias.job_id);
+            }
+            rows.push(decodeJob(alias));continue;
+          }
         }
       }
+      // The public BBC creation path must never recreate historical/undated jobs.
+      if(workflowId===BBC_WORKFLOW_ID&&requireSweepForNewDuringDrain&&!isRecentBbcDiscovery(item.checkpoint,now))continue;
       const stageDefinition = definition.stages.find(x=>x.id===stage)!;
       const jobId = randomUUID();
       const result = insert.run(jobId,workflowId,jobKey,item.title,stage,item.priority??0,item.max_attempts??4,
@@ -477,15 +486,13 @@ export function beginBbcDiscoverySweep(db:Database.Database,workerId:string,agen
   return db.transaction(()=>{
     if(Number((db.prepare("SELECT enabled FROM coordinator_maintenance WHERE id=1").get() as {enabled:number}).enabled)===1)throw new Error("COORDINATOR_MAINTENANCE_DRAINING");
     const row=db.prepare("SELECT phase,discovery_sweep_id,discovery_lease_until_ms FROM coordinator_bbc_batch_state WHERE id=1").get() as {phase:string;discovery_sweep_id:string|null;discovery_lease_until_ms:number|null};
-    if(row.phase!=="DRAIN_STARTED_AND_NEW")return {acquired:false,reason:"BACKLOG_PHASE",phase:row.phase};
-    const active=bbcActiveCounts(db),activeCount=active.pending_or_retryable+active.running;
-    if(activeCount>0)return {acquired:false,reason:"ACTIVE_WORK_REMAINS",phase:row.phase,...active};
+    // BACKLOG is idle state, not a terminal discovery state.
     if(row.discovery_sweep_id&&row.discovery_lease_until_ms&&row.discovery_lease_until_ms>now)return {acquired:false,reason:"DISCOVERY_SWEEP_IN_PROGRESS",phase:row.phase};
     const sweepId=randomUUID();
-    db.prepare(`UPDATE coordinator_bbc_batch_state SET discovery_sweep_id=?,discovery_worker_id=?,discovery_agent_slot=?,discovery_lease_until_ms=?,discovery_created_count=0,updated_at_ms=? WHERE id=1`)
+    db.prepare(`UPDATE coordinator_bbc_batch_state SET phase='DRAIN_STARTED_AND_NEW',discovery_sweep_id=?,discovery_worker_id=?,discovery_agent_slot=?,discovery_lease_until_ms=?,discovery_created_count=0,updated_at_ms=? WHERE id=1`)
       .run(sweepId,workerId,agentSlot,now+BBC_DISCOVERY_SWEEP_LEASE_MS,now);
     event(db,{workflow_id:BBC_WORKFLOW_ID,worker_id:workerId,event_type:"BBC_DISCOVERY_SWEEP_STARTED",payload:{agent_slot:agentSlot,sweep_id:sweepId},now});
-    return {acquired:true,sweep_id:sweepId,phase:row.phase,lease_until_ms:now+BBC_DISCOVERY_SWEEP_LEASE_MS};
+    return {acquired:true,sweep_id:sweepId,phase:"DRAIN_STARTED_AND_NEW",lease_until_ms:now+BBC_DISCOVERY_SWEEP_LEASE_MS};
   }).immediate();
 }
 export function renewBbcDiscoverySweep(db:Database.Database,workerId:string,agentSlot:number,sweepId:string,now=Date.now()){
@@ -577,7 +584,7 @@ export function claimNextJob(db: Database.Database, workerId: string, workflowId
     const saturated=isBbcWorkflow?saturatedPoolStages(active):[];
     const stageFilter=saturated.length?` AND stage NOT IN (${saturated.map(()=>"?").join(",")})`:"";
     const batchState=isBbcWorkflow?db.prepare("SELECT phase FROM coordinator_bbc_batch_state WHERE id=1").get() as {phase:string}:undefined;
-    const deferredFilter=isBbcWorkflow&&batchState?.phase==="DRAIN_STARTED_AND_NEW"?" AND NOT EXISTS (SELECT 1 FROM coordinator_bbc_deferred_jobs d WHERE d.job_id=coordinator_jobs.job_id)":"";
+    const deferredFilter=isBbcWorkflow?" AND NOT EXISTS (SELECT 1 FROM coordinator_bbc_deferred_jobs d WHERE d.job_id=coordinator_jobs.job_id)":"";
     const startedFirstOrder=isBbcWorkflow&&batchState?.phase==="DRAIN_STARTED_AND_NEW"?"CASE WHEN stage='DISCOVERY' AND attempt=0 THEN 1 ELSE 0 END,":"";
     const stageRank=definition.stages.map((stage,index)=>`WHEN '${stage.id}' THEN ${index+1}`).join(" ");
     const requestedVideo=isBbcWorkflow&&jobKey?bbcVideoId(jobKey):undefined;
