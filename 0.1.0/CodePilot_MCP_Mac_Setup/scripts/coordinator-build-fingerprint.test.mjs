@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync,mkdtempSync,rmSync,writeFileSync } from "node:fs";
+import { mkdirSync,mkdtempSync,rmSync,writeFileSync,readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname,join } from "node:path";
 import { fingerprint,contextInputs } from "./coordinator-build-fingerprint.mjs";
@@ -31,4 +31,22 @@ test("fingerprint includes actual source and kit bytes, not unrelated commits",(
     assert.notEqual(fingerprint({repo,ref:initial,prefix:"",epoch:"refresh-1"}),a);
     rmSync(join(repo,"server.ts"));assert.throws(()=>fp(snapshot()),/Missing tracked/);
   }finally{rmSync(repo,{recursive:true,force:true});}
+});
+
+test("Coordinator image includes every explicit TypeScript production dependency",()=>{
+  const root=new URL("../",import.meta.url);
+  const inputs=new Set(contextInputs(readFileSync(new URL("Dockerfile.coordinator",root),"utf8")));
+  const visited=new Set();
+  const visit=path=>{
+    if(visited.has(path))return;
+    visited.add(path);
+    assert.ok(inputs.has(path), "Missing Docker COPY source: "+path);
+    const source=readFileSync(new URL(path,root),"utf8");
+    for(const match of source.matchAll(/(?:from\s*|import\s*)["'](\.{1,2}\/[^"']+\.js)["']/g)){
+      const resolved=new URL(match[1].replace(/\.js$/,".ts"),new URL(path,root));
+      assert.ok(resolved.href.startsWith(root.href),"Unexpected production source outside package");
+      visit(resolved.href.slice(root.href.length));
+    }
+  };
+  for(const entry of JSON.parse(readFileSync(new URL("tsconfig.coordinator.json",root),"utf8")).files)visit(entry);
 });
