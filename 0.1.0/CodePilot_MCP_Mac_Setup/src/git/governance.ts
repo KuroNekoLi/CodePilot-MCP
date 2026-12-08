@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { lstat, readFile, realpath, mkdtemp, writeFile, rm } from "node:fs/promises";
-import { join, isAbsolute, dirname } from "node:path";
+import { join, isAbsolute, dirname, basename, relative } from "node:path";
 import { tmpdir } from "node:os";
 import { getDataDirectory } from "../storage.js";
 import { currentTrustSignal } from "../trust/manager.js";
@@ -22,20 +22,53 @@ type Receipt = {
 const sha = (b: Buffer) => createHash("sha256").update(b).digest("hex");
 const hex = (v: unknown): v is string => typeof v === "string" && /^[a-f0-9]{64}$/.test(v);
 const absolute = (v: unknown): v is string => typeof v === "string" && isAbsolute(v);
+const windows = process.platform === "win32";
+const samePath = (a: string, b: string) => relative(a, b) === "";
+const windowsEnv = Object.fromEntries(Object.entries(process.env).filter(([k,v]) =>
+  /^(SystemRoot|WINDIR|SystemDrive|USERPROFILE|LOCALAPPDATA|APPDATA|ProgramFiles|ProgramFiles\(x86\)|ProgramData|TEMP|TMP|PATH|PATHEXT|COMSPEC)$/i.test(k) && typeof v === "string"));
 const env = {
-  PATH: "/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin",
+  ...(windows ? windowsEnv : {PATH: "/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin"}),
+  ...(windows ? {NoDefaultCurrentDirectoryInExePath: "1"} : {}),
   HOME: process.env.HOME ?? "",
   TMPDIR: tmpdir(),
   GIT_TERMINAL_PROMPT: "0", GIT_NO_LAZY_FETCH: "1",
   PYTHONDONTWRITEBYTECODE: "1", PYTHONNOUSERSITE: "1",
   GITNEXUS_DISABLE_TELEMETRY: "1", GITNEXUS_LBUG_EXTENSION_INSTALL: "load-only",
 };
+// Windows POSIX mode bits are synthetic. Check the actual DACL and owner SID,
+// allowing only the current user (including OWNER RIGHTS), LocalSystem and built-in Administrators.
+export function assertWindowsPrivate(path: string) {
+  if (!windows) return;
+  const system = process.env.SystemRoot;
+  if (!system || !isAbsolute(system)) throw Error("GIT_GOVERNANCE_POLICY_INVALID");
+  const ps = join(system, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+  const script = `
+    $ErrorActionPreference='Stop'
+    $p=$env:CODEPILOT_GOVERNANCE_ACL_PATH
+    $item=Get-Item -LiteralPath $p -Force
+    if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { exit 2 }
+    $acl=Get-Acl -LiteralPath $p
+    $sid=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+    if ($acl.GetOwner([Security.Principal.SecurityIdentifier]).Value -ne $sid) { exit 2 }
+    $raw=[Security.AccessControl.RawSecurityDescriptor]::new($acl.GetSecurityDescriptorBinaryForm(),0)
+    if ($null -eq $raw.DiscretionaryAcl) { exit 2 }
+    $allowed=@($sid,'S-1-3-4','S-1-5-18','S-1-5-32-544')
+    foreach ($rule in $acl.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier])) {
+      if ($rule.AccessControlType -eq 'Allow' -and $allowed -notcontains $rule.IdentityReference.Value) { exit 2 }
+    }
+    exit 0
+  `;
+  const r = spawnSync(ps, ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script],
+    { env: {...env, CODEPILOT_GOVERNANCE_ACL_PATH:path}, timeout: 15000, windowsHide:true, shell:false, stdio:"ignore" });
+  if (r.error || r.status !== 0) throw Error("GIT_GOVERNANCE_POLICY_INVALID");
+}
 async function privateFile(path: string, limit: number) {
   const st = await lstat(path);
   if (!st.isFile() || st.isSymbolicLink() || st.nlink !== 1 ||
-      st.size > limit || (st.mode & 0o077) !== 0 ||
+      st.size > limit || (!windows && (st.mode & 0o077) !== 0) ||
       (process.getuid !== undefined && st.uid !== process.getuid()) ||
-      await realpath(path) !== path) throw Error("GIT_GOVERNANCE_POLICY_INVALID");
+      !samePath(await realpath(path), path)) throw Error("GIT_GOVERNANCE_POLICY_INVALID");
+  if (windows) { assertWindowsPrivate(dirname(path)); assertWindowsPrivate(path); }
   const b = await readFile(path);
   if (b.length > limit) throw Error("GIT_GOVERNANCE_POLICY_INVALID");
   return b;
@@ -55,18 +88,18 @@ export async function governancePolicy(project: string, root: string): Promise<P
   catch { throw Error("GIT_GOVERNANCE_POLICY_INVALID"); }
   if (!p || p.version !== 1 || typeof p.project_id !== "string") throw Error("GIT_GOVERNANCE_POLICY_INVALID");
   if (p.project_id !== project) throw Error("GIT_GOVERNANCE_SCOPE_MISMATCH");
-  if (p.root !== root) throw Error("GIT_GOVERNANCE_SCOPE_MISMATCH");
+  if (!absolute(p.root) || !samePath(p.root, root)) throw Error("GIT_GOVERNANCE_SCOPE_MISMATCH");
   if (![p.python, p.dart, p.runner, p.package_config].every(absolute) ||
       !hex(p.runner_sha256) || !hex(p.package_sha256) ||
-      dirname(p.runner) !== getDataDirectory() ||
-      !p.runner.endsWith("/architecture-commit-gate.py") ||
-      p.package_config !== join(root, ".dart_tool", "package_config.json"))
+      !samePath(dirname(p.runner), getDataDirectory()) ||
+      basename(p.runner) !== "architecture-commit-gate.py" ||
+      !samePath(p.package_config, join(root, ".dart_tool", "package_config.json")))
     throw Error("GIT_GOVERNANCE_POLICY_INVALID");
   return p;
 }
-function invoke(command: string, args: string[], cwd: string, timeout: number) {
+function invoke(command: string, args: string[], cwd: string, timeout: number, scratch?: string) {
   currentTrustSignal()?.throwIfAborted();
-  const r = spawnSync(command, args, { cwd, env, timeout, encoding: "utf8",
+  const r = spawnSync(command, args, { cwd, env: scratch ? {...env, TEMP:scratch, TMP:scratch, TMPDIR:scratch} : env, timeout, encoding: "utf8",
     maxBuffer: 1024 * 1024, shell: false, windowsHide: true });
   currentTrustSignal()?.throwIfAborted();
   if (r.error || r.signal || r.status === null) throw Error("GIT_GOVERNANCE_EXECUTION_BLOCKED");
@@ -84,13 +117,14 @@ export async function verifyCommitGovernance(project: string | null, root: strin
     throw Error("GIT_GOVERNANCE_REVISION_INVALID");
   const runner = await privateFile(p.runner, 128 * 1024);
   if (sha(runner) !== p.runner_sha256) throw Error("GIT_GOVERNANCE_RUNNER_CHANGED");
-  const scratch = await mkdtemp(join(tmpdir(), "codepilot-architecture-"));
+  const scratch = await mkdtemp(join(windows ? getDataDirectory() : tmpdir(), "codepilot-architecture-"));
   try {
+    if (windows) assertWindowsPrivate(scratch);
     const script = join(scratch, "gate.py");
     await writeFile(script, runner, { mode: 0o600, flag: "wx" });
-    const { code, json } = invoke(p.python, ["-I", "-B", script, "--repo", root,
+    const { code, json } = invoke(p.python, ["-I", "-X", "utf8", "-B", script, "--repo", root,
       "--head", head, "--tree", tree, "--dart", p.dart,
-      "--package-config", p.package_config, "--package-sha256", p.package_sha256], root, 100000);
+      "--package-config", p.package_config, "--package-sha256", p.package_sha256], root, 150000, scratch);
     if (code === 1 && json.status === "FAIL") throw Error("GIT_GOVERNANCE_ARCHITECTURE_REGRESSION");
     if (code !== 0) throw Error("GIT_GOVERNANCE_EXECUTION_BLOCKED");
     if (!["PASS", "PASS_WITH_WARNINGS", "SKIPPED_NO_DART_CHANGE"].includes(json.status) ||
@@ -123,7 +157,7 @@ export async function probeGovernanceGraph(project: string, root: string, head: 
     if (!p?.graph) return null;
     const g = p.graph;
     if (!absolute(g.node) || !absolute(g.cli) || !hex(g.cli_sha256) ||
-        await realpath(g.cli) !== g.cli || sha(await readFile(g.cli)) !== g.cli_sha256)
+        !samePath(await realpath(g.cli), g.cli) || sha(await readFile(g.cli)) !== g.cli_sha256)
       throw Error("GRAPH_RUNTIME_CHANGED");
     const callers = await readFile(join(root, CALLER_FILE), "utf8");
     const callee = await readFile(join(root, CANARY_FILE), "utf8");
@@ -133,7 +167,7 @@ export async function probeGovernanceGraph(project: string, root: string, head: 
       return { state: "unconfirmed", reason: "GRAPH_CANARY_SOURCE_CHANGED" };
     const status = await invokeGraph(g.node, [g.cli, "status", "--json"], root);
     const s = status.json;
-    if (status.code !== 0 || s.repository !== root || s.status !== "up-to-date" ||
+    if (status.code !== 0 || (typeof s.repository !== "string" || !samePath(s.repository, root)) || s.status !== "up-to-date" ||
         s.current?.commit !== head || s.index?.commit !== head || s.index?.runnerIdentityStatus !== "current")
       return { state: "unconfirmed", reason: "GRAPH_INDEX_NOT_CURRENT" };
     const context = await invokeGraph(g.node, [g.cli, "context", "savePosition", "-f", CANARY_FILE, "-r", root], root);

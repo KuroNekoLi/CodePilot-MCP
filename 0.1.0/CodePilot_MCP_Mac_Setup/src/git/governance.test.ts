@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createHash } from "node:crypto";
 import { mkdtemp, mkdir, writeFile, rm, readFile, realpath } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { tmpdir, homedir } from "node:os";
 import { join } from "node:path";
 import { execFileSync } from "node:child_process";
 import { requestProjectRegistration, approveProjectRegistration } from "../workspace/registry.js";
@@ -18,7 +18,8 @@ const git = (root: string, ...args: string[]) =>
   execFileSync("git", ["-C", root, ...args], {encoding:"utf8",stdio:["ignore","pipe","pipe"]}).trim();
 
 async function fixture() {
-  const dir = await realpath(await mkdtemp(join(tmpdir(), "governance-test-")));
+  const base = process.platform === "win32" ? homedir() : tmpdir();
+  const dir = await realpath(await mkdtemp(join(base, "governance-test-")));
   const old = process.env.CODEPILOT_DATA_DIR;
   const data = join(dir,"data"), root = join(dir,"repo");
   process.env.CODEPILOT_DATA_DIR = data;
@@ -44,12 +45,15 @@ async function fixture() {
     blockers:[],warnings:[],changed_files:["lib/a.dart"],
     before_source_sha256:"a".repeat(64), after_source_sha256:"b".repeat(64)};
   const install=async (response:unknown, exit=0, extra:Record<string,unknown>={}) => {
-    const script="fixture runner";
+    const windows = process.platform === "win32";
+    const script=windows
+      ? "import sys,json\nprint("+JSON.stringify(JSON.stringify(response))+")\nsys.exit("+exit+")\n"
+      : "fixture runner";
     await writeFile(runner,script,{mode:0o600});
-    const executable=join(data,"fake-python");
+    const executable=windows ? execFileSync("python",["-c","import sys;print(sys.executable)"],{encoding:"utf8"}).trim() : join(data,"fake-python");
     const content="#!/bin/sh\nprintf '%s\\n' '"+JSON.stringify(response).replaceAll("'","'\\''")+"'\nexit "+exit+"\n";
-    await writeFile(executable,content,{mode:0o700});
-    const policy={version:1,project_id:id,root:rootPath,python:executable,dart:"/usr/bin/false",
+    if (!windows) await writeFile(executable,content,{mode:0o700});
+    const policy={version:1,project_id:id,root:rootPath,python:executable,dart:windows?process.execPath:"/usr/bin/false",
       runner,runner_sha256:hash(script),package_config:join(rootPath,".dart_tool","package_config.json"),
       package_sha256:"0".repeat(64),...extra};
     await writeFile(config,JSON.stringify(policy),{mode:0o600});
@@ -116,5 +120,17 @@ test("graph smoke probe rejects missing known callers and accepts bounded known 
       const result=await probeGovernanceGraph(f.id,f.root,f.head);
       assert.equal(result?.state,bad?"unconfirmed":"canary_pass");
     }
+  }finally{await f.close();}
+});
+
+
+test("Windows policy rejects ACL readable by Everyone", {skip:process.platform !== "win32"}, async()=>{
+  const f=await fixture();try{
+    await f.install(f.receipt);
+    const icacls=join(process.env.SystemRoot!,"System32","icacls.exe");
+    execFileSync(icacls,[f.config,"/grant","*S-1-1-0:(R)"],{stdio:"ignore"});
+    await assert.rejects(governancePolicy(f.id,f.root),/GIT_GOVERNANCE_POLICY_INVALID/);
+    execFileSync(icacls,[f.config,"/remove:g","*S-1-1-0"],{stdio:"ignore"});
+    assert.ok(await governancePolicy(f.id,f.root));
   }finally{await f.close();}
 });
