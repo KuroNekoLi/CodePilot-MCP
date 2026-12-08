@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { assertImmutableRelease, assertCoordinatorDrain, cleanupLegacyReleaseJobs, legacyReleaseLabels, releaseTargetMatches, withReleaseLock } from './release-lifecycle.mjs';
 import { connectRuntime, mcpCommand } from './codepilot.mjs';
+import { readReleaseAdminDrain } from './release-drain-admin.mjs';
 
 const id = 'tunnel_0123456789abcdef0123456789abcdef';
 const alias = 'codepilot-test';
@@ -123,4 +124,30 @@ test('initial Mac connect cannot bypass guarded replacement of a running runtime
   const same=launchFixture(t,{same:true});
   connectRuntime({tunnelId:id,alias},{...same.options,releaseLifecycle:undefined,bbcDrainGeneration:undefined,initialMacConnect:true});
   assert.deepEqual(same.calls,[]);
+});
+
+test('admin drain distinguishes expired RUNNING rows from live leases and fences maintenance generation',()=>{
+  const gen='be8e969a-851b-4843-8554-7e5d03b931d9';
+  const snapshot={authority:'vps-coordinator',coordinator_maintenance:{enabled:true,generation:gen},worker_pool:{active_count:0},summary:{status_counts:{RUNNING:2}}};
+  const admin={enabled:true,generation:gen,drained:true,running_count:0,running_job_count:0,publishing_count:0,discovery_sweep_count:0,expired_job_count:2};
+  assert.doesNotThrow(()=>assertCoordinatorDrain(snapshot,admin,gen));
+  assert.throws(()=>assertCoordinatorDrain(snapshot),/NOT_DRAINED/);
+  for(const patch of [{generation:'other'},{drained:false},{running_count:1},{running_job_count:1},{publishing_count:1},{discovery_sweep_count:1},{expired_job_count:1},{enabled:false}])
+    assert.throws(()=>assertCoordinatorDrain(snapshot,{...admin,...patch},gen),/NOT_DRAINED/);
+  assert.throws(()=>assertCoordinatorDrain({...snapshot,worker_pool:{active_count:1}},admin,gen),/NOT_DRAINED/);
+  assert.throws(()=>assertCoordinatorDrain(snapshot,admin,'other'),/NOT_DRAINED/);
+});
+test('admin drain uses strict authorized SSH and fails closed on partial config or unavailable response',()=>{
+  const env={CODEPILOT_RELEASE_DRAIN_SSH_TARGET:'ubuntu@example.test',CODEPILOT_RELEASE_DRAIN_SSH_IDENTITY:join(tmpdir(),'id_ed25519'),CODEPILOT_RELEASE_DRAIN_GENERATION:'be8e969a-851b-4843-8554-7e5d03b931d9'};
+  assert.equal(readReleaseAdminDrain({},()=>{throw Error('unexpected')}),undefined);
+  assert.throws(()=>readReleaseAdminDrain({CODEPILOT_RELEASE_DRAIN_SSH_TARGET:env.CODEPILOT_RELEASE_DRAIN_SSH_TARGET}),/CONFIG_INVALID/);
+  assert.throws(()=>readReleaseAdminDrain({...env,CODEPILOT_RELEASE_DRAIN_SSH_TARGET:'-bad'}),/CONFIG_INVALID/);
+  assert.throws(()=>readReleaseAdminDrain(env,()=>({status:255})),/UNAVAILABLE/);
+  assert.throws(()=>readReleaseAdminDrain(env,()=>({status:0,stdout:'not JSON'})),/INVALID/);
+  const result=readReleaseAdminDrain(env,(cmd,args,opts)=>{
+    assert.equal(cmd,'ssh');assert.ok(args.includes('StrictHostKeyChecking=yes'));assert.ok(args.includes('BatchMode=yes'));assert.ok(args.includes('IdentitiesOnly=yes'));
+    assert.equal(args.at(-1),'bash -s');assert.match(opts.input,/admin\/maintenance/);
+    return {status:0,stdout:'{"drained":true}'};
+  });
+  assert.deepEqual(result,{snapshot:{drained:true},generation:env.CODEPILOT_RELEASE_DRAIN_GENERATION});
 });

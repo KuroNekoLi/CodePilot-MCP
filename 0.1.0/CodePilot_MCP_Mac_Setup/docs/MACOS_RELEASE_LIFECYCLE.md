@@ -69,3 +69,19 @@ Windows launcher unit tests mock launchctl/plutil, filesystem, Tunnel status and
 Coordinator drain. They do not attest native macOS launchd parsing, actual
 Keychain, production central status, or Mac MCP round-trip. Phase 7 must verify
 these with a safe drain and no live leases.
+
+### Authoritative central Drain when leases expired
+
+The worker listing can retain expired RUNNING rows until a future claim. Do not
+change job status manually or temporarily reopen claims to clear those rows.
+For an owner-authorized production cutover, supply the existing SSH target,
+absolute identity path, and current central maintenance generation through
+`CODEPILOT_RELEASE_DRAIN_SSH_TARGET`, `CODEPILOT_RELEASE_DRAIN_SSH_IDENTITY`,
+and `CODEPILOT_RELEASE_DRAIN_GENERATION`. The launcher checks the existing
+Coordinator Admin maintenance API over strict host-verified SSH before and
+after local deployment reservation/legacy job cleanup. The Admin credential
+stays in the existing Coordinator container. It requires matching maintenance
+generations, zero live job/publisher/discovery leases, zero local worker leases,
+and server-confirmed expiry accounting. Missing, unavailable, or inconsistent
+admin evidence fails closed; without this optional SSH configuration the
+original stricter zero RUNNING-row gate remains.

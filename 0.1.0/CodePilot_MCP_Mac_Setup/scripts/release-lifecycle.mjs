@@ -76,11 +76,24 @@ export function cleanupLegacyReleaseJobs({ home, uid, execute = native }) {
   return labels;
 }
 
-export function assertCoordinatorDrain(snapshot) {
-  if (snapshot?.authority !== 'vps-coordinator' ||
-      snapshot.coordinator_maintenance?.enabled !== true ||
-      !snapshot.coordinator_maintenance.generation ||
-      snapshot.worker_pool?.active_count !== 0 ||
-      snapshot.summary?.status_counts?.RUNNING !== 0)
-    throw new Error('BBC_COORDINATOR_RELEASE_NOT_DRAINED: enter central maintenance and resolve running jobs before cutover.');
+export function assertCoordinatorDrain(snapshot, admin, expectedGeneration) {
+  const generation = snapshot?.coordinator_maintenance?.generation;
+  const running = snapshot?.summary?.status_counts?.RUNNING;
+  const validWorker = snapshot?.authority === 'vps-coordinator' &&
+    snapshot.coordinator_maintenance?.enabled === true &&
+    typeof generation === 'string' && generation.length > 0 &&
+    snapshot.worker_pool?.active_count === 0 &&
+    Number.isSafeInteger(running) && running >= 0;
+  // Admin API evaluates expiry against Coordinator server time and includes
+  // publication and discovery leases. Never infer expiry from the Mac clock.
+  const validDrain = admin === undefined
+    ? running === 0 && expectedGeneration === undefined
+    : typeof expectedGeneration === 'string' && generation === expectedGeneration &&
+      admin?.enabled === true && admin.generation === expectedGeneration &&
+      admin.drained === true && admin.running_count === 0 &&
+      admin.running_job_count === 0 && admin.publishing_count === 0 &&
+      admin.discovery_sweep_count === 0 &&
+      Number.isSafeInteger(admin.expired_job_count) && admin.expired_job_count >= running;
+  if (!validWorker || !validDrain)
+    throw new Error('BBC_COORDINATOR_RELEASE_NOT_DRAINED: enter central maintenance and resolve active leases before cutover.');
 }
