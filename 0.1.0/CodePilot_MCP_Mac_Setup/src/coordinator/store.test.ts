@@ -199,6 +199,78 @@ test("existing Coordinator schema upgrade starts in safe drain and keeps the dat
   }finally{db.close();rmSync(root,{recursive:true,force:true});}
 });
 
+function seedLegacyBbcAlias(db:ReturnType<typeof openCoordinatorDatabase>,jobId:string,key:string,aliasId:string) {
+  db.prepare(`INSERT INTO coordinator_jobs(job_id,workflow_id,job_key,title,stage,status,priority,attempt,max_attempts,required_capabilities_json,available_at_ms,checkpoint_json,created_at_ms,updated_at_ms)
+    SELECT ?,workflow_id,?,title,'DISCOVERY','PENDING',priority,0,max_attempts,required_capabilities_json,available_at_ms,'{}',created_at_ms,updated_at_ms FROM coordinator_jobs WHERE job_id=?`).run(aliasId,key,jobId);
+}
+
+test("BBC identity canonicalizes aliases, preserves case, and enforces uniqueness in SQLite",()=>{
+  const f=fixture();try{
+    const w=BBC_COORDINATOR_WORKFLOW.workflow_id;registerWorkflow(f.db,BBC_COORDINATOR_WORKFLOW,NOW);
+    const raw="cPjPv7L4mRU",first=createJobs(f.db,w,[{job_key:`bbc-${raw}`,title:"Windsor"}],NOW);
+    const second=createJobs(f.db,w,[{job_key:raw,title:"Windsor duplicate"}],NOW);
+    assert.equal(first.jobs[0]?.job_key,raw);assert.equal(second.jobs[0]?.job_id,first.jobs[0]?.job_id);
+    assert.deepEqual(first.newly_created_job_keys,[raw]);assert.deepEqual(second.newly_created_job_keys,[]);
+    assert.throws(()=>seedLegacyBbcAlias(f.db,first.jobs[0]!.job_id,`bbc-${raw}`,"direct-alias"),/UNIQUE/);
+    const caseVariant=createJobs(f.db,w,[{job_key:"CPjPv7L4mRU",title:"Case distinct"}],NOW);
+    assert.notEqual(caseVariant.jobs[0]?.job_id,first.jobs[0]?.job_id);
+    issueWorker(f.db,worker("mac",["bbc.pipeline"]),NOW);
+    assert.equal(claimNextJob(f.db,"mac",w,30_000,NOW,`bbc-${raw}`)?.job_id,first.jobs[0]?.job_id);
+    const prefixId="bbc-1234567";
+    assert.equal(createJobs(f.db,w,[{job_key:`bbc-${prefixId}`,title:"Prefix in raw ID"}],NOW).jobs[0]?.job_key,prefixId);
+  }finally{f.close();}
+});
+
+test("additive schema V3 migration deletes only untouched duplicate aliases and preserves completed identity and checkpoint",()=>{
+  const root=mkdtempSync(join(tmpdir(),"coordinator-bbc-dedup-")),path=join(root,"db.sqlite3");let db=openCoordinatorDatabase(path);
+  try{
+    const w=BBC_COORDINATOR_WORKFLOW.workflow_id;registerWorkflow(db,BBC_COORDINATOR_WORKFLOW,NOW);
+    const raw="cPjPv7L4mRU",job=createJobs(db,w,[{job_key:raw,title:"Published",stage:"FIREBASE_SYNCHRONIZATION",checkpoint:{verified:true}}],NOW).jobs[0]!;
+    db.prepare("UPDATE coordinator_jobs SET status='COMPLETED' WHERE job_id=?").run(job.job_id);
+    db.exec("DROP INDEX coordinator_bbc_video_identity");db.pragma("user_version = 3");
+    seedLegacyBbcAlias(db,job.job_id,`bbc-${raw}`,"historical-alias");
+    db.prepare("INSERT INTO coordinator_bbc_deferred_jobs VALUES(?)").run("historical-alias");
+    db.prepare("INSERT INTO coordinator_idempotency VALUES(?,?,?,?,?)").run("jobs-test","legacy", "a".repeat(64),JSON.stringify({jobs:[{job_id:"historical-alias",job_key:`bbc-${raw}`}],newly_created_job_keys:[`bbc-${raw}`]}),NOW);
+    db.close();db=openCoordinatorDatabase(path);
+    const replay=JSON.parse((db.prepare("SELECT response_json FROM coordinator_idempotency WHERE scope='jobs-test'").get() as {response_json:string}).response_json);
+    assert.equal(replay.jobs[0].job_id,job.job_id);assert.deepEqual(replay.newly_created_job_keys,[]);
+    assert.equal(db.pragma("user_version",{simple:true}),3);
+    assert.equal(getCoordinatorMaintenance(db).drained,true);
+    assert.equal(getJob(db,job.job_id)?.status,"COMPLETED");
+    assert.deepEqual(getJob(db,job.job_id)?.checkpoint,{verified:true});
+    assert.equal(getJob(db,"historical-alias"),null);
+    assert.equal(db.prepare("SELECT 1 FROM sqlite_master WHERE name='coordinator_bbc_job_archive'").get(),undefined);
+    assert.equal(db.prepare("SELECT 1 FROM coordinator_bbc_deferred_jobs WHERE job_id=?").get("historical-alias"),undefined);
+    assert.deepEqual(db.pragma("foreign_key_check"),[]);
+    assert.equal(createJobs(db,w,[{job_key:`bbc-${raw}`,title:"Retry"}],NOW).jobs[0]?.job_id,job.job_id);
+    db.close();db=openCoordinatorDatabase(path);assert.equal(getJob(db,"historical-alias"),null);
+  }finally{if(db.open)db.close();rmSync(root,{recursive:true,force:true});}
+});
+
+test("additive schema V3 migration refuses to merge two progressed aliases and keeps original rows",()=>{
+  const root=mkdtempSync(join(tmpdir(),"coordinator-bbc-conflict-")),path=join(root,"db.sqlite3");let db=openCoordinatorDatabase(path);
+  try{
+    const w=BBC_COORDINATOR_WORKFLOW.workflow_id;registerWorkflow(db,BBC_COORDINATOR_WORKFLOW,NOW);
+    const raw="cPjPv7L4mRU",job=createJobs(db,w,[{job_key:raw,title:"Started",stage:"DOWNLOAD"}],NOW).jobs[0]!;
+    db.exec("DROP INDEX coordinator_bbc_video_identity");db.pragma("user_version = 3");
+    seedLegacyBbcAlias(db,job.job_id,`bbc-${raw}`,"progressed-alias");
+    db.prepare("UPDATE coordinator_jobs SET stage='DOWNLOAD',attempt=1 WHERE job_id=?").run("progressed-alias");
+    db.close();assert.throws(()=>openCoordinatorDatabase(path),/COORDINATOR_BBC_DUPLICATE_EVIDENCE_CONFLICT/);
+  }finally{if(db.open)db.close();rmSync(root,{recursive:true,force:true});}
+});
+
+test("parallel alias creation from independent SQLite connections is atomic",async()=>{
+  const f=fixture();try{
+    const w=BBC_COORDINATOR_WORKFLOW.workflow_id;registerWorkflow(f.db,BBC_COORDINATOR_WORKFLOW,NOW);
+    const create=(key:string)=>new Promise<{jobId:string;created:number}>((resolve,reject)=>{
+      const child=new Worker(`const {workerData,parentPort}=require("node:worker_threads");import(workerData.module).then(m=>{const db=m.openCoordinatorDatabase(workerData.path);try{const r=m.createJobs(db,workerData.workflow,[{job_key:workerData.key,title:"Parallel"}],workerData.now);parentPort.postMessage({jobId:r.jobs[0].job_id,created:r.newly_created_job_keys.length});}finally{db.close();}}).catch(e=>{throw e});`,{eval:true,workerData:{module:new URL("./store.js",import.meta.url).href,path:f.dbPath,workflow:w,key,now:NOW}});
+      child.once("message",resolve);child.once("error",reject);child.once("exit",code=>{if(code!==0)reject(new Error(`CREATE_THREAD_EXIT_${code}`));});
+    });
+    const [a,b]=await Promise.all([create("cPjPv7L4mRU"),create("bbc-cPjPv7L4mRU")]);
+    assert.equal(a.jobId,b.jobId);assert.equal(a.created+b.created,1);
+  }finally{f.close();}
+});
+
 test("BBC compatibility CSV preserves the seven legacy columns without claiming unreconciled completion",()=>{
   const f=fixture();try{
     const workflow={workflow_id:"bbc-pipeline-v1",version:"1.0.0",stages:[{id:"DISCOVERY",completion_artifacts:[],completion_receipts:[]}]};registerWorkflow(f.db,workflow,NOW);

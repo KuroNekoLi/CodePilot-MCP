@@ -138,7 +138,7 @@ try {
       completion_claimed: false,
     };
     const title = safeTitle || videoId;
-    return { job_key: `bbc-${videoId}`, title, checkpoint: { source_url: noSecretUrl(String(old?.source_url || urlById.get(videoId) || "")), migration_provenance: provenance } };
+    return { job_key: videoId, title, checkpoint: { source_url: noSecretUrl(String(old?.source_url || urlById.get(videoId) || "")), migration_provenance: provenance } };
   });
   const csvIds = new Set(csvById.keys()), ledgerIds = new Set(byId.keys()), linkIds = new Set(urlById.keys());
   const summary = {
@@ -165,7 +165,7 @@ try {
       if (!res.ok) throw new Error(`BBC_MIGRATION_LIST_FAILED_${res.status}`); return (await res.json()).jobs;
     };
     const existing = new Map();
-    for (let offset = 0;; offset += 500) { const batch = await get(offset); for (const job of batch) existing.set(job.job_key, job); if (batch.length < 500) break; }
+    for (let offset = 0;; offset += 500) { const batch = await get(offset); for (const job of batch) existing.set(/^bbc-[A-Za-z0-9_-]{11}$/.test(job.job_key)?job.job_key.slice(4):job.job_key, job); if (batch.length < 500) break; }
     console.error("BBC_MIGRATION_PROGRESS " + JSON.stringify({ stage: "target_read", elapsed_ms: Date.now() - startedAt, existing_jobs: existing.size }));
     const conflicts = jobs.filter(job => existing.has(job.job_key) && existing.get(job.job_key).checkpoint?.migration_provenance?.source_record_sha256 !== job.checkpoint.migration_provenance.source_record_sha256);
     const conflictsSet = new Set(conflicts.map(job => job.job_key));

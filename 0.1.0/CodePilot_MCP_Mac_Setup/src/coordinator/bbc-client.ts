@@ -1,3 +1,4 @@
+import { bbcVideoId } from "./job-key.js";
 import { validateAgentSlot, type WorkerPoolSnapshot } from "./worker-pool.js";
 import { execFileSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
@@ -20,7 +21,8 @@ export function resolveBbcArtifactRoot(env:NodeJS.ProcessEnv=process.env,cwd=pro
 function normalize(value:unknown):unknown{return Array.isArray(value)?value.map(normalize):value&&typeof value==="object"?Object.fromEntries(Object.keys(value as object).sort().map(key=>[key,normalize((value as Record<string,unknown>)[key])])):value;}
 export function hashCanonical(value:unknown):string{return createHash("sha256").update(JSON.stringify(normalize(value))).digest("hex");}
 export function videoJobKeyCandidates(videoId:string):string[]{
-  return videoId.startsWith("bbc-")?[videoId,videoId.slice(4)]:[videoId,`bbc-${videoId}`];
+  const id=bbcVideoId(videoId);
+  return id?(videoId===id?[id,`bbc-${id}`]:[videoId,id]):[videoId];
 }
 export function coordinatorJobMatchesVideo(jobKey:string,videoId:string):boolean{return videoJobKeyCandidates(videoId).includes(jobKey);}
 

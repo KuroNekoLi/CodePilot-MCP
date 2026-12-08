@@ -1,5 +1,6 @@
 import { BBC_WORKER_POOL, poolSlotAvailable, saturatedPoolStages, validateAgentSlot, type LiveAgentLease, type WorkerPoolSnapshot } from "./worker-pool.js";
-import { JOB_KEY_PATTERN } from "./job-key.js";
+import { JOB_KEY_PATTERN, bbcVideoId } from "./job-key.js";
+import { migrateBbcJobIdentity } from "./bbc-job-dedup.js";
 import Database from "better-sqlite3";
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { chmodSync, closeSync, lstatSync, mkdirSync, openSync } from "node:fs";
@@ -208,9 +209,14 @@ export function openCoordinatorDatabase(path: string): Database.Database {
   initializeBbcBatch.immediate();
   db.exec(`CREATE INDEX IF NOT EXISTS coordinator_publications_queue ON coordinator_publications(state,publisher_lease_until_ms,created_at_ms);
     CREATE INDEX IF NOT EXISTS coordinator_publications_target ON coordinator_publications(target_key,publication_generation);`);
-  if (schemaVersion > 0 && schemaVersion < 3) {
+  const needsBbcIdentityMigration=!db.prepare("SELECT 1 FROM sqlite_master WHERE type='index' AND name='coordinator_bbc_video_identity'").get();
+  if (schemaVersion > 0 && (schemaVersion < 3 || needsBbcIdentityMigration)) {
     const maintenance = getCoordinatorMaintenance(db);
     if (!maintenance.enabled) setCoordinatorMaintenance(db, true);
+  }
+  if(needsBbcIdentityMigration){
+    try{migrateBbcJobIdentity(db,()=>{if(schemaVersion>0&&!getCoordinatorMaintenance(db).drained)throw new Error("COORDINATOR_MAINTENANCE_NOT_DRAINED");});}
+    catch(error){db.close();throw error;}
   }
   db.pragma("user_version = 3");
   return db;
@@ -410,8 +416,9 @@ export function createJobs(db: Database.Database, workflowId: string, items: Arr
       if (!JOB_KEY_PATTERN.test(item.job_key) || !item.title.trim() || item.title.length > 500 || !stages.has(stage) ||
           (item.priority !== undefined && (!Number.isInteger(item.priority) || item.priority < -1000 || item.priority > 1000)) ||
           (item.max_attempts !== undefined && (!Number.isInteger(item.max_attempts) || item.max_attempts < 1 || item.max_attempts > 20))) throw new Error("COORDINATOR_JOB_INPUT_INVALID");
+      const videoId=workflowId===BBC_WORKFLOW_ID?bbcVideoId(item.job_key):undefined;
+      const jobKey=videoId??item.job_key;
       if(workflowId===BBC_WORKFLOW_ID){
-        const videoId=item.job_key.match(/^(?:bbc-)?([A-Za-z0-9_-]{11})$/)?.[1];
         if(videoId){
           const alias=db.prepare("SELECT * FROM coordinator_jobs WHERE workflow_id=? AND job_key IN (?,?) LIMIT 1").get(workflowId,videoId,`bbc-${videoId}`) as Record<string,unknown>|undefined;
           if(alias){rows.push(decodeJob(alias));continue;}
@@ -419,13 +426,13 @@ export function createJobs(db: Database.Database, workflowId: string, items: Arr
       }
       const stageDefinition = definition.stages.find(x=>x.id===stage)!;
       const jobId = randomUUID();
-      const result = insert.run(jobId,workflowId,item.job_key,item.title,stage,item.priority??0,item.max_attempts??4,
+      const result = insert.run(jobId,workflowId,jobKey,item.title,stage,item.priority??0,item.max_attempts??4,
         JSON.stringify(stageDefinition.required_capabilities),now,JSON.stringify(item.checkpoint??{}),now,now);
-      const row = db.prepare("SELECT * FROM coordinator_jobs WHERE workflow_id=? AND job_key=?").get(workflowId,item.job_key) as Record<string,unknown>;
+      const row = db.prepare("SELECT * FROM coordinator_jobs WHERE workflow_id=? AND job_key=?").get(workflowId,jobKey) as Record<string,unknown>;
       rows.push(decodeJob(row));
       if (result.changes) {
-        newlyCreated.push(item.job_key);
-        event(db,{workflow_id:workflowId,job_id:jobId,event_type:"JOB_CREATED",payload:{job_key:item.job_key,stage},now});
+        newlyCreated.push(jobKey);
+        event(db,{workflow_id:workflowId,job_id:jobId,event_type:"JOB_CREATED",payload:{job_key:jobKey,stage},now});
       }
     }
     if(workflowId===BBC_WORKFLOW_ID&&discoverySweep&&newlyCreated.length){
@@ -435,7 +442,7 @@ export function createJobs(db: Database.Database, workflowId: string, items: Arr
       if(changed!==1)throw new Error("COORDINATOR_BBC_DISCOVERY_SWEEP_LOST");
     }
   });
-  tx();
+  tx.immediate();
   return {jobs:rows,newly_created_job_keys:newlyCreated};
 }
 
@@ -551,8 +558,9 @@ export function claimNextJob(db: Database.Database, workerId: string, workflowId
     const deferredFilter=isBbcWorkflow&&batchState?.phase==="DRAIN_STARTED_AND_NEW"?" AND NOT EXISTS (SELECT 1 FROM coordinator_bbc_deferred_jobs d WHERE d.job_id=coordinator_jobs.job_id)":"";
     const startedFirstOrder=isBbcWorkflow&&batchState?.phase==="DRAIN_STARTED_AND_NEW"?"CASE WHEN stage='DISCOVERY' AND attempt=0 THEN 1 ELSE 0 END,":"";
     const stageRank=definition.stages.map((stage,index)=>`WHEN '${stage.id}' THEN ${index+1}`).join(" ");
+    const requestedVideo=isBbcWorkflow&&jobKey?bbcVideoId(jobKey):undefined;
     const candidates = jobKey
-      ? db.prepare(`SELECT * FROM coordinator_jobs WHERE workflow_id=? AND job_key=? AND status IN ('PENDING','RETRYABLE') AND available_at_ms<=?${stageFilter}${deferredFilter}`).all(workflowId,jobKey,now,...saturated) as Array<Record<string,unknown>>
+      ? db.prepare(`SELECT * FROM coordinator_jobs WHERE workflow_id=? AND job_key IN (?,?) AND status IN ('PENDING','RETRYABLE') AND available_at_ms<=?${stageFilter}${deferredFilter}`).all(workflowId,requestedVideo??jobKey,requestedVideo?`bbc-${requestedVideo}`:jobKey,now,...saturated) as Array<Record<string,unknown>>
       : db.prepare(`SELECT * FROM coordinator_jobs WHERE workflow_id=? AND status IN ('PENDING','RETRYABLE') AND available_at_ms<=?${stageFilter}${deferredFilter}
         ORDER BY ${startedFirstOrder}priority DESC,CASE stage ${stageRank} ELSE 0 END DESC,CASE status WHEN 'RETRYABLE' THEN 0 ELSE 1 END,updated_at_ms ASC,job_id ASC LIMIT 100`).all(workflowId,now,...saturated) as Array<Record<string,unknown>>;
     const job = candidates.find(row => {
@@ -664,7 +672,7 @@ export function preparePublication(db: Database.Database, jobId: string, lease: 
   const create=db.transaction(()=>{
     const job=db.prepare("SELECT job_key,workflow_id FROM coordinator_jobs WHERE job_id=?").get(jobId) as {job_key:string;workflow_id:string}|undefined;
     if(!job)throw new Error("COORDINATOR_JOB_NOT_FOUND");
-    const target={...input.target,material_id:input.target.material_id||`bbc_${job.job_key}`},targetKey=hashCanonical({project:target.project,bucket:target.bucket,uid:target.uid,material_id:target.material_id});
+    const target={...input.target,material_id:input.target.material_id||`bbc_${bbcVideoId(job.job_key)??job.job_key}`},targetKey=hashCanonical({project:target.project,bucket:target.bucket,uid:target.uid,material_id:target.material_id});
     const requestHash = hashCanonical({job_id:jobId,manifest_hash:input.manifest_hash,target,quality_receipt_id:input.quality_receipt_id});
     const existing=db.prepare("SELECT publication_id,manifest_hash,state,request_hash,receipt_json,idempotency_key,publication_generation,target_key,target_json,request_worker_id FROM coordinator_publications WHERE job_id=? AND idempotency_key=?").get(jobId,input.idempotency_key) as any;
     if(existing){if(existing.request_worker_id!==lease.worker_id||existing.request_hash!==requestHash||existing.manifest_hash!==input.manifest_hash)throw new Error("COORDINATOR_PUBLICATION_IDEMPOTENCY_CONFLICT");return existing;}
@@ -799,7 +807,7 @@ export function exportProgressCsv(db: Database.Database, workflowId: string) {
         const subtitleRef=artifact("subtitle"),mediaRef=artifact("media");
         const legacyStatus=String(legacy.status??provenance?.legacy_status??"");
         const notes=[String(legacy.notes??""),...(provenance?.reconciliation_required?[`historical_status=${legacyStatus||"unknown"}; coordinator=reconciliation_required`]:[])].filter(Boolean).join("; ");
-        return [legacy.index??index+1,provenance?.legacy_video_id??job.job_key.replace(/^bbc-/,""),legacy.url??job.checkpoint.source_url??"",legacy.audio??(mediaRef?`legacy-artifact://media/sha256/${mediaRef}`:""),legacy.subtitle??(subtitleRef?`legacy-artifact://subtitle/sha256/${subtitleRef}`:""),provenance?.reconciliation_required?"RECONCILIATION_REQUIRED":legacyStatus||job.status,notes].map(field).join(",");
+        return [legacy.index??index+1,provenance?.legacy_video_id??(bbcVideoId(job.job_key)??job.job_key.replace(/^bbc-/,"")),legacy.url??job.checkpoint.source_url??"",legacy.audio??(mediaRef?`legacy-artifact://media/sha256/${mediaRef}`:""),legacy.subtitle??(subtitleRef?`legacy-artifact://subtitle/sha256/${subtitleRef}`:""),provenance?.reconciliation_required?"RECONCILIATION_REQUIRED":legacyStatus||job.status,notes].map(field).join(",");
       });
       return [header.map(field).join(","),...rows].join("\r\n")+"\r\n";
     }

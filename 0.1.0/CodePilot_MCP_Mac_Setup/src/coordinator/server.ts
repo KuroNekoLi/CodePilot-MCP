@@ -1,5 +1,5 @@
 import { validateAgentSlot } from "./worker-pool.js";
-import { JOB_KEY_PATTERN } from "./job-key.js";
+import { JOB_KEY_PATTERN, bbcVideoId } from "./job-key.js";
 import { createHash, createHmac, randomUUID, timingSafeEqual } from "node:crypto";
 import { closeSync, copyFileSync, createReadStream, createWriteStream, existsSync, lstatSync, linkSync, mkdirSync, openSync, readdirSync, unlinkSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
@@ -196,16 +196,18 @@ async function executePublication(db:ReturnType<typeof openCoordinatorDatabase>,
     if(!quality||quality.dependency_hash!==computed)throw new Error("COORDINATOR_PUBLICATION_QUALITY_RECEIPT_REQUIRED");
     const qualityPayload=JSON.parse(quality.payload_json) as Record<string,any>;
     if(hashCanonical(qualityPayload)!==quality.receipt_sha256||qualityPayload.quality_review_status!=="PASSED"||!qualityPayload.quality_gate||["subtitle_reviewed","learning_reviewed","content_validation"].some(k=>qualityPayload.quality_gate[k]!==true))throw new Error("COORDINATOR_PUBLICATION_QUALITY_RECEIPT_INVALID");
-    if(!/^[A-Za-z0-9_-]{6,20}$/.test(job.job_key))throw new Error("COORDINATOR_VIDEO_ID_INVALID");
+    const videoId=bbcVideoId(job.job_key)??job.job_key;
+    if(!/^[A-Za-z0-9_-]{6,20}$/.test(videoId))throw new Error("COORDINATOR_VIDEO_ID_INVALID");
     if(job.title.trim().length>80)throw new Error("COORDINATOR_PUBLICATION_TITLE_TOO_LONG_FOR_ELP_LIBRARY_INDEX");
     for(const ref of [mediaRef,subtitleRef,learningRef]){const path=artifactPath(artifactRoot,String(ref.sha256)).path,size=await verifyStoredArtifact(path,String(ref.sha256),20*1024*1024);if(size!==Number(ref.size_bytes))throw new Error("COORDINATOR_ARTIFACT_SIZE_MISMATCH");}
     tempRoot=await mkdtemp(join(tmpdir(),"coordinator-publish-"));
-    const mediaPath=join(tempRoot,`[${job.job_key}].m4a`),subtitlePath=join(tempRoot,`[${job.job_key}].srt`),learningPath=join(tempRoot,`[${job.job_key}].learning.json`);
+    const mediaPath=join(tempRoot,`[${videoId}].m4a`),subtitlePath=join(tempRoot,`[${videoId}].srt`),learningPath=join(tempRoot,`[${videoId}].learning.json`);
     copyFileSync(artifactPath(artifactRoot,String(mediaRef.sha256)).path,mediaPath);copyFileSync(artifactPath(artifactRoot,String(subtitleRef.sha256)).path,subtitlePath);copyFileSync(artifactPath(artifactRoot,String(learningRef.sha256)).path,learningPath);
-    const publicationJob:BbcPublicationJob={video_id:job.job_key,title:job.title,category:typeof job.checkpoint.category==="string"?job.checkpoint.category:null,
+    const publicationJob:BbcPublicationJob={video_id:videoId,title:job.title,category:typeof job.checkpoint.category==="string"?job.checkpoint.category:null,
       media_path:mediaPath,subtitle_path:subtitlePath,learning_content_path:learningPath,media_hash:String(mediaRef.sha256),subtitle_hash:String(subtitleRef.sha256),learning_content_hash:String(learningRef.sha256),
       quality_review_status:"PASSED",checkpoint_json:JSON.stringify({...job.checkpoint,quality_gate:qualityPayload.quality_gate})};
-    const targetSnapshot=JSON.parse(row.target_json) as BbcFirebaseTarget;
+    const targetSnapshot=JSON.parse(row.target_json) as BbcFirebaseTarget & {material_id:string};
+    if(targetSnapshot.material_id!==`bbc_${videoId}`)throw new Error("COORDINATOR_PUBLICATION_TARGET_IDENTITY_MISMATCH");
     const runtimeTarget=options.target;
     if(targetSnapshot.project!==runtimeTarget.project||targetSnapshot.bucket!==runtimeTarget.bucket||targetSnapshot.uid!==runtimeTarget.uid)throw new Error("COORDINATOR_PUBLICATION_TARGET_CHANGED");
     // Keep the publication's immutable Firebase destination while using the live server-owned
@@ -419,7 +421,7 @@ export function createCoordinatorServer(options:CoordinatorServerOptions):Server
           if(manifestHash!==input.manifest_hash)throw new Error("COORDINATOR_PUBLICATION_MANIFEST_MISMATCH");
           const quality=db.prepare("SELECT receipt_id FROM coordinator_quality_receipts WHERE job_id=? AND stage=? AND producer_worker_id=? AND fencing_token=? AND receipt_type='firebase_publication_quality' AND dependency_hash=? ORDER BY created_at_ms DESC LIMIT 1").get(jobId,savedJob.stage,worker.worker_id,input.fencing_token,manifestHash) as {receipt_id:string}|undefined;
           if(!quality)throw new Error("COORDINATOR_PUBLICATION_QUALITY_RECEIPT_REQUIRED");
-          const target={...options.firebasePublisher.target,material_id:`bbc_${savedJob.job_key}`};
+          const target={...options.firebasePublisher.target,material_id:`bbc_${bbcVideoId(savedJob.job_key)??savedJob.job_key}`};
           const result=preparePublication(db,jobId,{worker_id:worker.worker_id,fencing_token:input.fencing_token},{idempotency_key:input.idempotency_key,manifest_hash:manifestHash,target,quality_receipt_id:quality.receipt_id});
           void publisherPump();
           return send(res,202,{...result,server_owned:true});
