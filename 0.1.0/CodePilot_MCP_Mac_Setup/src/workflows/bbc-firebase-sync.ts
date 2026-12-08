@@ -236,6 +236,11 @@ export async function publishBbcArtifacts(job: BbcPublicationJob, context:BbcPub
   const identity = await client.readDoc(identityRef);
   if(identity && Object.entries(identityDocument).some(([key,value])=>identity.fields[key]!==value))
     throw new Error("BBC_FIREBASE_MATERIAL_IDENTITY_CONFLICT");
+  // Fail before any Storage upload if the existing ELP category cannot be resolved.
+  // Re-resolve during readback to detect a concurrent folder change.
+  const libraryChanges = ["users", uid, "libraryChanges"];
+  const destination = await planCategory(client,libraryChanges,uid,job.category);
+  const folderId = destination?.id ?? null;
   const opId = randomUUID(), payloadHash = hash(Buffer.from([job.video_id, mediaHash, subtitleHash, learningHash].join("\n")));
   const uploaded: string[] = [], skipped: string[] = [];
   const mediaPath = `users/${uid}/assets/${assetId}/${mediaHash}`;
@@ -267,9 +272,7 @@ export async function publishBbcArtifacts(job: BbcPublicationJob, context:BbcPub
   // and generation marker. Admin credentials bypass Rules, so the explicit
   // updateTime / exists:false precondition is mandatory even on retries.
   writes.push({path:identityRef,fields:identityDocument,previous:identity});
-  const libraryChanges = ["users", uid, "libraryChanges"];
-  const destination = await planCategory(client,libraryChanges,uid,job.category);
-  const folderId = destination?.id ?? null;
+
   await planLibraryChange(client,writes,libraryChanges,uid,"materialTitle",materialId,job.title);
   if (folderId) await planLibraryChange(client,writes,libraryChanges,uid,"materialFolders",materialId,JSON.stringify([folderId]));
   for (const languageTag of ["en", "zh-TW"]) {
@@ -350,9 +353,9 @@ export function resolveBbcCategoryFolder(docs: Array<{id:string; document:{field
   const rootId = String(roots[0]!.entityId);
   const category = rawCategory?.trim() || "";
   if(category.length > 80 || /[\u0000-\u001f]/u.test(category)) throw new Error("BBC_FIREBASE_CATEGORY_INVALID");
-  const aliases: Record<string,string> = {"健康與醫療":"健康與生活","商業與經濟":"經濟與金融"};
+  const aliases: Record<string,string> = {"健康與醫療":"健康與生活","商業與經濟":"經濟與金融","國際新聞":"國際局勢與戰爭"};
   const children = active.filter(x => parent(String(x.entityId)) === rootId);
-  const name = aliases[category] || category;
+  const name = Object.hasOwn(aliases,category) ? aliases[category]! : category;
   const exact = children.filter(x => x.value === name);
   const candidates = exact.length ? exact : children.filter(x => x.value === "BBC News 待分類");
   if(candidates.length !== 1) throw new Error("BBC_FIREBASE_CATEGORY_TARGET_INVALID");

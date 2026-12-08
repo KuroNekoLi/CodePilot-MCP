@@ -70,12 +70,19 @@ test("Storage uploads enforce create-only generation preconditions and reject co
   const digest = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
   let uploadUrl: URL | undefined;
   let existingIdentity = false;
+  let categoryDocs: Array<{name:string;fields:Record<string,unknown>}> = [];
+  const folderRow = (field:string,id:string,value:string) => ({name:"projects/adapter-test-project/databases/(default)/documents/users/adapter-test-owner/libraryChanges/"+field+"_"+id,fields:{ownerId:{stringValue:"adapter-test-owner"},field:{stringValue:field},entityId:{stringValue:id},value:{stringValue:value}}});
+
   const stub = createServer((req, res) => {
     if (existingIdentity && req.method === "GET" && req.url?.includes("/materialIdentities/")) {
       res.writeHead(200, {"content-type":"application/json"}).end(JSON.stringify({fields:{
         schemaVersion:{integerValue:"1"},ownerId:{stringValue:"adapter-test-owner"},
         sha256:{stringValue:digest(media)},materialId:{stringValue:"existing-material"},
       },updateTime:"2026-01-01T00:00:00Z"}));
+      return;
+    }
+    if (req.method === "GET" && req.url?.includes("/libraryChanges?")) {
+      res.writeHead(200, {"content-type":"application/json"}).end(JSON.stringify({documents:categoryDocs}));
       return;
     }
     if (req.method === "POST" && req.url?.startsWith("/upload/storage/v1/")) {
@@ -91,10 +98,10 @@ test("Storage uploads enforce create-only generation preconditions and reject co
   assert.ok(address && typeof address !== "string");
   const base = `http://127.0.0.1:${address.port}`;
   try {
-    const publish = () => publishBbcArtifacts({
+    const publish = (category:string|null=null) => publishBbcArtifacts({
       video_id: videoId,
       title: "Synthetic BBC publication",
-      category: null,
+      category,
       media_path: mediaPath,
       subtitle_path: subtitlePath,
       learning_content_path: learningPath,
@@ -113,7 +120,11 @@ test("Storage uploads enforce create-only generation preconditions and reject co
     await assert.rejects(publish(), /BBC_FIREBASE_MATERIAL_IDENTITY_CONFLICT/);
     assert.equal(Boolean(uploadUrl), false, "Conflicting canonical material is rejected before Storage upload");
     existingIdentity = false;
-    await assert.rejects(publish(), /BBC_FIREBASE_HTTP_412/);
+    categoryDocs=[folderRow("folderName","root","英文學習")];
+    await assert.rejects(publish("國際新聞"), /BBC_FIREBASE_CATEGORY_TARGET_INVALID/);
+    assert.equal(Boolean(uploadUrl),false,"Unresolved category must fail before Storage upload");
+    categoryDocs.push(folderRow("folderName","international","國際局勢與戰爭"),folderRow("folderParent","international","root"));
+    await assert.rejects(publish("國際新聞"), /BBC_FIREBASE_HTTP_412/);
     assert.ok(uploadUrl, "Storage upload adapter was reached");
     assert.equal(uploadUrl.searchParams.get("ifGenerationMatch"), "0");
     assert.equal(uploadUrl.searchParams.get("uploadType"), "multipart");
@@ -132,4 +143,18 @@ test("BBC category resolves existing direct children, never unrelated root or de
   assert.equal(resolveBbcCategoryFolder(docs,uid,"科技與科學").id,"pending");
   assert.equal(resolveBbcCategoryFolder([...docs,row("folderDeleted","health","1")],uid,"健康與醫療").id,"pending");
   assert.throws(()=>resolveBbcCategoryFolder(docs.filter(d=>d.id!=="folderName_root"),uid,"健康與醫療"),/ROOT_INVALID/);
+});
+
+test("Historical international category resolves only a unique active direct child",()=>{
+  const uid="owner";
+  const row=(field:string,id:string,value:string)=>({id:field+"_"+id,document:{fields:{ownerId:uid,field,entityId:id,value}}});
+  const root=[row("folderName","root","英文學習")];
+  const target=[row("folderName","international","國際局勢與戰爭"),row("folderParent","international","root")];
+  const docs=[...root,...target];
+  assert.equal(resolveBbcCategoryFolder(docs,uid,"國際新聞").id,"international");
+  assert.equal(resolveBbcCategoryFolder(docs,uid,"國際局勢與戰爭").id,"international");
+  assert.throws(()=>resolveBbcCategoryFolder(root,uid,"國際新聞"),/CATEGORY_TARGET_INVALID/);
+  assert.throws(()=>resolveBbcCategoryFolder([...docs,row("folderDeleted","international","1")],uid,"國際新聞"),/CATEGORY_TARGET_INVALID/);
+  assert.throws(()=>resolveBbcCategoryFolder([...docs,row("folderName","duplicate","國際局勢與戰爭"),row("folderParent","duplicate","root")],uid,"國際新聞"),/CATEGORY_TARGET_INVALID/);
+  assert.throws(()=>resolveBbcCategoryFolder([...root,row("folderName","archive","整理紀錄"),row("folderParent","archive","root"),row("folderName","nested","國際局勢與戰爭"),row("folderParent","nested","archive")],uid,"國際新聞"),/CATEGORY_TARGET_INVALID/);
 });

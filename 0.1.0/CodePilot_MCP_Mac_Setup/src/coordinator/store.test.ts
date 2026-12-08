@@ -8,7 +8,7 @@ import { BBC_COORDINATOR_WORKFLOW } from "./bbc-client.js";
 import {
   authenticateWorker, claimNextJob, createJobs, exportProgressCsv, getBbcWorkerToolCapabilities, hashCanonical, issueWorker, listJobArtifacts, releaseLease, getBbcWorkerPool, assertBbcAgentSlot, listWorkflowJobPage,
   getCoordinatorMaintenance, getJob, openCoordinatorDatabase, preparePublication, registerArtifact, claimPublication, finishPublication,
-  registerWorkflow, reportCheckpoint, revokeWorker, setCoordinatorMaintenance, submitQualityReceipt, type WorkerIdentity,
+  registerWorkflow, reportCheckpoint, revokeWorker, setCoordinatorMaintenance, submitQualityReceipt, failPublication, type WorkerIdentity,
 } from "./store.js";
 
 const NOW=1_800_000_000_000;
@@ -516,5 +516,35 @@ test("historical BBC title repair is fenced, evidence-bound, idempotent and pres
     assert.throws(()=>reportCheckpoint(f.db,job.job_id,lease,command(receiptId),NOW+13),/PUBLICATION_EXISTS/);
     assert.equal(auditCount(),1);
     assert.equal(getJob(f.db,job.job_id)!.title,title);
+  }finally{f.close();}
+});
+
+test("Permanent category failure permits a new fenced publication generation without rewriting history",()=>{
+  const f=fixture();try{
+    registerWorkflow(f.db,BBC_COORDINATOR_WORKFLOW,NOW);
+    issueWorker(f.db,worker("category-recovery",["bbc.pipeline"]),NOW);
+    const video="DemoCat0001",manifest="a".repeat(64);
+    const seed=createJobs(f.db,BBC_COORDINATOR_WORKFLOW.workflow_id,[{job_key:video,title:"Category recovery fixture",stage:"FIREBASE_SYNCHRONIZATION",checkpoint:{category:"國際新聞"}}],NOW).jobs[0]!;
+    let job=claimNextJob(f.db,"category-recovery",BBC_COORDINATOR_WORKFLOW.workflow_id,120000,NOW,video)!;
+    let lease={worker_id:"category-recovery",fencing_token:job.fencing_token};
+    const target={project:"demo-category",bucket:"demo-category.appspot.com",uid:"fixture",material_id:"bbc_"+video};
+    const receipt=(receipt_type:string,payload:Record<string,unknown>,now:number)=>submitQualityReceipt(f.db,job.job_id,lease,{receipt_type,receipt_sha256:hashCanonical(payload),dependency_hash:manifest,validator_version:"fixture",payload},now).receipt_id;
+    const first=preparePublication(f.db,job.job_id,lease,{idempotency_key:"category-generation-1",manifest_hash:manifest,target,quality_receipt_id:receipt("firebase_publication_quality",{quality_review_status:"PASSED"},NOW+1)},NOW+2);
+    const publisher=claimPublication(f.db,"publisher",NOW+3)!;
+    assert.equal(first.publication_generation,1);
+    failPublication(f.db,publisher,"publisher","BBC_FIREBASE_CATEGORY_TARGET_INVALID",NOW+4);
+    assert.equal(getJob(f.db,job.job_id)!.status,"FAILED");
+    job=claimNextJob(f.db,"category-recovery",BBC_COORDINATOR_WORKFLOW.workflow_id,120000,NOW+5,undefined,1,{jobId:seed.job_id,expectedStatus:"FAILED"})!;
+    assert.ok(job);lease={worker_id:"category-recovery",fencing_token:job.fencing_token};
+    // The receipt must be new and bound to the current fence, not a duplicate prior receipt.
+    const quality=receipt("firebase_publication_quality",{quality_review_status:"PASSED",fencing_token:lease.fencing_token,recovery_generation:2},NOW+6);
+    const input={idempotency_key:"category-generation-2",manifest_hash:manifest,target,quality_receipt_id:quality};
+    assert.throws(()=>preparePublication(f.db,job.job_id,lease,input,NOW+7),/RECOVERY_EVIDENCE_REQUIRED/);
+    receipt("recovery_review",{resolved:true,evidence:["fixture verified unique direct-child alias"],resolution:"Verified corrected category mapping"},NOW+8);
+    const second=preparePublication(f.db,job.job_id,lease,input,NOW+9);
+    assert.equal(second.publication_generation,2);assert.notEqual(first.publication_id,second.publication_id);
+    const history=f.db.prepare("SELECT state,manifest_hash,publication_generation,last_error_code FROM coordinator_publications WHERE job_id=? ORDER BY publication_generation").all(job.job_id);
+    assert.deepEqual(history,[{state:"PERMANENT_FAILURE",manifest_hash:manifest,publication_generation:1,last_error_code:"BBC_FIREBASE_CATEGORY_TARGET_INVALID"},{state:"REQUESTED",manifest_hash:manifest,publication_generation:2,last_error_code:null}]);
+    assert.equal(preparePublication(f.db,job.job_id,lease,input,NOW+10).publication_id,second.publication_id);
   }finally{f.close();}
 });
