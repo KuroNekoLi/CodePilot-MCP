@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { request } from "node:http";
+import { request, createServer } from "node:http";
 import { setTimeout as delay } from "node:timers/promises";
 import { closeSync, createReadStream, existsSync, ftruncateSync, readdirSync, mkdirSync, mkdtempSync, openSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { rm } from "node:fs/promises";
 import { join } from "node:path";
 import test from "node:test";
 import { createCoordinatorServer, selectPublicationArtifactByRole } from "./server.js";
@@ -383,7 +384,7 @@ test("Publisher reuses the configured artifact ceiling instead of the old 20 MiB
     }
     assert.equal(publication?.last_error_code,"BBC_FIREBASE_ARTIFACT_FILE_INVALID","21 MiB media must reach the downstream subtitle gate, not fail the old 20 MiB stored-artifact check");
     assert.equal(publication?.state,"PERMANENT_FAILURE");
-  }finally{await new Promise<void>(resolve=>server.close(()=>resolve()));rmSync(root,{recursive:true,force:true});}
+  }finally{await new Promise<void>(resolve=>server.close(()=>resolve()));await rm(root,{recursive:true,force:true,maxRetries:5,retryDelay:100});}
 });
 
 test("manifest is deterministic for identical hashes registered at different stages; legacy order remains verifiable",()=>{
@@ -431,4 +432,52 @@ test("Historical title repair over existing checkpoint API honors recovery fence
     assert.equal(snapshot.response.status,200);assert.equal(snapshot.body.manifest_hash,coordinatorPublicationManifestHash(repaired.body.job,snapshot.body.artifacts));
     assert.notEqual(snapshot.body.manifest_hash,coordinatorPublicationManifestHash(lease,snapshot.body.artifacts));
   }finally{await f.close();}
+});
+
+test("Category provisioning decision is bound to publication manifest without changing legacy shape",()=>{
+  const job={job_id:"job",job_key:"DemoCat0001",title:"Test",checkpoint:{category:"語言與溝通"}};
+  const legacy=coordinatorPublicationManifestHash(job,[]);
+  assert.equal(legacy,hashCanonical({job_id:job.job_id,job_key:job.job_key,title:job.title,category:job.checkpoint.category,artifacts:[]}));
+  const decision={mode:"create",category:job.checkpoint.category,taxonomy_hash:"a".repeat(64),reason:"No existing category fits this test."};
+  const updated={...job,checkpoint:{...job.checkpoint,category_resolution:decision}};
+  assert.notEqual(coordinatorPublicationManifestHash(updated,[]),legacy);
+  assert.notEqual(coordinatorPublicationManifestHash(updated,[]),coordinatorPublicationManifestHash({...updated,checkpoint:{...updated.checkpoint,category_resolution:{...decision,taxonomy_hash:"b".repeat(64)}}},[]));
+});
+
+test("Category taxonomy API is authenticated, scoped and read-only",async()=>{
+  const root=mkdtempSync(join(tmpdir(),"coordinator-taxonomy-"));
+  const uid="taxonomy-test-owner";
+  const row=(field:string,id:string,value:string,owner=uid)=>({name:"projects/test/databases/(default)/documents/users/"+owner+"/libraryChanges/"+field+"_"+id,fields:{ownerId:{stringValue:owner},field:{stringValue:field},entityId:{stringValue:id},value:{stringValue:value}}});
+  let reads=0,writes=0;
+  const firestore=createServer((req,res)=>{
+    if(req.method!=="GET"){writes++;res.writeHead(405).end();return;}
+    reads++;
+    res.writeHead(200,{"content-type":"application/json"}).end(JSON.stringify({documents:[row("folderName","root","英文學習"),row("folderName","cat","科技與人工智慧"),row("folderParent","cat","root"),row("folderName","hidden","不應回傳","other")]}));
+  });
+  await new Promise<void>(resolve=>firestore.listen(0,"127.0.0.1",resolve));
+  const address=firestore.address();assert.ok(address&&typeof address!=="string");
+  const server=createCoordinatorServer({databasePath:join(root,"state.sqlite3"),artifactDirectory:join(root,"artifacts"),adminToken:ADMIN,
+    firebasePublisher:{target:{project:"taxonomy-test",bucket:"taxonomy-test.appspot.com",uid,firestoreBase:"http://127.0.0.1:"+address.port},publisherId:"test",credentialProvider:()=>"fixture-only"}});
+  await new Promise<void>(resolve=>server.listen(0,"127.0.0.1",resolve));
+  const a=server.address();assert.ok(a&&typeof a!=="string");const base="http://127.0.0.1:"+a.port;
+  try{
+    const route="/api/v1/workflows/bbc-pipeline-v1/categories";
+    assert.equal((await json(base,route)).response.status,401);
+    await json(base,"/api/v1/admin/workflows",admin("POST",workflow));
+    const enroll=async(id:string,capabilities:string[])=>{
+      const identity={worker_id:id,device_id:id,runtime_id:"test",session_id:"test",instance_id:id,platform:"win32",capabilities};
+      const enrolled=await json(base,"/api/v1/admin/workers",{...admin("POST",identity),headers:{...admin("POST",identity).headers,"idempotency-key":"taxonomy-"+id}});
+      assert.equal(enrolled.response.status,201);return enrolled.body.token as string;
+    };
+    const unrelated=await enroll("taxonomy-unrelated",["unrelated.read"]);
+    assert.equal((await json(base,route,worker(unrelated,"GET"))).response.status,403);assert.equal(reads,0);
+    const authorized=await enroll("taxonomy-bbc",["bbc.pipeline"]);
+    const response=await json(base,route,worker(authorized,"GET"));
+    assert.equal(response.response.status,200);
+    assert.equal(response.body.root,"英文學習");assert.deepEqual(response.body.categories,["科技與人工智慧"]);
+    assert.match(response.body.taxonomy_hash,/^[a-f0-9]{64}$/);assert.equal(response.body.aliases["國際新聞"],"國際局勢與戰爭");
+    assert.equal(JSON.stringify(response.body).includes(uid),false);assert.equal(reads,1);assert.equal(writes,0);
+  }finally{
+    await new Promise<void>(resolve=>server.close(()=>resolve()));await new Promise<void>(resolve=>firestore.close(()=>resolve()));await rm(root,{recursive:true,force:true,maxRetries:5,retryDelay:100});
+  }
 });

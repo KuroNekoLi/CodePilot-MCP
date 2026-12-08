@@ -13,7 +13,7 @@ import { runBbcQualityV3 } from "./bbc-quality-v3.js";
 import { configureBbcFirebaseOwner, syncBbcJobToFirebase } from "./bbc-firebase-sync.js";
 import { getDataDirectory } from "../storage.js";
 import { requireProjectWriteAccess } from "../workspace/registry.js";
-import { capabilityRemote, workerAuthorizationRemote, checkpointRemote, claimRemote, claimRecoveryRemote, coordinatorJobMatchesVideo, discoverRemote, downloadArtifactRemote, getRemoteJob, hashCanonical, listArtifactsRemote, listQualityReceiptsRemote, listRemote, preparePublicationRemote, publicationStatusRemote, recoverRemote, releaseRemote, remoteConfig, renewRemote, resolveBbcArtifactRoot, runRemote, submitReceiptRemote, uploadArtifactRemote } from "../coordinator/bbc-client.js";
+import { capabilityRemote, workerAuthorizationRemote, checkpointRemote, claimRemote, claimRecoveryRemote, coordinatorJobMatchesVideo, discoverRemote, downloadArtifactRemote, getRemoteJob, hashCanonical, listArtifactsRemote, listQualityReceiptsRemote, listCategoriesRemote, listRemote, preparePublicationRemote, publicationStatusRemote, recoverRemote, releaseRemote, remoteConfig, renewRemote, resolveBbcArtifactRoot, runRemote, submitReceiptRemote, uploadArtifactRemote } from "../coordinator/bbc-client.js";
 
 export const BBC_STAGES = ["DISCOVERY", "DOWNLOAD", "CLASSIFICATION", "TRANSCRIPTION", "SUBTITLE_GENERATION", "SUBTITLE_REVIEW", "LEARNING_CONTENT_GENERATION", "CONTENT_VALIDATION", "LOCAL_PUBLICATION", "FIREBASE_SYNCHRONIZATION", "FINAL_VERIFICATION"] as const;
 export type BbcStage = typeof BBC_STAGES[number];
@@ -464,7 +464,7 @@ export function registerBbcPipeline(server: McpServer) {
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
     inputSchema: z.object({
       project_id: z.string().min(1).max(100),
-      action: z.enum(["run", "skill", "preflight", "bootstrap", "status", "discover", "validate", "configure-owner", "sync", "claim", "recovery-claim", "heartbeat", "recover", "recover-stage", "checkpoint", "advance", "release", "capabilities", "artifact-upload", "artifact-download", "artifact-list", "quality-receipt", "publication-prepare", "publication-status", "quality-v3", "maintenance-enter", "maintenance-exit", "drain-status"]).default("run"),
+      action: z.enum(["run", "skill", "preflight", "bootstrap", "status", "category-list", "discover", "validate", "configure-owner", "sync", "claim", "recovery-claim", "heartbeat", "recover", "recover-stage", "checkpoint", "advance", "release", "capabilities", "artifact-upload", "artifact-download", "artifact-list", "quality-receipt", "publication-prepare", "publication-status", "quality-v3", "maintenance-enter", "maintenance-exit", "drain-status"]).default("run"),
       video_id: z.string().optional(), worker_id: z.string().optional(), stage: z.enum([...BBC_STAGES, "NATIVE_VALIDATION"]).optional(),
       coordinator_job_id: z.string().optional(), recovery_expected_status:z.enum(["REVIEW_REQUIRED","FAILED","BLOCKED"]).optional(), fencing_token: z.number().int().positive().optional(), capabilities: z.array(z.string()).optional(),
       artifact_path: z.string().optional(), artifact_sha256: z.string().optional(), artifact_type: z.string().optional(), schema_version: z.string().optional(), validator_version: z.string().optional(), dependency_hash: z.string().optional(),
@@ -517,6 +517,11 @@ export function registerBbcPipeline(server: McpServer) {
     if(input.agent_slot!==undefined&&!configuredCoordinator)throw Error("BBC_COORDINATOR_WORKER_POOL_REQUIRED");
     if(input.agent_slot!==undefined&&(input.action==="run"||input.action==="discover"))throw Error("BBC_AGENT_SLOT_REQUIRES_CLAIM_ONLY");
     const coordinator=configuredCoordinator&&input.agent_slot!==undefined?{...configuredCoordinator,agentSlot:input.agent_slot}:configuredCoordinator;
+    if(input.action==="category-list"){
+      if(!coordinator)throw new Error("BBC_COORDINATOR_REQUIRED");
+      const result=await listCategoriesRemote(coordinator);
+      return {content:[{type:"text" as const,text:JSON.stringify(result)}],structuredContent:result};
+    }
     if (coordinator && bbcDrainStatus().enabled && ["run", "claim", "recovery-claim", "discover"].includes(input.action)) throw new Error("BBC_MAINTENANCE_DRAINING");
     if(coordinator){
       const jobId=input.coordinator_job_id,token=input.fencing_token;

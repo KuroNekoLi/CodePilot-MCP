@@ -162,6 +162,9 @@ export async function runRemote(config:RemoteConfig,limit:number,requestedJobKey
   return {discovery,worker_id:config.workerId,agent_slot:config.agentSlot??1,claimed:result.job,lease_ms:300_000,central_authority:true,capability_detection_required:true};
 }
 
+export async function listCategoriesRemote(config:RemoteConfig){
+  return coordinatorRequest<{root:string;categories:string[];taxonomy_hash:string;aliases:Record<string,string>}>(config,"/workflows/bbc-pipeline-v1/categories");
+}
 export async function listRemote(config:RemoteConfig,limit:number,offset=0) {
   const pageSize=Math.max(1,Math.min(limit,500));
   if(!Number.isSafeInteger(offset)||offset<0)throw Error("BBC_COORDINATOR_OFFSET_INVALID");

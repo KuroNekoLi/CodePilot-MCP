@@ -21,6 +21,7 @@ export type BbcPublicationJob = {
 };
 export type BbcPublicationContext = {
   target:BbcFirebaseTarget;
+  requireCategory?:boolean;
   publisherIdentity:{service:string;publication_id:string;generation:number};
   credentialProvider:()=>Promise<string>|string;
   artifactProvider:{root:string;resolve:(job:BbcPublicationJob)=>Promise<{media_path:string;subtitle_path:string;learning_content_path:string}>};
@@ -239,7 +240,8 @@ export async function publishBbcArtifacts(job: BbcPublicationJob, context:BbcPub
   // Fail before any Storage upload if the existing ELP category cannot be resolved.
   // Re-resolve during readback to detect a concurrent folder change.
   const libraryChanges = ["users", uid, "libraryChanges"];
-  const destination = await planCategory(client,libraryChanges,uid,job.category);
+  if(context.requireCategory&&!job.category?.trim())throw new Error("BBC_FIREBASE_CATEGORY_REQUIRED");
+  const destination = await planCategory(client,libraryChanges,uid,job.category,checkpoint.category_resolution);
   const folderId = destination?.id ?? null;
   const opId = randomUUID(), payloadHash = hash(Buffer.from([job.video_id, mediaHash, subtitleHash, learningHash].join("\n")));
   const uploaded: string[] = [], skipped: string[] = [];
@@ -273,6 +275,12 @@ export async function publishBbcArtifacts(job: BbcPublicationJob, context:BbcPub
   // updateTime / exists:false precondition is mandatory even on retries.
   writes.push({path:identityRef,fields:identityDocument,previous:identity});
 
+  if(destination?.provision){
+    // Create-only folder rows participate in the same atomic commit as materialFolders.
+    // A concurrent same-name creator conflicts on the deterministic ID; a retry reuses it.
+    for(const [field,value] of [["folderName",destination.name],["folderParent",destination.rootId]] as const)
+      writes.push({path:[...libraryChanges,field+"_"+destination.id],fields:{ownerId:uid,schemaVersion:1,field,entityId:destination.id,value,revision:1,opId:randomUUID()},previous:null});
+  }
   await planLibraryChange(client,writes,libraryChanges,uid,"materialTitle",materialId,job.title);
   if (folderId) await planLibraryChange(client,writes,libraryChanges,uid,"materialFolders",materialId,JSON.stringify([folderId]));
   for (const languageTag of ["en", "zh-TW"]) {
@@ -343,28 +351,67 @@ export async function syncBbcJobToFirebase(job:BbcPublicationJob):Promise<BbcFir
   return publishBbcArtifacts(job,{target:cfg,publisherIdentity:{service:"legacy-mac-sync",publication_id:randomUUID(),generation:1},credentialProvider:adminAccessToken,artifactProvider:{root:resolve(library),resolve:async(input)=>({media_path:input.media_path!,subtitle_path:input.subtitle_path!,learning_content_path:input.learning_content_path!})}});
 }
 
-// Resolve only active direct children of the ELP library root. Never invent a category folder.
-export function resolveBbcCategoryFolder(docs: Array<{id:string; document:{fields:Record<string,unknown>}}>, uid:string, rawCategory:string|null): {id:string;name:string;rootId:string} {
-  const changes = new Map(docs.filter(({document}) => document.fields.ownerId === uid).map(({id,document}) => [id,document.fields]));
-  const active = [...changes.values()].filter(x => x.field === "folderName" && typeof x.entityId === "string" && typeof x.value === "string" && changes.get("folderDeleted_"+x.entityId)?.value !== "1");
-  const parent = (id:string) => changes.get("folderParent_"+id)?.value || "";
-  const roots = active.filter(x => x.value === "英文學習" && !parent(String(x.entityId)));
-  if(roots.length !== 1) throw new Error("BBC_FIREBASE_LIBRARY_ROOT_INVALID");
-  const rootId = String(roots[0]!.entityId);
-  const category = rawCategory?.trim() || "";
-  if(category.length > 80 || /[\u0000-\u001f]/u.test(category)) throw new Error("BBC_FIREBASE_CATEGORY_INVALID");
-  const aliases: Record<string,string> = {"健康與醫療":"健康與生活","商業與經濟":"經濟與金融","國際新聞":"國際局勢與戰爭"};
-  const children = active.filter(x => parent(String(x.entityId)) === rootId);
-  const name = Object.hasOwn(aliases,category) ? aliases[category]! : category;
-  const exact = children.filter(x => x.value === name);
-  const candidates = exact.length ? exact : children.filter(x => x.value === "BBC News 待分類");
-  if(candidates.length !== 1) throw new Error("BBC_FIREBASE_CATEGORY_TARGET_INVALID");
-  return {id:String(candidates[0]!.entityId),name:String(candidates[0]!.value),rootId};
+// The ELP libraryChanges contract is authoritative. Never create a second root.
+type CategoryDoc={id:string;document:{fields:Record<string,unknown>}};
+type CategoryFolder={id:string;name:string;rootId:string};
+type CategoryPlan=CategoryFolder&{provision?:true};
+const CATEGORY_ALIASES:Record<string,string>={"健康與醫療":"健康與生活","商業與經濟":"經濟與金融","國際新聞":"國際局勢與戰爭"};
+function categoryKey(name:string){return name.normalize("NFKC").trim().replace(/\s+/gu," ").toLocaleLowerCase("en-US");}
+function categoryName(raw:string|null){
+  const value=raw?.normalize("NFKC").trim()??"";
+  if(!value||value.length>80||/[\u0000-\u001f\u007f/\\]/u.test(value)||categoryKey(value)==="英文學習"||categoryKey(value)==="."||categoryKey(value)==="..")throw new Error("BBC_FIREBASE_CATEGORY_INVALID");
+  return Object.hasOwn(CATEGORY_ALIASES,value)?CATEGORY_ALIASES[value]!:value.normalize("NFKC").trim().replace(/\s+/gu," ");
 }
-async function planCategory(client: FirebaseOwnerClient, collection:string[], uid:string, rawCategory:string|null) {
-  // Preserve category-less legacy behavior; categorized publications always resolve a real folder.
-  if (!rawCategory?.trim()) return null;
-  return resolveBbcCategoryFolder(await client.listDocs(collection),uid,rawCategory);
+function categoryTree(docs:CategoryDoc[],uid:string){
+  const changes=new Map(docs.filter(({document})=>document.fields.ownerId===uid).map(({id,document})=>[id,document.fields]));
+  const active=[...changes.values()].filter(x=>x.field==="folderName"&&typeof x.entityId==="string"&&/^[A-Za-z0-9_-]{1,128}$/.test(x.entityId)&&typeof x.value==="string"&&changes.get("folderDeleted_"+x.entityId)?.value!=="1");
+  const parent=(id:string)=>changes.get("folderParent_"+id)?.value||"";
+  const roots=active.filter(x=>x.value==="英文學習"&&!parent(String(x.entityId)));
+  if(roots.length!==1)throw new Error("BBC_FIREBASE_LIBRARY_ROOT_INVALID");
+  const rootId=String(roots[0]!.entityId);
+  const folders=active.filter(x=>parent(String(x.entityId))===rootId).map(x=>({id:String(x.entityId),name:String(x.value),rootId})).sort((a,b)=>a.id<b.id?-1:a.id>b.id?1:0);
+  const taxonomy_hash=hash(Buffer.from(JSON.stringify({rootId,folders})));
+  return {rootId,folders,taxonomy_hash,changes};
+}
+export function bbcCategoryTaxonomy(docs:CategoryDoc[],uid:string){
+  const {folders,taxonomy_hash}=categoryTree(docs,uid);
+  // Only category names and a snapshot fingerprint leave the publisher boundary.
+  return {root:"英文學習",categories:folders.map(x=>x.name).sort(),taxonomy_hash,aliases:CATEGORY_ALIASES};
+}
+export async function listBbcCategoryTaxonomy(target:BbcFirebaseTarget,credentialProvider:()=>Promise<string>|string){
+  const client=new FirebaseOwnerClient(target,await credentialProvider());
+  return bbcCategoryTaxonomy(await client.listDocs(["users",target.uid,"libraryChanges"]),target.uid);
+}
+function exactCategory(folders:CategoryFolder[],name:string){
+  const exact=folders.filter(x=>categoryKey(x.name)===categoryKey(name));
+  if(exact.length>1)throw new Error("BBC_FIREBASE_CATEGORY_TARGET_INVALID");
+  return exact[0];
+}
+export function resolveBbcCategoryFolder(docs:CategoryDoc[],uid:string,rawCategory:string|null):CategoryFolder{
+  const {folders}=categoryTree(docs,uid);
+  const name=categoryName(rawCategory);
+  const result=exactCategory(folders,name)??exactCategory(folders,"BBC News 待分類");
+  if(!result)throw new Error("BBC_FIREBASE_CATEGORY_TARGET_INVALID");
+  return result;
+}
+export function planBbcCategoryFolder(docs:CategoryDoc[],uid:string,rawCategory:string|null,decision:unknown):CategoryPlan{
+  const tree=categoryTree(docs,uid),name=categoryName(rawCategory);
+  const existing=exactCategory(tree.folders,name);
+  if(existing)return existing;
+  const intent=decision&&typeof decision==="object"&&!Array.isArray(decision)?decision as Record<string,unknown>:{};
+  if(intent.mode!=="create")return resolveBbcCategoryFolder(docs,uid,rawCategory);
+  if(intent.category!==rawCategory||typeof intent.reason!=="string"||intent.reason.trim().length<12||intent.reason.length>1000||categoryKey(name)==="bbc news 待分類")throw new Error("BBC_FIREBASE_CATEGORY_DECISION_INVALID");
+  // If another publisher has created this exact category, the existing check above wins.
+  // Any other taxonomy change requires a fresh semantic decision, not blind provisioning.
+  if(intent.taxonomy_hash!==tree.taxonomy_hash)throw new Error("BBC_FIREBASE_CATEGORY_TAXONOMY_STALE");
+  const id="bbc_cat_"+hash(Buffer.from(JSON.stringify([tree.rootId,categoryKey(name)])));
+  if(["folderName","folderParent","folderDeleted"].some(field=>tree.changes.has(field+"_"+id)))throw new Error("BBC_FIREBASE_CATEGORY_ID_CONFLICT");
+  return {id,name,rootId:tree.rootId,provision:true};
+}
+async function planCategory(client:FirebaseOwnerClient,collection:string[],uid:string,rawCategory:string|null,decision:unknown){
+  // Keep category-less legacy publications compatible; classified jobs use a real folder.
+  if(!rawCategory?.trim())return null;
+  return planBbcCategoryFolder(await client.listDocs(collection),uid,rawCategory,decision);
 }
 
 async function planLibraryChange(client: FirebaseOwnerClient, writes:Array<{path:readonly string[];fields:Record<string,unknown>;previous:FirestoreDoc|null}>, collection: string[], uid: string, field: string, id: string, value: string): Promise<void> {

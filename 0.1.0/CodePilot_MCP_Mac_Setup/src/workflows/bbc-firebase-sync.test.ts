@@ -73,7 +73,51 @@ test("Storage uploads enforce create-only generation preconditions and reject co
   let categoryDocs: Array<{name:string;fields:Record<string,unknown>}> = [];
   const folderRow = (field:string,id:string,value:string) => ({name:"projects/adapter-test-project/databases/(default)/documents/users/adapter-test-owner/libraryChanges/"+field+"_"+id,fields:{ownerId:{stringValue:"adapter-test-owner"},field:{stringValue:field},entityId:{stringValue:id},value:{stringValue:value}}});
 
+  // Simulate immutable pre-existing objects and Firestore atomic write preconditions.
+  let fullPublication=false,revision=0,competingFolder=false;
+  const db=new Map<string,{name:string;fields:Record<string,unknown>;updateTime:string}>();
+  const batches:Array<Array<{update:{name:string;fields:Record<string,any>};currentDocument:{exists?:boolean;updateTime?:string}}>>=[];
+  const uid="adapter-test-owner",materialId="bbc_"+videoId,assetId=materialId+"_"+digest(media).slice(0,20);
+  const objects=new Map([
+    ["users/"+uid+"/assets/"+assetId+"/"+digest(media),{bytes:media,metadata:{ownerId:uid,assetId,sha256:digest(media)}}],
+    ["users/"+uid+"/subtitles/"+materialId+"/"+digest(subtitle),{bytes:subtitle,metadata:{ownerId:uid,sha256:digest(subtitle)}}],
+    ["users/"+uid+"/learning/"+materialId+"/"+digest(learning),{bytes:learning,metadata:{ownerId:uid,sha256:digest(learning)}}],
+  ]);
   const stub = createServer((req, res) => {
+    if(fullPublication){
+      const url=new URL(req.url??"/","http://127.0.0.1/");
+      const send=(status:number,value:unknown)=>res.writeHead(status,{"content-type":"application/json"}).end(JSON.stringify(value));
+      if(req.method==="GET"&&url.pathname.startsWith("/v0/b/")){
+        const path=decodeURIComponent(url.pathname.split("/o/")[1]??"");const obj=objects.get(path);
+        if(!obj){send(404,{});return;}
+        if(url.searchParams.get("alt")==="media"){res.writeHead(200).end(obj.bytes);return;}
+        send(200,{name:path,size:String(obj.bytes.length),metadata:obj.metadata});return;
+      }
+      if(req.method==="GET"&&url.pathname.endsWith("/libraryChanges")){
+        send(200,{documents:[...db.values()].filter(d=>d.name.includes("/libraryChanges/"))});return;
+      }
+      if(req.method==="GET"&&url.pathname.startsWith("/v1/projects/")){
+        const doc=db.get(decodeURIComponent(url.pathname.slice(4)));
+        send(doc?200:404,doc??{});return;
+      }
+      if(req.method==="POST"&&url.pathname.endsWith("/documents:commit")){
+        const chunks:Buffer[]=[];req.on("data",chunk=>chunks.push(Buffer.from(chunk)));req.on("end",()=>{
+          const body=JSON.parse(Buffer.concat(chunks).toString("utf8")) as {writes:typeof batches[number]};
+          if(competingFolder&&body.writes.some(w=>w.update.fields.field?.stringValue==="folderName")){
+            // Model the other BBC publication winning immediately before our atomic commit.
+            competingFolder=false;
+            for(const w of body.writes.filter(w=>["folderName","folderParent"].includes(w.update.fields.field?.stringValue)))
+              db.set(w.update.name,{...w.update,updateTime:new Date(1800000000000+ ++revision).toISOString()});
+          }
+          const ok=body.writes.every(w=>{const current=db.get(w.update.name);return w.currentDocument.exists===false?!current:current?.updateTime===w.currentDocument.updateTime;});
+          if(!ok){send(409,{});return;}
+          batches.push(body.writes);
+          for(const w of body.writes)db.set(w.update.name,{...w.update,updateTime:new Date(1800000000000+ ++revision).toISOString()});
+          send(200,{});
+        });return;
+      }
+    }
+
     if (existingIdentity && req.method === "GET" && req.url?.includes("/materialIdentities/")) {
       res.writeHead(200, {"content-type":"application/json"}).end(JSON.stringify({fields:{
         schemaVersion:{integerValue:"1"},ownerId:{stringValue:"adapter-test-owner"},
@@ -98,7 +142,7 @@ test("Storage uploads enforce create-only generation preconditions and reject co
   assert.ok(address && typeof address !== "string");
   const base = `http://127.0.0.1:${address.port}`;
   try {
-    const publish = (category:string|null=null) => publishBbcArtifacts({
+    const publish = (category:string|null=null,decision?:unknown,requireCategory=false) => publishBbcArtifacts({
       video_id: videoId,
       title: "Synthetic BBC publication",
       category,
@@ -109,9 +153,10 @@ test("Storage uploads enforce create-only generation preconditions and reject co
       subtitle_hash: digest(subtitle),
       learning_content_hash: digest(learning),
       quality_review_status: "PASSED",
-      checkpoint_json: JSON.stringify({ quality_gate: { subtitle_reviewed: true, learning_reviewed: true, content_validation: true } }),
+      checkpoint_json: JSON.stringify({ quality_gate: { subtitle_reviewed: true, learning_reviewed: true, content_validation: true },category_resolution:decision }),
     }, {
       target: { project: "adapter-test-project", bucket: "adapter-test-bucket", uid: "adapter-test-owner", firestoreBase: base, storageBase: base, storageUploadBase: base },
+      requireCategory,
       publisherIdentity: { service: "adapter-test", publication_id: "adapter-test-publication", generation: 1 },
       credentialProvider: () => "adapter-test-token",
       artifactProvider: { root: fixtureRoot, resolve: async () => ({ media_path: mediaPath, subtitle_path: subtitlePath, learning_content_path: learningPath }) },
@@ -120,6 +165,8 @@ test("Storage uploads enforce create-only generation preconditions and reject co
     await assert.rejects(publish(), /BBC_FIREBASE_MATERIAL_IDENTITY_CONFLICT/);
     assert.equal(Boolean(uploadUrl), false, "Conflicting canonical material is rejected before Storage upload");
     existingIdentity = false;
+    await assert.rejects(publish(null,undefined,true),/CATEGORY_REQUIRED/);
+    assert.equal(Boolean(uploadUrl),false);
     categoryDocs=[folderRow("folderName","root","英文學習")];
     await assert.rejects(publish("國際新聞"), /BBC_FIREBASE_CATEGORY_TARGET_INVALID/);
     assert.equal(Boolean(uploadUrl),false,"Unresolved category must fail before Storage upload");
@@ -128,13 +175,49 @@ test("Storage uploads enforce create-only generation preconditions and reject co
     assert.ok(uploadUrl, "Storage upload adapter was reached");
     assert.equal(uploadUrl.searchParams.get("ifGenerationMatch"), "0");
     assert.equal(uploadUrl.searchParams.get("uploadType"), "multipart");
+    // Actual publication code, simulated HTTP service: create a folder and its material together.
+    fullPublication=true;uploadUrl=undefined;
+    for(const row of categoryDocs)db.set(row.name,{...row,updateTime:"2026-01-01T00:00:00Z"});
+    const snapshot=bbcCategoryTaxonomy(categoryDocs.map(row=>({id:row.name.split("/").at(-1)!,document:{fields:Object.fromEntries(Object.entries(row.fields).map(([k,v])=>[k,(v as {stringValue:string}).stringValue]))}})),uid);
+    const decision={mode:"create",category:"語言與溝通",taxonomy_hash:snapshot.taxonomy_hash,reason:"現有國際分類不適合本教材的語言與溝通主題"};
+    const first=await publish(decision.category,decision);
+    assert.equal(first.firebase_sync_status,"VERIFIED");assert.deepEqual(first.skipped,["media","subtitle","learning_content"]);assert.deepEqual(first.uploaded,[]);
+    assert.equal(uploadUrl,undefined);
+    const provision=batches.find(batch=>batch.some(w=>w.update.fields.field?.stringValue==="folderName"))!;
+    assert.ok(provision);
+    const folder=provision.find(w=>w.update.fields.field?.stringValue==="folderName")!;
+    const id=folder.update.fields.entityId.stringValue;
+    const parent=provision.find(w=>w.update.fields.field?.stringValue==="folderParent")!;
+    const material=provision.find(w=>w.update.fields.field?.stringValue==="materialFolders")!;
+    assert.equal(folder.currentDocument.exists,false);assert.equal(parent.currentDocument.exists,false);
+    assert.equal(parent.update.fields.entityId.stringValue,id);assert.equal(parent.update.fields.value.stringValue,"root");
+    assert.equal(material.update.fields.value.stringValue,JSON.stringify([id]));
+    assert.ok(provision.some(w=>w.update.name.endsWith("/materials/"+materialId)));
+    const before=batches.filter(batch=>batch.some(w=>w.update.fields.field?.stringValue==="folderName")).length;
+    const retry=await publish(decision.category,decision);
+    assert.equal(retry.firebase_sync_status,"VERIFIED");
+    assert.equal(batches.filter(batch=>batch.some(w=>w.update.fields.field?.stringValue==="folderName")).length,before,"retry must reuse the existing folder");
+    assert.equal([...db.values()].filter(row=>(row.fields.field as any)?.stringValue==="folderName"&&(row.fields.value as any)?.stringValue===decision.category).length,1);
+    // Fresh isolated simulated state. Another publisher creates the same deterministic folder.
+    db.clear();batches.length=0;
+    for(const row of categoryDocs)db.set(row.name,{...row,updateTime:"2026-01-01T00:00:00Z"});
+    competingFolder=true;
+    await assert.rejects(publish(decision.category,decision),/BBC_FIREBASE_HTTP_409/);
+    assert.equal([...db.keys()].some(name=>name.endsWith("/materials/"+materialId)),false,"losing batch must not partially publish material");
+    assert.equal([...db.values()].filter(row=>(row.fields.field as any)?.stringValue==="folderName"&&(row.fields.value as any)?.stringValue===decision.category).length,1);
+    const recovered=await publish(decision.category,decision);
+    assert.equal(recovered.firebase_sync_status,"VERIFIED");
+    assert.equal([...db.values()].filter(row=>(row.fields.field as any)?.stringValue==="folderName"&&(row.fields.value as any)?.stringValue===decision.category).length,1);
+    assert.equal(batches.some(batch=>batch.some(w=>w.update.fields.field?.stringValue==="folderName")),false,"loser reuses winner's folder");
+
+
   } finally {
     await new Promise<void>((resolveClose, rejectClose) => stub.close((error) => error ? rejectClose(error) : resolveClose()));
   }
 });
 
 
-import { resolveBbcCategoryFolder } from "./bbc-firebase-sync.js";
+import { resolveBbcCategoryFolder, bbcCategoryTaxonomy, planBbcCategoryFolder } from "./bbc-firebase-sync.js";
 test("BBC category resolves existing direct children, never unrelated root or deleted folder", () => {
   const uid="owner";
   const row=(field:string,id:string,value:string)=>({id:field+"_"+id,document:{fields:{ownerId:uid,field,entityId:id,value}}});
@@ -157,4 +240,31 @@ test("Historical international category resolves only a unique active direct chi
   assert.throws(()=>resolveBbcCategoryFolder([...docs,row("folderDeleted","international","1")],uid,"國際新聞"),/CATEGORY_TARGET_INVALID/);
   assert.throws(()=>resolveBbcCategoryFolder([...docs,row("folderName","duplicate","國際局勢與戰爭"),row("folderParent","duplicate","root")],uid,"國際新聞"),/CATEGORY_TARGET_INVALID/);
   assert.throws(()=>resolveBbcCategoryFolder([...root,row("folderName","archive","整理紀錄"),row("folderParent","archive","root"),row("folderName","nested","國際局勢與戰爭"),row("folderParent","nested","archive")],uid,"國際新聞"),/CATEGORY_TARGET_INVALID/);
+});
+
+test("Automatic categories reuse normalized names, provision deterministically, reject stale snapshots and tombstones",()=>{
+  const uid="owner";
+  const row=(field:string,id:string,value:string,ownerId=uid)=>({id:field+"_"+id,document:{fields:{ownerId,field,entityId:id,value}}});
+  const root=[row("folderName","root","英文學習")];
+  const existing=[...root,row("folderName","tech","科技與人工智慧"),row("folderParent","tech","root"),row("folderName","pending","BBC News 待分類"),row("folderParent","pending","root"),row("folderName","foreign","不應顯示","other")];
+  const taxonomy=bbcCategoryTaxonomy(existing,uid);
+  assert.deepEqual(taxonomy.categories,["BBC News 待分類","科技與人工智慧"]);
+  assert.equal(taxonomy.root,"英文學習");
+  assert.equal(taxonomy.taxonomy_hash,bbcCategoryTaxonomy([...existing].reverse(),uid).taxonomy_hash);
+  const name="語言與溝通";
+  const decision={mode:"create",category:name,taxonomy_hash:taxonomy.taxonomy_hash,reason:"現有分類均不適合本教材的核心語言溝通議題"};
+  const planned=planBbcCategoryFolder(existing,uid,name,decision);
+  assert.equal(planned.provision,true);assert.equal(planned.rootId,"root");assert.match(planned.id,/^bbc_cat_[a-f0-9]{64}$/);
+  assert.deepEqual(planBbcCategoryFolder([...existing].reverse(),uid,name,decision),planned);
+  const created=[...existing,row("folderName",planned.id,name),row("folderParent",planned.id,"root")];
+  assert.deepEqual(planBbcCategoryFolder(created,uid,name,decision),{id:planned.id,name,rootId:"root"});
+  const mixed=[...existing,row("folderName","english","ＡＩ  Ethics"),row("folderParent","english","root")];
+  assert.equal(planBbcCategoryFolder(mixed,uid,"AI Ethics",null).id,"english");
+  assert.throws(()=>planBbcCategoryFolder([...existing,row("folderName","other","藝術"),row("folderParent","other","root")],uid,name,decision),/TAXONOMY_STALE/);
+  assert.throws(()=>planBbcCategoryFolder(existing,uid,name,{...decision,reason:"short"}),/DECISION_INVALID/);
+  for(const invalid of ["英文學習","a/b","a／b","..",""])assert.throws(()=>planBbcCategoryFolder(existing,uid,invalid,decision),/CATEGORY_INVALID/);
+  const deleted=[...created,row("folderDeleted",planned.id,"1")];
+  assert.throws(()=>planBbcCategoryFolder(deleted,uid,name,{...decision,taxonomy_hash:bbcCategoryTaxonomy(deleted,uid).taxonomy_hash}),/CATEGORY_ID_CONFLICT/);
+  assert.throws(()=>planBbcCategoryFolder([...created,row("folderName","duplicate",name),row("folderParent","duplicate","root")],uid,name,decision),/CATEGORY_TARGET_INVALID/);
+  assert.throws(()=>bbcCategoryTaxonomy([...existing,row("folderName","root2","英文學習")],uid),/ROOT_INVALID/);
 });

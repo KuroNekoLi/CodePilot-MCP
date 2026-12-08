@@ -17,7 +17,7 @@ import {
   claimPublication, preparePublication, finishPublication, failPublication, renewPublicationOwnership, getCoordinatorMaintenance, setCoordinatorMaintenance, workerCanAccessWorkflow,
   type CoordinatorStatus, type StageDefinition, type PublicationRow,
 } from "./store.js";
-import { publishBbcArtifacts, type BbcFirebaseTarget, type BbcPublicationJob } from "../workflows/bbc-firebase-sync.js";
+import { listBbcCategoryTaxonomy, publishBbcArtifacts, type BbcFirebaseTarget, type BbcPublicationJob } from "../workflows/bbc-firebase-sync.js";
 import { BBC_PUBLICATION_MAX_MEDIA, BBC_PUBLICATION_MAX_SMALL, BBC_PUBLICATION_MAX_TITLE_LENGTH } from "../workflows/bbc-publication-limits.js";
 
 export type CoordinatorServerOptions = { databasePath: string; artifactDirectory: string; adminToken: string; migrationToken?:string; dashboardToken?: string; maxArtifactBytes?: number; maxArtifactStorageBytes?: number; maxConcurrentUploads?: number; firebasePublisher?:{target:BbcFirebaseTarget;credentialProvider:()=>Promise<string>|string;publisherId:string}; publisherTestHooks?:NonNullable<Parameters<typeof publishBbcArtifacts>[1]["hooks"]> };
@@ -171,6 +171,7 @@ async function putArtifactStream(root:string,sha256:string,req:IncomingMessage,m
 export function coordinatorPublicationManifestHash(job:{job_id:string;job_key:string;title:string;checkpoint:Record<string,unknown>},artifacts:Array<Record<string,any>>,legacyOrder=false){
   const compare=(a:string,b:string)=>a<b?-1:a>b?1:0;
   return hashCanonical({job_id:job.job_id,job_key:job.job_key,title:job.title,category:typeof job.checkpoint.category==="string"?job.checkpoint.category:null,
+    ...(job.checkpoint.category_resolution!==undefined?{category_resolution:job.checkpoint.category_resolution}:{}),
     artifacts:artifacts.map(a=>({artifact_type:a.artifact_type,sha256:a.sha256,size_bytes:a.size_bytes,stage:a.stage,dependency_hash:a.dependency_hash??null})).sort((a,b)=>legacyOrder?(a.artifact_type.localeCompare(b.artifact_type)||a.sha256.localeCompare(b.sha256)):(compare(a.artifact_type,b.artifact_type)||compare(a.sha256,b.sha256)||compare(String(a.stage),String(b.stage))||compare(String(a.dependency_hash??""),String(b.dependency_hash??""))||Number(a.size_bytes)-Number(b.size_bytes)))});
 }
 export function selectPublicationArtifactByRole(rows:Array<Record<string,any>>,role:"media"|"subtitle"|"learning_content",expectedSha?:unknown){
@@ -217,7 +218,7 @@ async function executePublication(db:ReturnType<typeof openCoordinatorDatabase>,
     // Keep the publication's immutable Firebase destination while using the live server-owned
     // transport endpoints, which may be corrected after a request has been durably prepared.
     const target={...targetSnapshot,...runtimeTarget};
-    const result=await publishBbcArtifacts(publicationJob,{target,publisherIdentity:{service:options.publisherId,publication_id:row.publication_id,generation:row.publication_generation},credentialProvider:options.credentialProvider,
+    const result=await publishBbcArtifacts(publicationJob,{target,requireCategory:true,publisherIdentity:{service:options.publisherId,publication_id:row.publication_id,generation:row.publication_generation},credentialProvider:options.credentialProvider,
       artifactProvider:{root:tempRoot,resolve:async()=>({media_path:mediaPath,subtitle_path:subtitlePath,learning_content_path:learningPath})},...(testHooks?{hooks:testHooks}:{})});
     if(ownershipLost)throw new Error("COORDINATOR_PUBLISHER_OWNERSHIP_LOST");
     const receipt={schema_version:1,source:"coordinator-server-publisher",publication_id:row.publication_id,publication_generation:row.publication_generation,manifest_hash:row.manifest_hash,
@@ -344,6 +345,11 @@ export function createCoordinatorServer(options:CoordinatorServerOptions):Server
         assertWorkerLease(db,jobId,worker.worker_id,fencingToken);
         assertRequestSlot(jobId,fencingToken);
       };
+      if(method==="GET"&&path===API+"/workflows/bbc-pipeline-v1/categories"){
+        if(!workerCanAccessWorkflow(db,worker.capabilities,"bbc-pipeline-v1"))return fail(res,403,"COORDINATOR_WORKFLOW_FORBIDDEN",requestId);
+        if(!options.firebasePublisher)return fail(res,503,"COORDINATOR_SERVER_PUBLISHER_UNAVAILABLE",requestId,true);
+        return send(res,200,await listBbcCategoryTaxonomy(options.firebasePublisher.target,options.firebasePublisher.credentialProvider));
+      }
       const cap=path.match(new RegExp(`^${API}/workers/([^/]+)/capabilities$`));
       if(method==="PUT"&&cap){const workerId=decodeURIComponent(cap[1]!);if(workerId!==worker.worker_id)return fail(res,403,"COORDINATOR_WORKER_FORBIDDEN",requestId);const input=parsed(z.object({capabilities:capabilitiesSchema}),await jsonBody(req));if(hasBbcWorkflowAccess(worker.capabilities)){const requested=input.capabilities.filter(capability=>capability!=="bbc.pipeline");try{return send(res,200,updateBbcWorkerToolCapabilities(db,workerId,requested));}catch(error){if(error instanceof Error&&error.message==="COORDINATOR_BBC_TOOL_CAPABILITY_INVALID")return fail(res,403,error.message,requestId);throw error;}}if(!canUpdateWorkerCapabilities(worker.capabilities,input.capabilities))return fail(res,403,"COORDINATOR_CAPABILITY_ESCALATION_FORBIDDEN",requestId);return send(res,200,updateWorkerCapabilities(db,workerId,input.capabilities));}
       const workerStatus=path.match(new RegExp(`^${API}/workers/([^/]+)$`));
