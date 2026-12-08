@@ -25,7 +25,8 @@ Long-lived Tunnel/Coordinator forwarding services are not cutover jobs.
    ```
    The update-macos.sh wrapper routes here too. The old connect-macos.sh --update does not; do not use it for deployment. No launchd
    cutover job is installed. A per-user atomic lock rejects concurrent updates.
-   Only the exact legacy com.codepilot.release.<7-40 lowercase hex chars> labels
+   Only exact legacy com.codepilot.release.<7-40 lowercase hex chars> or
+   com.codepilot.gateway.cutover.<7-40 lowercase hex chars> labels
    in the current GUI domain or matching user LaunchAgents plist files are disabled.
    Matching regular plist files are verified by their internal Label then quarantined
    under the user CodePilotMCP application support directory. Stable services and

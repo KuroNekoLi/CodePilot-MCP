@@ -10,6 +10,7 @@ const id = 'tunnel_0123456789abcdef0123456789abcdef';
 const alias = 'codepilot-test';
 const a = 'com.codepilot.release.fa55723';
 const b = 'com.codepilot.release.1234567';
+const legacyGateway = 'com.codepilot.gateway.cutover.759fd86';
 const stable = 'com.codepilot.bbc-coordinator-tunnel';
 const sha = 'fa55723' + '0'.repeat(33);
 function temp(t) {
@@ -19,7 +20,7 @@ function temp(t) {
 }
 
 test('release matcher excludes long-lived tunnel, unrelated and near-match jobs',()=>{
-  assert.deepEqual(legacyReleaseLabels('123 0 '+a+'\n- 0 '+stable+'\n- 0 '+b+'\n- 0 '+a+'.backup\n- 0 '+a),[b,a]);
+  assert.deepEqual(legacyReleaseLabels('123 0 '+a+'\n- 0 '+stable+'\n- 0 '+b+'\n- 0 '+a+'.backup\n- 0 '+a+'\n- 0 '+legacyGateway+'\n- 0 com.codepilot.gateway.cutover.not-a-sha'),[legacyGateway,b,a]);
 });
 test('per-user lock prevents overlapping deployment and releases on ordinary failure',t=>{
   const root=temp(t);
@@ -37,8 +38,8 @@ test('only clean SHA-addressed release directories are accepted',()=>{
 test('legacy jobs are disabled, unloaded and quarantined; healthy tunnel is untouched',t=>{
   const home=temp(t), agents=join(home,'Library','LaunchAgents');
   mkdirSync(agents,{recursive:true});
-  for(const label of [a,b,stable])writeFileSync(join(agents,label+'.plist'),label);
-  const loaded=new Set([a,stable]), calls=[];
+  for(const label of [a,b,legacyGateway,stable])writeFileSync(join(agents,label+'.plist'),label);
+  const loaded=new Set([a,legacyGateway,stable]), calls=[];
   const execute=(command,args)=>{
     calls.push(args);
     if(command.endsWith('plutil'))return args.at(-1).split(/[\\/]/).at(-1).slice(0,-6);
@@ -46,10 +47,10 @@ test('legacy jobs are disabled, unloaded and quarantined; healthy tunnel is unto
     if(args[0]==='bootout')loaded.delete(args[1].split('/').at(-1));
     return '';
   };
-  assert.deepEqual(cleanupLegacyReleaseJobs({home,uid:501,execute}),[b,a]);
+  assert.deepEqual(cleanupLegacyReleaseJobs({home,uid:501,execute}),[legacyGateway,b,a]);
   assert.deepEqual([...loaded],[stable]);
   assert.deepEqual(readdirSync(agents),[stable+'.plist']);
-  assert.equal(readdirSync(join(home,'Library','Application Support','CodePilotMCP','retired-release-jobs')).length,2);
+  assert.equal(readdirSync(join(home,'Library','Application Support','CodePilotMCP','retired-release-jobs')).length,3);
   assert.ok(!calls.some(args=>args[0]!=='print'&&args.some(x=>x.endsWith(stable))));
   assert.deepEqual(cleanupLegacyReleaseJobs({home,uid:501,execute}),[]);
 });

@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 
 // Only old version-specific, one-shot cutover jobs. Never match a tunnel service.
-const releaseLabel = /^com\.codepilot\.release\.[a-f0-9]{7,40}$/;
+const releaseLabel = /^com\.codepilot\.(?:release|gateway\.cutover)\.[a-f0-9]{7,40}$/;
 export function legacyReleaseLabels(domainOutput) {
   return [...new Set(domainOutput.split(/\r?\n/).map(line => line.trim().split(/\s+/).at(-1)).filter(label => releaseLabel.test(label || '')))].sort();
 }
