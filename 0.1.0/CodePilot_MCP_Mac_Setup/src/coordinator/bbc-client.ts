@@ -203,8 +203,14 @@ export async function releaseRemote(config:RemoteConfig,jobId:string,fencingToke
 export async function checkpointRemote(config:RemoteConfig,jobId:string,fencingToken:number,input:{stage:string;status:string;patch?:Record<string,unknown>;checkpoint?:Record<string,unknown>}) {
   return coordinatorRequest(config,`/jobs/${encodeURIComponent(jobId)}/checkpoint`,{method:"PUT",body:JSON.stringify({fencing_token:fencingToken,...input})});
 }
+export async function workerAuthorizationRemote(config:RemoteConfig) {
+  const own=await coordinatorRequest<{worker_id:string;capabilities:string[];tool_capabilities?:string[]}>(config,`/workers/${encodeURIComponent(config.workerId)}`);
+  if(own.worker_id!==config.workerId||!Array.isArray(own.capabilities))throw Error("BBC_COORDINATOR_WORKER_AUTHORIZATION_INVALID");
+  return {worker_id:own.worker_id,capabilities:own.capabilities,tool_capabilities:own.tool_capabilities??[],workflow_authorized:own.capabilities.includes("bbc.pipeline"),authority:"vps-coordinator"};
+}
 export async function capabilityRemote(config:RemoteConfig,capabilities:string[]) {
-  return coordinatorRequest(config,`/workers/${encodeURIComponent(config.workerId)}/capabilities`,{method:"PUT",body:JSON.stringify({capabilities})});
+  await coordinatorRequest(config,`/workers/${encodeURIComponent(config.workerId)}/capabilities`,{method:"PUT",body:JSON.stringify({capabilities})});
+  return workerAuthorizationRemote(config);
 }
 
 export async function listArtifactsRemote(config:RemoteConfig,jobId:string,fencingToken:number) {
