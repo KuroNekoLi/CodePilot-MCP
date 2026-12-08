@@ -36,6 +36,11 @@ Freeze: SRT structural validation + current exact comparison artifact + V2 accep
 
 Preflight reads actual Coordinator configured artifact cap and shared Firebase media/small caps (200/2 MiB), validates current media against M4A-compatible container and ELP title length (80 JS UTF-16 units). Full decode is still separate. It checks Publisher configuration presence, not access token health or Firestore reachability. Final preflight validates exact three files and current caps again; real Publisher still validates them before writing. No transcode, auto truncation or direct publishing. If size/title invalid, record blocker and decide remediation explicitly.
 
+## Phase 7.3.1 Canary feedback
+- Coordinator content validation automatically stages hash-verified files under the registered artifact cache if the filenames or sidecar stem do not match the current YouTube ID. Use returned canonical_paths for later native validation and preflight. Never rename the frozen source or edit its bytes. Staged copies are retained for the following validation stages; reuse returned paths rather than restaging.
+- After the final-preflight at FIREBASE_SYNCHRONIZATION, call artifact-list on the live lease and use its server-generated manifest_hash for the firebase_publication_quality dependency_hash and publication-prepare. Do not add artifacts after that snapshot; if artifacts change, obtain a fresh manifest and matching quality receipt. Stage is a deterministic tie-breaker even when the same artifact bytes are registered more than once. An older server without manifest_hash requires the existing explicit manifest procedure; do not guess a hash.
+- CSV is a projection, not a completion authority. Keep seven columns and historical audit notes. For valid YouTube IDs construct the canonical watch URL; current completed media/subtitle references use coordinator://artifacts/sha256/<hash> only when server Publisher readback and current registered role/hash agree. Tool output may redact URL query strings; verify the actual stored/exported value by exact comparison, not visual output alone. No republish is needed for already completed jobs.
+
 ## Phase status and deferred acceptance
 
 1. Source captions acquisition and preservation — implemented.

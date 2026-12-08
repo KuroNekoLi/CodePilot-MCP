@@ -332,6 +332,7 @@ test("Recovery API grants exact held job only and allows fenced artifact readbac
     assert.equal(lease.job_id,held.job_id);assert.equal(lease.checkpoint.doubt,"cue 165");assert.equal(lease.attempt,initial.attempt);assert.equal(lease.agent_slot,2);
     const artifacts=await json(f.base,`/api/v1/jobs/${held.job_id}/artifacts`,worker(credential,"GET",undefined,{"x-fencing-token":String(lease.fencing_token),"x-bbc-agent-slot":"2"}));
     assert.equal(artifacts.response.status,200);
+    assert.equal(artifacts.body.manifest_hash,coordinatorPublicationManifestHash(lease,artifacts.body.artifacts));
     const released=await json(f.base,`/api/v1/jobs/${held.job_id}/lease/release`,worker(credential,"POST",{fencing_token:lease.fencing_token},{"x-bbc-agent-slot":"2"}));
     assert.equal(released.response.status,200);
     const list=await json(f.base,"/api/v1/workflows/bbc-pipeline-v1/jobs",worker(credential,"GET"));
@@ -383,4 +384,16 @@ test("Publisher reuses the configured artifact ceiling instead of the old 20 MiB
     assert.equal(publication?.last_error_code,"BBC_FIREBASE_ARTIFACT_FILE_INVALID","21 MiB media must reach the downstream subtitle gate, not fail the old 20 MiB stored-artifact check");
     assert.equal(publication?.state,"PERMANENT_FAILURE");
   }finally{await new Promise<void>(resolve=>server.close(()=>resolve()));rmSync(root,{recursive:true,force:true});}
+});
+
+test("manifest is deterministic for identical hashes registered at different stages; legacy order remains verifiable",()=>{
+  const job={job_id:"job",job_key:"DemoV3Test1",title:"Test",checkpoint:{category:"news"}};
+  const ref={artifact_type:"v3_final_preflight",sha256:"a".repeat(64),size_bytes:100,dependency_hash:"b".repeat(64)};
+  const rows=[{...ref,stage:"LOCAL_PUBLICATION"},{...ref,stage:"FIREBASE_SYNCHRONIZATION"}];
+  const current=coordinatorPublicationManifestHash(job,rows);
+  assert.equal(current,coordinatorPublicationManifestHash(job,[...rows].reverse()));
+  assert.notEqual(current,coordinatorPublicationManifestHash(job,rows,true));
+  assert.equal(current,coordinatorPublicationManifestHash(job,[...rows].reverse(),true));
+  assert.notEqual(current,coordinatorPublicationManifestHash(job,[rows[0]!]));
+  assert.notEqual(current,coordinatorPublicationManifestHash(job,[rows[0]!,{...rows[1]!,dependency_hash:"c".repeat(64)}]));
 });

@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { lstatSync, readFileSync, realpathSync } from "node:fs";
+import { lstatSync, readFileSync, realpathSync, mkdtempSync, copyFileSync, constants, rmSync } from "node:fs";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { homedir } from "node:os";
@@ -82,6 +82,38 @@ async function sha256(path: string): Promise<string> {
   const hash = createHash("sha256");
   for await (const chunk of createReadStream(path)) hash.update(chunk as Buffer);
   return hash.digest("hex");
+}
+
+/** Coordinator-only staging: never rename or mutate a frozen source. */
+export async function canonicalBbcValidationPaths(input:{video_id:string;library_root:string;media_path:string;subtitle_path:string;learning_content_path:string;media_hash:string;subtitle_hash:string;learning_content_hash:string}){
+  if(!/^[A-Za-z0-9_-]{11}$/.test(input.video_id))throw Error("BBC_VIDEO_ID_INVALID");
+  const root=realpathSync(input.library_root);
+  const entries=[
+    {key:"media_path",path:input.media_path,hash:input.media_hash,ext:".m4a"},
+    {key:"subtitle_path",path:input.subtitle_path,hash:input.subtitle_hash,ext:".srt"},
+    {key:"learning_content_path",path:input.learning_content_path,hash:input.learning_content_hash,ext:".learning.json"}
+  ] as const;
+  const files=await Promise.all(entries.map(async e=>{
+    const path=assertBbcLibraryPath(e.path,root);
+    const ids=[...basename(path).matchAll(/\[([A-Za-z0-9_-]{11})\]/g)].map(m=>m[1]);
+    if(ids.some(id=>id!==input.video_id))throw Error("BBC_VIDEO_ID_PATH_MISMATCH");
+    if(!/^[a-f0-9]{64}$/i.test(e.hash)||await sha256(path)!==e.hash.toLowerCase())throw Error("BBC_CANONICAL_ARTIFACT_HASH_MISMATCH");
+    return {...e,path};
+  }));
+  const [media,sub,learning]=files;
+  if(files.every(f=>basename(f.path).includes("["+input.video_id+"]")&&basename(f.path).toLowerCase().endsWith(f.ext))&&dirname(sub!.path)===dirname(learning!.path)&&basename(sub!.path).replace(/\.srt$/i,"")===basename(learning!.path).replace(/\.learning\.json$/i,""))
+    return {media_path:media!.path,subtitle_path:sub!.path,learning_content_path:learning!.path,staged:false};
+  const dir=mkdtempSync(join(root,"validation-"));
+  try{
+    const paths={} as Record<typeof entries[number]["key"],string>;
+    for(const f of files){
+      const dest=join(dir,"["+input.video_id+"]"+f.ext);
+      copyFileSync(f.path,dest,constants.COPYFILE_EXCL);
+      if(await sha256(assertBbcLibraryPath(dest,root))!==f.hash.toLowerCase())throw Error("BBC_CANONICAL_ARTIFACT_HASH_MISMATCH");
+      paths[f.key]=dest;
+    }
+    return {...paths,staged:true};
+  }catch(e){rmSync(dir,{recursive:true,force:true});throw e;}
 }
 
 export async function validateBbcArtifacts(input: { video_id: string; media_path: string | null; subtitle_path: string | null; learning_content_path: string | null; media_hash: string | null; subtitle_hash: string | null; learning_content_hash: string | null; non_english_cues?: number[]; library_root?: string }): Promise<BbcArtifactValidation> {

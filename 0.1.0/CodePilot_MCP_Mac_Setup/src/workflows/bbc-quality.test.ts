@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
-import { mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, realpath, rm, writeFile, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { test } from "node:test";
-import { assertBbcLibraryPath, validateBbcSrt, assessBbcQualityPolicyV2, BBC_QUALITY_POLICY_V2 } from "./bbc-quality.js";
+import { createHash } from "node:crypto";
+import { canonicalBbcValidationPaths, assertBbcLibraryPath, validateBbcSrt, assessBbcQualityPolicyV2, BBC_QUALITY_POLICY_V2 } from "./bbc-quality.js";
 
 test("bilingual SRT gate accepts sequential aligned cues and reports full structural coverage", () => {
   const srt = "\uFEFF1\r\n00:00:00,000 --> 00:00:02,000\r\nThe city council voted today.\r\n市議會今天表決。\r\n\r\n2\r\n00:00:02,100 --> 00:00:05,000\r\nThe measure takes effect next month.\r\n這項措施將於下個月生效。\r\n";
@@ -100,4 +101,27 @@ test("V2 never coerces malformed severity into an acceptable non-material issue"
     assert.equal(r.decision,"REVIEW_REQUIRED");
     assert.ok(r.blockers.includes("cue-1:UNKNOWN_SEVERITY"));
   }
+});
+
+test("Coordinator canonical paths stage exact frozen files without mutating sources",async()=>{
+  const root=await mkdtemp(join(tmpdir(),"bbc-canonical-"));
+  try{
+    const video="DemoV3Test1",media=join(root,"media.m4a"),subtitle=join(root,"reviewed.srt"),learning=join(root,"approved.learning.json");
+    for(const [path,bytes] of [[media,"audio"],[subtitle,"subtitle"],[learning,"learning"]])await writeFile(path!,bytes!);
+    const sha=(v:string)=>createHash("sha256").update(v).digest("hex");
+    const input={video_id:video,library_root:root,media_path:media,subtitle_path:subtitle,learning_content_path:learning,media_hash:sha("audio"),subtitle_hash:sha("subtitle"),learning_content_hash:sha("learning")};
+    const result=await canonicalBbcValidationPaths(input);
+    assert.equal(result.staged,true);
+    assert.ok(result.media_path.endsWith("[DemoV3Test1].m4a"));
+    assert.ok(result.subtitle_path.endsWith("[DemoV3Test1].srt"));
+    assert.ok(result.learning_content_path.endsWith("[DemoV3Test1].learning.json"));
+    assert.equal(await readFile(result.subtitle_path,"utf8"),"subtitle");
+    assert.equal(await readFile(subtitle,"utf8"),"subtitle");
+    const reused=await canonicalBbcValidationPaths({...input,...result});
+    assert.equal(reused.staged,false);
+    await assert.rejects(()=>canonicalBbcValidationPaths({...input,subtitle_hash:sha("wrong")}),/BBC_CANONICAL_ARTIFACT_HASH_MISMATCH/);
+    const foreign=join(root,"[OtherVideo1].srt");await writeFile(foreign,"subtitle");
+    await assert.rejects(()=>canonicalBbcValidationPaths({...input,subtitle_path:foreign}),/BBC_VIDEO_ID_PATH_MISMATCH/);
+    await assert.rejects(()=>canonicalBbcValidationPaths({...input,video_id:"../invalid"}),/BBC_VIDEO_ID_INVALID/);
+  }finally{await rm(root,{recursive:true,force:true});}
 });

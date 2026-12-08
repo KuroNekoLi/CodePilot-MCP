@@ -442,3 +442,32 @@ test("V3 adoption is sticky, requires early evidence, full window coverage, exac
   assert.ok(listJobArtifacts(f.db,oldId).length>=9);
  }finally{f.close();}
 });
+
+test("BBC CSV projects canonical URL and only current readback-verified artifact references",()=>{
+  const f=fixture();try{
+    registerWorkflow(f.db,BBC_COORDINATOR_WORKFLOW,NOW);
+    issueWorker(f.db,worker("csvworker",["bbc.pipeline"]),NOW);
+    const video="DemoV3Test1",media="a".repeat(64),subtitle="b".repeat(64),learning="c".repeat(64),manifest="d".repeat(64);
+    createJobs(f.db,BBC_COORDINATOR_WORKFLOW.workflow_id,[{job_key:video,title:"CSV canary",stage:"FIREBASE_SYNCHRONIZATION",checkpoint:{source_url:"https://www.youtube.com/watch",hashes:{media,subtitle,learning_content:learning}}}],NOW);
+    const job=claimNextJob(f.db,"csvworker",BBC_COORDINATOR_WORKFLOW.workflow_id,120_000,NOW)!;
+    const lease={worker_id:"csvworker",fencing_token:job.fencing_token};
+    for(const [type,sha] of [["media",media],["bilingual_srt",subtitle]]){
+      registerArtifact(f.db,job.job_id,lease,{sha256:sha!,size_bytes:100,artifact_type:type!,storage_key:sha!.slice(0,2)+"/"+sha},NOW+1);
+    }
+    const payload={quality_review_status:"PASSED"};
+    const quality=submitQualityReceipt(f.db,job.job_id,lease,{receipt_type:"firebase_publication_quality",receipt_sha256:hashCanonical(payload),dependency_hash:manifest,validator_version:"fixture",payload},NOW+2);
+    preparePublication(f.db,job.job_id,lease,{idempotency_key:"csv-verified",manifest_hash:manifest,target:{project:"demo-csv",bucket:"demo-csv.appspot.com",uid:"fixture",material_id:"bbc_"+video},quality_receipt_id:quality.receipt_id},NOW+3);
+    const publisher=claimPublication(f.db,"publisher",NOW+4)!;
+    const receipt={source:"coordinator-server-publisher",result:{video_id:video,material_id:"bbc_"+video,firebase_sync_status:"VERIFIED",readback:{media,subtitle,learning_content:learning}}};
+    const csv=()=>exportProgressCsv(f.db,BBC_COORDINATOR_WORKFLOW.workflow_id);
+    assert.ok(!csv().includes("coordinator://artifacts/sha256/"));
+    finishPublication(f.db,publisher,"publisher",receipt,NOW+5);
+    assert.ok(csv().includes('"'+video+'","https://www.youtube.com/watch?v='+video+'","coordinator://artifacts/sha256/'+media+'","coordinator://artifacts/sha256/'+subtitle+'","COMPLETED"'));
+    const projectedUrl=csv().split("\r\n").find(l=>l.includes(',"'+video+'",'))!.split(",")[2]!.slice(1,-1);
+    assert.equal(new URL(projectedUrl).searchParams.get("v"),video);
+    // Fixture-only corruption simulates a stale readback: never present that role as verified.
+    f.db.prepare("UPDATE coordinator_publications SET receipt_json=? WHERE publication_id=?").run(JSON.stringify({...receipt,result:{...receipt.result,readback:{media:"e".repeat(64),subtitle}}}),publisher.publication_id);
+    assert.ok(!csv().includes("coordinator://artifacts/sha256/"+media));
+    assert.ok(csv().includes("coordinator://artifacts/sha256/"+subtitle));
+  }finally{f.close();}
+});

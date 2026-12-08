@@ -208,7 +208,7 @@ export async function capabilityRemote(config:RemoteConfig,capabilities:string[]
 }
 
 export async function listArtifactsRemote(config:RemoteConfig,jobId:string,fencingToken:number) {
-  return coordinatorRequest<{artifacts:Array<Record<string,unknown>>}>(config,`/jobs/${encodeURIComponent(jobId)}/artifacts`,{headers:{"x-fencing-token":String(fencingToken)}});
+  return coordinatorRequest<{artifacts:Array<Record<string,unknown>>;manifest_hash?:string}>(config,`/jobs/${encodeURIComponent(jobId)}/artifacts`,{headers:{"x-fencing-token":String(fencingToken)}});
 }
 export async function uploadArtifactRemote(config:RemoteConfig,input:{jobId:string;fencingToken:number;filePath:string;artifactType:string;schemaVersion?:string;validatorVersion?:string;dependencyHash?:string}) {
   const root=resolveBbcArtifactRoot();mkdirSync(root,{recursive:true,mode:0o700});

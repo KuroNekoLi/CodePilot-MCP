@@ -906,6 +906,8 @@ export function exportProgressCsv(db: Database.Database, workflowId: string) {
     const field=(value:unknown)=>`"${String(value??"").replace(/"/g,'""')}"`;
     if(workflowId==="bbc-pipeline-v1"){
       const header=["index","video_id","url","audio","subtitle","status","notes"];
+      const publication=db.prepare("SELECT receipt_json FROM coordinator_publications WHERE job_id=? AND state='COMPLETED' AND receipt_json IS NOT NULL ORDER BY publication_generation DESC,updated_at_ms DESC LIMIT 1");
+      const ref=db.prepare("SELECT 1 FROM coordinator_artifact_refs WHERE job_id=? AND sha256=? AND artifact_type IN (?,?,?) LIMIT 1");
       const rows=Array.from(jobs,(row,index)=>{
         const job=decodeJob(row as Record<string,unknown>);
         const provenance=job.checkpoint.migration_provenance&&typeof job.checkpoint.migration_provenance==="object"?job.checkpoint.migration_provenance as Record<string,any>:null;
@@ -917,7 +919,21 @@ export function exportProgressCsv(db: Database.Database, workflowId: string) {
         const reconciliationRequired=job.checkpoint.reconciliation_required===true||provenance?.reconciliation_required===true;
         const status=job.status!=="COMPLETED"&&reconciliationRequired?"RECONCILIATION_REQUIRED":job.status;
         const notes=[String(legacy.notes??""),...(legacyStatus||reconciliationRequired?[`historical_status=${legacyStatus||"unknown"}`]:[]),...(reconciliationRequired?["coordinator=reconciliation_required",`coordinator_status=${job.status}`]:[])].filter(Boolean).join("; ");
-        return [legacy.index??index+1,provenance?.legacy_video_id??(bbcVideoId(job.job_key)??job.job_key.replace(/^bbc-/,"")),legacy.url??job.checkpoint.source_url??"",legacy.audio??(mediaRef?`legacy-artifact://media/sha256/${mediaRef}`:""),legacy.subtitle??(subtitleRef?`legacy-artifact://subtitle/sha256/${subtitleRef}`:""),status,notes].map(field).join(",");
+        const videoId=bbcVideoId(job.job_key);
+        const url=videoId?"https://www.youtube.com/watch?v="+videoId:legacy.url??job.checkpoint.source_url??"";
+        const hashes=v3Object(job.checkpoint.hashes);
+        let currentMedia="",currentSubtitle="";
+        if(job.status==="COMPLETED"&&videoId){
+          const pub=publication.get(job.job_id) as {receipt_json:string}|undefined;
+          let result:Record<string,any>={};
+          if(pub){try{const receipt=v3Object(JSON.parse(pub.receipt_json));if(receipt.source==="coordinator-server-publisher")result=v3Object(receipt.result);}catch{/* Invalid historical receipt is not current evidence. */}}
+          const rb=v3Object(result.readback);
+          if(result.firebase_sync_status==="VERIFIED"&&result.video_id===videoId&&result.material_id==="bbc_"+videoId){
+            if(typeof hashes.media==="string"&&HASH.test(hashes.media)&&rb.media===hashes.media&&ref.get(job.job_id,hashes.media,"media","bbc_media","media_audio"))currentMedia="coordinator://artifacts/sha256/"+hashes.media;
+            if(typeof hashes.subtitle==="string"&&HASH.test(hashes.subtitle)&&rb.subtitle===hashes.subtitle&&ref.get(job.job_id,hashes.subtitle,"subtitle","bilingual_srt","bbc_bilingual_srt"))currentSubtitle="coordinator://artifacts/sha256/"+hashes.subtitle;
+          }
+        }
+        return [legacy.index??index+1,provenance?.legacy_video_id??(videoId??job.job_key.replace(/^bbc-/,"")),url,currentMedia||(legacy.audio??(mediaRef?"legacy-artifact://media/sha256/"+mediaRef:"")),currentSubtitle||(legacy.subtitle??(subtitleRef?"legacy-artifact://subtitle/sha256/"+subtitleRef:"")),status,notes].map(field).join(",");
       });
       return [header.map(field).join(","),...rows].join("\r\n")+"\r\n";
     }
