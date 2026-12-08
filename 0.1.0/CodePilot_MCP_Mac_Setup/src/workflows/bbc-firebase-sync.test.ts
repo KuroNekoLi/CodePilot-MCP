@@ -121,3 +121,15 @@ test("Storage uploads enforce create-only generation preconditions and reject co
     await new Promise<void>((resolveClose, rejectClose) => stub.close((error) => error ? rejectClose(error) : resolveClose()));
   }
 });
+
+
+import { resolveBbcCategoryFolder } from "./bbc-firebase-sync.js";
+test("BBC category resolves existing direct children, never unrelated root or deleted folder", () => {
+  const uid="owner";
+  const row=(field:string,id:string,value:string)=>({id:field+"_"+id,document:{fields:{ownerId:uid,field,entityId:id,value}}});
+  const docs=[row("folderName","root","英文學習"),row("folderName","wrong","健康與醫療"),row("folderName","health","健康與生活"),row("folderParent","health","root"),row("folderName","archive","整理紀錄"),row("folderParent","archive","root"),row("folderName","nested","健康與生活"),row("folderParent","nested","archive"),row("folderName","pending","BBC News 待分類"),row("folderParent","pending","root")];
+  assert.equal(resolveBbcCategoryFolder(docs,uid,"健康與醫療").id,"health");
+  assert.equal(resolveBbcCategoryFolder(docs,uid,"科技與科學").id,"pending");
+  assert.equal(resolveBbcCategoryFolder([...docs,row("folderDeleted","health","1")],uid,"健康與醫療").id,"pending");
+  assert.throws(()=>resolveBbcCategoryFolder(docs.filter(d=>d.id!=="folderName_root"),uid,"健康與醫療"),/ROOT_INVALID/);
+});
