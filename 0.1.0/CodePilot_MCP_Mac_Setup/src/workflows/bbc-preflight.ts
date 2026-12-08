@@ -55,8 +55,15 @@ export async function bbcPreflight(env:NodeJS.ProcessEnv=process.env, platform=p
     const response=await request(config.baseUrl+"/api/v1/workers/"+encodeURIComponent(config.workerId),{headers:{authorization:"Bearer "+config.token},signal:AbortSignal.timeout(4000),redirect:"error"});
     if(!response.ok)throw Error();
     const own=await response.json() as {worker_id:string;capabilities:string[];tool_capabilities?:string[]};
-    if(own.worker_id!==config.workerId||!Array.isArray(own.capabilities)||!Array.isArray(own.tool_capabilities)||!own.capabilities.includes("bbc.pipeline"))throw Error();
+    if(own.worker_id!==config.workerId||!Array.isArray(own.capabilities))throw Error();
+    // This DTO contains public capability names and a grant decision, never credentials.
+    const worker_access={worker_id:own.worker_id,capabilities:own.capabilities,tool_capabilities:own.tool_capabilities??[],workflow_authorized:own.capabilities.includes("bbc.pipeline")};
+    if(!worker_access.workflow_authorized){
+      add("worker_authorization",false,"Missing central bbc.pipeline grant. Ask the authorized enrollment provider or Coordinator administrator to reconcile this Worker; do not self-escalate.");
+      return result("BLOCKED",{schema_version:schema,worker_access,code:"BBC_PIPELINE_GRANT_REQUIRED"});
+    }
+    if(!Array.isArray(own.tool_capabilities))throw Error();
     add("worker_authorization",true,"");
+    return result(checks.some(c=>!c.ok&&!c.optional)?"SETUP_REQUIRED":"READY",{schema_version:schema,worker_access,artifact_free_bytes:free,stage_tool_gaps:checks.filter(c=>c.optional&&!c.ok).map(c=>c.name),note:"Tool detection is not validation. Check job-stage tools before working; preserve checkpoint and release if unavailable."});
   }catch{add("worker_authorization",false,"Ask the authorized Coordinator administrator to verify this independent BBC Worker registration/credential; store only the Worker token locally via DPAPI/Keychain.");return result("BLOCKED",{schema_version:schema});}
-  return result(checks.some(c=>!c.ok&&!c.optional)?"SETUP_REQUIRED":"READY",{schema_version:schema,artifact_free_bytes:free,stage_tool_gaps:checks.filter(c=>c.optional&&!c.ok).map(c=>c.name),note:"Tool detection is not validation. Check job-stage tools before working; preserve checkpoint and release if unavailable."});
 }
