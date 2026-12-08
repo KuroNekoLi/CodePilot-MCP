@@ -320,3 +320,59 @@ for(const stage of ["DOWNLOAD","TRANSCRIPTION","FIREBASE_SYNCHRONIZATION"]){
     }finally{f.close();}
   });
 }
+
+test("Recovery Lease is targeted, fenced, preserves retry budget and restores held state",()=>{
+  const f=fixture();try{
+    registerWorkflow(f.db,BBC_COORDINATOR_WORKFLOW,NOW);
+    issueWorker(f.db,worker("mac",["bbc.pipeline"]),NOW);
+    issueWorker(f.db,worker("windows",["bbc.pipeline"]),NOW);
+    const flow=BBC_COORDINATOR_WORKFLOW.workflow_id;
+    createJobs(f.db,flow,[{job_key:"held-review",title:"Held",stage:"DISCOVERY",max_attempts:1},{job_key:"untouched",title:"Untouched",stage:"DISCOVERY"}],NOW);
+    const original=claimNextJob(f.db,"mac",flow,30_000,NOW,"held-review")!;
+    reportCheckpoint(f.db,original.job_id,{worker_id:"mac",fencing_token:original.fencing_token},{stage:original.stage,status:"REVIEW_REQUIRED",checkpoint:{doubt:"cue 165"}},NOW+1);
+    assert.equal(claimNextJob(f.db,"mac",flow,30_000,NOW+2,"held-review"),null);
+    const claim={jobId:original.job_id,expectedStatus:"REVIEW_REQUIRED" as const};
+    assert.equal(claimNextJob(f.db,"mac",flow,30_000,NOW+2,undefined,1,{...claim,expectedStatus:"FAILED"}),null);
+    const recovered=claimNextJob(f.db,"mac",flow,30_000,NOW+2,undefined,2,claim)!;
+    assert.equal(recovered.attempt,original.attempt);
+    assert.equal(recovered.fencing_token,original.fencing_token+1);
+    assert.equal(recovered.checkpoint.doubt,"cue 165");
+    assert.equal(recovered.agent_slot,2);
+    assert.equal(claimNextJob(f.db,"windows",flow,30_000,NOW+3,undefined,1,claim),null);
+    assert.throws(()=>reportCheckpoint(f.db,recovered.job_id,{worker_id:"mac",fencing_token:original.fencing_token},{stage:recovered.stage,status:"PENDING"},NOW+3),/COORDINATOR_LEASE_LOST/);
+    const lease={worker_id:"mac",fencing_token:recovered.fencing_token};
+    assert.throws(()=>reportCheckpoint(f.db,recovered.job_id,lease,{stage:recovered.stage,status:"PENDING"},NOW+3),/COORDINATOR_RECOVERY_EVIDENCE_REQUIRED/);
+    releaseLease(f.db,recovered.job_id,lease,NOW+4);
+    assert.equal(getJob(f.db,recovered.job_id)?.status,"REVIEW_REQUIRED");
+    const again=claimNextJob(f.db,"windows",flow,30_000,NOW+5,undefined,1,claim)!;
+    assert.equal(again.attempt,original.attempt);
+    const expired=claimNextJob(f.db,"mac",flow,30_000,NOW+30_006,undefined,1,claim)!;
+    assert.equal(expired.fencing_token,again.fencing_token+1);
+    const freshLease={worker_id:"mac",fencing_token:expired.fencing_token};
+    const payload={resolved:true,evidence:[{source:"synthetic unit test evidence"}]};
+    submitQualityReceipt(f.db,expired.job_id,freshLease,{receipt_type:"recovery_review",receipt_sha256:hashCanonical(payload),dependency_hash:hashCanonical({stage:expired.stage}),validator_version:"recovery-test",payload},NOW+30_007);
+    const advanced=reportCheckpoint(f.db,expired.job_id,freshLease,{stage:expired.stage,status:"PENDING"},NOW+30_008);
+    assert.equal(advanced.status,"PENDING");
+    assert.equal(advanced.stage,"DOWNLOAD");
+    assert.equal(advanced.attempt,0);
+  }finally{f.close();}
+});
+
+test("Recovery Lease rejects deferred, pending and unauthorized targets and honors maintenance",()=>{
+  const f=fixture();try{
+    registerWorkflow(f.db,BBC_COORDINATOR_WORKFLOW,NOW);
+    issueWorker(f.db,worker("mac",["bbc.pipeline"]),NOW);
+    issueWorker(f.db,worker("other"),NOW);
+    const flow=BBC_COORDINATOR_WORKFLOW.workflow_id;
+    createJobs(f.db,flow,[{job_key:"blocked-video",title:"Held",stage:"DISCOVERY"}],NOW);
+    const initial=claimNextJob(f.db,"mac",flow,30_000,NOW)!;
+    reportCheckpoint(f.db,initial.job_id,{worker_id:"mac",fencing_token:initial.fencing_token},{stage:initial.stage,status:"BLOCKED"},NOW+1);
+    const claim={jobId:initial.job_id,expectedStatus:"BLOCKED" as const};
+    assert.throws(()=>claimNextJob(f.db,"other",flow,30_000,NOW+2,undefined,1,claim),/COORDINATOR_WORKFLOW_FORBIDDEN/);
+    f.db.prepare("INSERT INTO coordinator_bbc_deferred_jobs(job_id) VALUES(?)").run(initial.job_id);
+    assert.equal(claimNextJob(f.db,"mac",flow,30_000,NOW+2,undefined,1,claim),null);
+    f.db.prepare("DELETE FROM coordinator_bbc_deferred_jobs WHERE job_id=?").run(initial.job_id);
+    setCoordinatorMaintenance(f.db,true,undefined,NOW+3);
+    assert.throws(()=>claimNextJob(f.db,"mac",flow,30_000,NOW+4,undefined,1,claim),/COORDINATOR_MAINTENANCE_DRAINING/);
+  }finally{f.close();}
+});

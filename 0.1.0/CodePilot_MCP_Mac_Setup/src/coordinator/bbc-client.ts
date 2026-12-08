@@ -184,6 +184,11 @@ export async function claimRemote(config:RemoteConfig,jobKey:string) {
   verifyClaimSlot(config,result.job);return result;
 }
 
+export async function claimRecoveryRemote(config:RemoteConfig,jobId:string,expectedStatus:"REVIEW_REQUIRED"|"FAILED"|"BLOCKED") {
+  await requireRemotePool(config);
+  const result=await coordinatorRequest<{job:Record<string,unknown>|null}>(config,`/jobs/${encodeURIComponent(jobId)}/recovery-claim`,{method:"POST",headers:{"idempotency-key":`recovery-${config.workerId}-${randomUUID()}`},body:JSON.stringify({expected_status:expectedStatus,lease_ms:300_000,...(config.agentSlot!==undefined?{agent_slot:config.agentSlot}:{})})});
+  verifyClaimSlot(config,result.job);return {...result,claimed:result.job,agent_slot:config.agentSlot??1};
+}
 export async function recoverRemote(config:RemoteConfig) {
   const result=await coordinatorRequest<{jobs:Array<Record<string,unknown>>}>(config,`/workflows/${WORKFLOW_ID}/jobs?status=RUNNING&limit=500`);
   return {server_managed_expiration:true,currently_leased:result.jobs.length,note:"Expired leases are recovered atomically during claim using coordinator server time."};

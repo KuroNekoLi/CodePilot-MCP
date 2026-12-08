@@ -8,6 +8,8 @@ import { dirname, resolve } from "node:path";
 
 export const COORDINATOR_STATUSES = ["PENDING", "RUNNING", "RETRYABLE", "BLOCKED", "REVIEW_REQUIRED", "FAILED", "CANCELLED", "COMPLETED"] as const;
 export type CoordinatorStatus = typeof COORDINATOR_STATUSES[number];
+export type RecoveryStatus = "REVIEW_REQUIRED"|"FAILED"|"BLOCKED";
+export type RecoveryClaim = {jobId:string;expectedStatus:RecoveryStatus};
 export type StageDefinition = { id: string; required_capabilities?: string[]; completion_artifacts?: string[]; completion_receipts?: string[] };
 export type WorkflowDefinition = { workflow_id: string; version: string; stages: StageDefinition[] };
 export type WorkerIdentity = { worker_id: string; device_id: string; runtime_id: string; session_id: string; instance_id: string; platform: string; capabilities: string[] };
@@ -132,6 +134,11 @@ export function openCoordinatorDatabase(path: string): Database.Database {
       worker_id TEXT NOT NULL REFERENCES coordinator_workers(worker_id),
       agent_slot INTEGER NOT NULL CHECK(agent_slot BETWEEN 1 AND 5),
       fencing_token INTEGER NOT NULL
+    ) STRICT;
+    CREATE TABLE IF NOT EXISTS coordinator_bbc_recovery_leases (
+      job_id TEXT PRIMARY KEY REFERENCES coordinator_jobs(job_id) ON DELETE CASCADE,
+      fencing_token INTEGER NOT NULL,
+      original_status TEXT NOT NULL CHECK(original_status IN ('REVIEW_REQUIRED','FAILED','BLOCKED'))
     ) STRICT;
     CREATE INDEX IF NOT EXISTS coordinator_jobs_worker_live ON coordinator_jobs(workflow_id,lease_owner,status,lease_until_ms);
     CREATE TABLE IF NOT EXISTS coordinator_artifacts (
@@ -359,9 +366,10 @@ export function revokeWorker(db: Database.Database, workerId: string, now = Date
   if (!changed) throw new Error("COORDINATOR_WORKER_NOT_FOUND_OR_REVOKED");
   const jobs = db.prepare("SELECT workflow_id,job_id,fencing_token,attempt,max_attempts FROM coordinator_jobs WHERE lease_owner=? AND status='RUNNING'").all(workerId) as Array<{workflow_id:string;job_id:string;fencing_token:number;attempt:number;max_attempts:number}>;
   for (const job of jobs) {
-    const status = job.attempt >= job.max_attempts ? "FAILED" : "RETRYABLE";
+    const status = recoveryStatus(db,job.job_id,job.fencing_token) ?? (job.attempt >= job.max_attempts ? "FAILED" : "RETRYABLE");
     db.prepare("UPDATE coordinator_jobs SET status=?,lease_owner=NULL,lease_until_ms=NULL,available_at_ms=?,updated_at_ms=? WHERE job_id=? AND lease_owner=? AND fencing_token=?")
       .run(status,now,now,job.job_id,workerId,job.fencing_token);
+    clearRecovery(db,job.job_id,job.fencing_token);
     event(db,{workflow_id:job.workflow_id,job_id:job.job_id,worker_id:workerId,event_type:"WORKER_REVOKED_LEASE_RELEASED",fencing_token:job.fencing_token,now});
   }
   event(db,{workflow_id:"system",worker_id:workerId,event_type:"WORKER_REVOKED",now});
@@ -506,13 +514,25 @@ export function finishBbcDiscoverySweep(db:Database.Database,workerId:string,age
   }).immediate();
 }
 
+function recoveryStatus(db:Database.Database,jobId:string,fencingToken:number):RecoveryStatus|undefined {
+  return (db.prepare("SELECT original_status FROM coordinator_bbc_recovery_leases WHERE job_id=? AND fencing_token=?").get(jobId,fencingToken) as {original_status:RecoveryStatus}|undefined)?.original_status;
+}
+function clearRecovery(db:Database.Database,jobId:string,fencingToken:number) {
+  db.prepare("DELETE FROM coordinator_bbc_recovery_leases WHERE job_id=? AND fencing_token=?").run(jobId,fencingToken);
+}
+function assertRecoveryEvidence(db:Database.Database,jobId:string,lease:Lease) {
+  if(!recoveryStatus(db,jobId,lease.fencing_token))return;
+  const receipts=db.prepare("SELECT payload_json FROM coordinator_quality_receipts WHERE job_id=? AND fencing_token=? AND producer_worker_id=? AND receipt_type='recovery_review'").all(jobId,lease.fencing_token,lease.worker_id) as Array<{payload_json:string}>;
+  if(!receipts.some(r=>{const p=JSON.parse(r.payload_json);return p.resolved===true&&Array.isArray(p.evidence)&&p.evidence.length>0;}))throw new Error("COORDINATOR_RECOVERY_EVIDENCE_REQUIRED");
+}
 function recoverExpired(db: Database.Database, now: number) {
   const expired = db.prepare("SELECT job_id,workflow_id,lease_owner,fencing_token,attempt,max_attempts FROM coordinator_jobs WHERE status='RUNNING' AND (lease_until_ms IS NULL OR lease_until_ms<=?)").all(now) as Array<{job_id:string;workflow_id:string;lease_owner:string|null;fencing_token:number;attempt:number;max_attempts:number}>;
   for (const job of expired) {
-    const status = job.attempt >= job.max_attempts ? "FAILED" : "RETRYABLE";
+    const status = recoveryStatus(db,job.job_id,job.fencing_token) ?? (job.attempt >= job.max_attempts ? "FAILED" : "RETRYABLE");
     const backoff = Math.min(60 * 60_000, 1000 * 2 ** Math.min(job.attempt, 12));
     db.prepare("UPDATE coordinator_jobs SET status=?,lease_owner=NULL,lease_until_ms=NULL,available_at_ms=?,updated_at_ms=? WHERE job_id=? AND status='RUNNING' AND (lease_until_ms IS NULL OR lease_until_ms<=?)")
       .run(status,now+(status==="RETRYABLE"?backoff:0),now,job.job_id,now);
+    clearRecovery(db,job.job_id,job.fencing_token);
     event(db,{workflow_id:job.workflow_id,job_id:job.job_id,...(job.lease_owner?{worker_id:job.lease_owner}:{}),event_type:"LEASE_EXPIRED",fencing_token:job.fencing_token,payload:{status},now});
   }
 }
@@ -537,7 +557,8 @@ export function assertBbcAgentSlot(db:Database.Database,jobId:string,workerId:st
   if(row?.workflow_id===BBC_WORKFLOW_ID && (row.agent_slot??1)!==agentSlot) throw new Error("COORDINATOR_AGENT_SLOT_CONFLICT");
 }
 
-export function claimNextJob(db: Database.Database, workerId: string, workflowId: string, leaseMs = 300_000, now = Date.now(), jobKey?: string, agentSlot=1): CoordinatorJob | null {
+export function claimNextJob(db: Database.Database, workerId: string, workflowId: string, leaseMs = 300_000, now = Date.now(), jobKey?: string, agentSlot=1, recovery?:RecoveryClaim): CoordinatorJob | null {
+  if(recovery&&(workflowId!==BBC_WORKFLOW_ID||jobKey||!["REVIEW_REQUIRED","FAILED","BLOCKED"].includes(recovery.expectedStatus)))throw new Error("COORDINATOR_RECOVERY_TARGET_INVALID");
   if (!Number.isInteger(leaseMs) || leaseMs < 30_000 || leaseMs > 3_600_000) throw new Error("COORDINATOR_LEASE_RANGE_INVALID");
   const worker = db.prepare("SELECT capabilities_json FROM coordinator_workers WHERE worker_id=? AND revoked_at_ms IS NULL").get(workerId) as {capabilities_json:string}|undefined;
   if (!worker) throw new Error("COORDINATOR_WORKER_NOT_FOUND_OR_REVOKED");
@@ -559,7 +580,9 @@ export function claimNextJob(db: Database.Database, workerId: string, workflowId
     const startedFirstOrder=isBbcWorkflow&&batchState?.phase==="DRAIN_STARTED_AND_NEW"?"CASE WHEN stage='DISCOVERY' AND attempt=0 THEN 1 ELSE 0 END,":"";
     const stageRank=definition.stages.map((stage,index)=>`WHEN '${stage.id}' THEN ${index+1}`).join(" ");
     const requestedVideo=isBbcWorkflow&&jobKey?bbcVideoId(jobKey):undefined;
-    const candidates = jobKey
+    const candidates = recovery
+      ? db.prepare(`SELECT * FROM coordinator_jobs WHERE workflow_id=? AND job_id=? AND status=? AND lease_owner IS NULL${deferredFilter} AND NOT EXISTS (SELECT 1 FROM coordinator_publications p WHERE p.job_id=coordinator_jobs.job_id AND p.state<>'PERMANENT_FAILURE')${stageFilter}`).all(workflowId,recovery.jobId,recovery.expectedStatus,...saturated) as Array<Record<string,unknown>>
+      : jobKey
       ? db.prepare(`SELECT * FROM coordinator_jobs WHERE workflow_id=? AND job_key IN (?,?) AND status IN ('PENDING','RETRYABLE') AND available_at_ms<=?${stageFilter}${deferredFilter}`).all(workflowId,requestedVideo??jobKey,requestedVideo?`bbc-${requestedVideo}`:jobKey,now,...saturated) as Array<Record<string,unknown>>
       : db.prepare(`SELECT * FROM coordinator_jobs WHERE workflow_id=? AND status IN ('PENDING','RETRYABLE') AND available_at_ms<=?${stageFilter}${deferredFilter}
         ORDER BY ${startedFirstOrder}priority DESC,CASE stage ${stageRank} ELSE 0 END DESC,CASE status WHEN 'RETRYABLE' THEN 0 ELSE 1 END,updated_at_ms ASC,job_id ASC LIMIT 100`).all(workflowId,now,...saturated) as Array<Record<string,unknown>>;
@@ -573,14 +596,15 @@ export function claimNextJob(db: Database.Database, workerId: string, workflowId
     const stageDefinition = definition.stages.find(stage=>stage.id===job.stage);
     if (!stageDefinition) throw new Error("COORDINATOR_JOB_STAGE_INVALID");
     const fencingToken = Number(job.fencing_token)+1, leaseUntil = now+leaseMs;
-    const changed = db.prepare(`UPDATE coordinator_jobs SET status='RUNNING',attempt=attempt+1,lease_owner=?,lease_until_ms=?,fencing_token=?,updated_at_ms=?
-      WHERE job_id=? AND status IN ('PENDING','RETRYABLE') AND available_at_ms<=? AND fencing_token=?`)
-      .run(workerId,leaseUntil,fencingToken,now,job.job_id,now,job.fencing_token).changes;
+    const changed = db.prepare(`UPDATE coordinator_jobs SET status='RUNNING',attempt=attempt+?,lease_owner=?,lease_until_ms=?,fencing_token=?,updated_at_ms=?
+      WHERE job_id=? AND status=? AND fencing_token=?`)
+      .run(recovery?0:1,workerId,leaseUntil,fencingToken,now,job.job_id,job.status,job.fencing_token).changes;
     if (changed !== 1) throw new Error("COORDINATOR_CLAIM_CONFLICT");
     if(isBbcWorkflow)db.prepare(`INSERT INTO coordinator_bbc_agent_slots(job_id,worker_id,agent_slot,fencing_token)
       VALUES(?,?,?,?) ON CONFLICT(job_id) DO UPDATE SET worker_id=excluded.worker_id,agent_slot=excluded.agent_slot,fencing_token=excluded.fencing_token`)
       .run(job.job_id,workerId,agentSlot,fencingToken);
-    event(db,{workflow_id:workflowId,job_id:String(job.job_id),worker_id:workerId,event_type:"JOB_CLAIMED",fencing_token:fencingToken,payload:{lease_until_ms:leaseUntil,stage:job.stage,...(isBbcWorkflow?{agent_slot:agentSlot}:{})},now});
+    if(recovery)db.prepare("INSERT INTO coordinator_bbc_recovery_leases(job_id,fencing_token,original_status) VALUES(?,?,?) ON CONFLICT(job_id) DO UPDATE SET fencing_token=excluded.fencing_token,original_status=excluded.original_status").run(job.job_id,fencingToken,recovery.expectedStatus);
+    event(db,{workflow_id:workflowId,job_id:String(job.job_id),worker_id:workerId,event_type:recovery?"RECOVERY_LEASE_CLAIMED":"JOB_CLAIMED",fencing_token:fencingToken,payload:{lease_until_ms:leaseUntil,stage:job.stage,...(isBbcWorkflow?{agent_slot:agentSlot}:{})},now});
     const claimed=decodeJob(db.prepare("SELECT * FROM coordinator_jobs WHERE job_id=?").get(job.job_id) as Record<string,unknown>);
     return isBbcWorkflow?{...claimed,agent_slot:agentSlot}:claimed;
   });
@@ -599,8 +623,11 @@ export function renewLease(db: Database.Database, jobId: string, lease: Lease, l
 
 export function releaseLease(db: Database.Database, jobId: string, lease: Lease, now = Date.now()) {
   const row = assertLease(db,jobId,lease,now);
-  db.prepare("UPDATE coordinator_jobs SET status='PENDING',lease_owner=NULL,lease_until_ms=NULL,updated_at_ms=? WHERE job_id=? AND fencing_token=?")
-    .run(now,jobId,lease.fencing_token);
+  const original=recoveryStatus(db,jobId,lease.fencing_token);
+  db.transaction(()=>{
+    db.prepare("UPDATE coordinator_jobs SET status=?,lease_owner=NULL,lease_until_ms=NULL,updated_at_ms=? WHERE job_id=? AND fencing_token=?").run(original??"PENDING",now,jobId,lease.fencing_token);
+    clearRecovery(db,jobId,lease.fencing_token);
+  }).immediate();
   event(db,{workflow_id:row.workflow_id,job_id:jobId,worker_id:lease.worker_id,event_type:"LEASE_RELEASED",fencing_token:lease.fencing_token,now});
   return {job_id:jobId,released:true};
 }
@@ -617,6 +644,9 @@ export function reportCheckpoint(db: Database.Database, jobId: string, lease: Le
   const values=[hashes.media,hashes.subtitle,hashes.learning_content];
   const combined=values.every(value=>typeof value==="string"&&HASH.test(value))?hashCanonical({media:hashes.media,subtitle:hashes.subtitle,learning_content:hashes.learning_content}):null;
   const expected:Record<string,string|null>={media_validation:typeof hashes.media==="string"?hashes.media:null,asr_review:typeof hashes.media==="string"?hashes.media:null,translation_review:typeof hashes.subtitle==="string"?hashes.subtitle:null,subtitle_review:typeof hashes.subtitle==="string"?hashes.subtitle:null,learning_review:typeof hashes.learning_content==="string"?hashes.learning_content:null,content_validation:combined,native_validation:combined,firebase_readback:combined,final_verification:combined};
+  const originalRecoveryStatus=recoveryStatus(db,jobId,lease.fencing_token);
+  if(originalRecoveryStatus&&input.status==="CANCELLED")throw new Error("COORDINATOR_RECOVERY_STATUS_INVALID");
+  if(input.status==="PENDING"||input.status==="COMPLETED")assertRecoveryEvidence(db,jobId,lease);
   if (input.status === "PENDING") {
     const next = definition.stages[stageIndex+1];
     if (!next) throw new Error("COORDINATOR_FINAL_STAGE_CANNOT_ADVANCE");
@@ -628,7 +658,7 @@ export function reportCheckpoint(db: Database.Database, jobId: string, lease: Le
   if (input.status === "COMPLETED" && ((stage.completion_artifacts??[]).some(type=>!db.prepare("SELECT 1 FROM coordinator_artifact_refs WHERE job_id=? AND stage=? AND artifact_type=? LIMIT 1").get(jobId,row.stage,type)) ||
       (stage.completion_receipts??[]).some(type=>{const receipt=db.prepare("SELECT dependency_hash FROM coordinator_quality_receipts WHERE job_id=? AND stage=? AND receipt_type=? LIMIT 1").get(jobId,row.stage,type) as {dependency_hash:string}|undefined;return !receipt||(expected[type]!==undefined&&receipt.dependency_hash!==expected[type]);}))) throw new Error("COORDINATOR_STAGE_GATES_INCOMPLETE");
   const currentAttempt=db.prepare("SELECT attempt,max_attempts FROM coordinator_jobs WHERE job_id=?").get(jobId) as {attempt:number;max_attempts:number};
-  const nextStatus:CoordinatorStatus=input.status==="RETRYABLE"&&currentAttempt.attempt>=currentAttempt.max_attempts?"FAILED":input.status;
+  const nextStatus:CoordinatorStatus=input.status==="RETRYABLE"?(originalRecoveryStatus??(currentAttempt.attempt>=currentAttempt.max_attempts?"FAILED":"RETRYABLE")):input.status;
   const nextStage = nextStatus === "PENDING" ? definition.stages[stageIndex+1]!.id : row.stage;
   const nextRequiredCapabilities = definition.stages.find(candidate=>candidate.id===nextStage)!.required_capabilities??[];
   const release = nextStatus !== "RUNNING";
@@ -636,6 +666,7 @@ export function reportCheckpoint(db: Database.Database, jobId: string, lease: Le
     .run(nextStage,nextStatus,nextStatus,JSON.stringify(nextRequiredCapabilities),JSON.stringify(checkpoint),release?null:lease.worker_id,release?null:row.lease_until_ms,
       nextStatus==="RETRYABLE"?now+Math.min(60*60_000,1000*2**Math.min(currentAttempt.attempt,12)):now,
       now,jobId,lease.fencing_token);
+  if(release)clearRecovery(db,jobId,lease.fencing_token);
   if (nextStatus === "COMPLETED") db.prepare("UPDATE coordinator_jobs SET lease_owner=NULL,lease_until_ms=NULL WHERE job_id=?").run(jobId);
   event(db,{workflow_id:row.workflow_id,job_id:jobId,worker_id:lease.worker_id,event_type:"CHECKPOINT_RECORDED",fencing_token:lease.fencing_token,payload:{stage:row.stage,status:nextStatus,next_stage:nextStage,patch:input.patch??{},checkpoint:input.checkpoint??{}},now});
   return decodeJob(db.prepare("SELECT * FROM coordinator_jobs WHERE job_id=?").get(jobId) as Record<string,unknown>);
@@ -677,6 +708,7 @@ export function preparePublication(db: Database.Database, jobId: string, lease: 
     const existing=db.prepare("SELECT publication_id,manifest_hash,state,request_hash,receipt_json,idempotency_key,publication_generation,target_key,target_json,request_worker_id FROM coordinator_publications WHERE job_id=? AND idempotency_key=?").get(jobId,input.idempotency_key) as any;
     if(existing){if(existing.request_worker_id!==lease.worker_id||existing.request_hash!==requestHash||existing.manifest_hash!==input.manifest_hash)throw new Error("COORDINATOR_PUBLICATION_IDEMPOTENCY_CONFLICT");return existing;}
     const row=assertLease(db,jobId,lease,now);
+    assertRecoveryEvidence(db,jobId,lease);
     if(row.stage!=="FIREBASE_SYNCHRONIZATION")throw new Error("COORDINATOR_PUBLICATION_STAGE_INVALID");
     const quality=db.prepare("SELECT dependency_hash,stage,producer_worker_id,fencing_token FROM coordinator_quality_receipts WHERE receipt_id=? AND job_id=? AND receipt_type='firebase_publication_quality'").get(input.quality_receipt_id,jobId) as {dependency_hash:string;stage:string;producer_worker_id:string;fencing_token:number}|undefined;
     if(!quality||quality.dependency_hash!==input.manifest_hash||quality.stage!==row.stage||quality.producer_worker_id!==lease.worker_id||quality.fencing_token!==lease.fencing_token)throw new Error("COORDINATOR_PUBLICATION_QUALITY_RECEIPT_REQUIRED");
@@ -689,6 +721,7 @@ export function preparePublication(db: Database.Database, jobId: string, lease: 
     // Atomically fence all subsequent writes from the submitting Worker while publication owns the job.
     db.prepare("UPDATE coordinator_jobs SET status='BLOCKED',lease_owner=NULL,lease_until_ms=NULL,fencing_token=fencing_token+1,updated_at_ms=? WHERE job_id=? AND fencing_token=?")
       .run(now,jobId,lease.fencing_token);
+    clearRecovery(db,jobId,lease.fencing_token);
     event(db,{workflow_id:row.workflow_id,job_id:jobId,worker_id:lease.worker_id,event_type:"PUBLICATION_PREPARED",fencing_token:lease.fencing_token,payload:{publication_id:publicationId,idempotency_key:input.idempotency_key,manifest_hash:input.manifest_hash,state:"REQUESTED",publication_generation:generation},now});
     return {publication_id:publicationId,manifest_hash:input.manifest_hash,state:"REQUESTED",request_hash:requestHash,receipt_json:null,idempotency_key:input.idempotency_key,publication_generation:generation,target_key:targetKey,target_json:JSON.stringify(target)};
   });

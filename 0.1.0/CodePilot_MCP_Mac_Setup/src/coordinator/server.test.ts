@@ -308,3 +308,32 @@ test("BBC pool API rejects cross-slot writes and reports authoritative counts",a
     assert.equal(correct.response.status,200);
   }finally{await f.close();}
 });
+
+test("Recovery API grants exact held job only and allows fenced artifact readback",async()=>{
+  const f=await fixture();try{
+    await json(f.base,"/api/v1/admin/workflows",admin("POST",workflow));
+    const identity={worker_id:"worker-recovery",device_id:"device-recovery",runtime_id:"codepilot",session_id:"session-recovery",instance_id:"instance-recovery",platform:"win32",capabilities:["bbc.pipeline"]};
+    const created=await json(f.base,"/api/v1/admin/workers",{...admin("POST",identity),headers:{...admin("POST",identity).headers,"idempotency-key":"recovery-provision"}});
+    const credential=created.body.token as string;
+    const seeded=await json(f.base,"/api/v1/workflows/bbc-pipeline-v1/jobs",worker(credential,"POST",{jobs:[{job_key:"recovery-video-1",title:"Recovery test"},{job_key:"recovery-video-2",title:"Untouched"}]},{"idempotency-key":"recovery-seed"}));
+    const held=seeded.body.jobs.find((job:any)=>job.job_key==="recovery-video-1");
+    const claimed=await json(f.base,"/api/v1/workflows/bbc-pipeline-v1/jobs/claim",worker(credential,"POST",{job_key:held.job_key},{"idempotency-key":"recovery-initial"}));
+    const initial=claimed.body.job;
+    const checkpoint=await json(f.base,`/api/v1/jobs/${held.job_id}/checkpoint`,worker(credential,"PUT",{stage:initial.stage,status:"REVIEW_REQUIRED",fencing_token:initial.fencing_token,checkpoint:{doubt:"cue 165"}}));
+    assert.equal(checkpoint.response.status,200);
+    const route=`/api/v1/jobs/${held.job_id}/recovery-claim`;
+    const mismatch=await json(f.base,route,worker(credential,"POST",{expected_status:"FAILED"},{"idempotency-key":"recovery-mismatch"}));
+    assert.equal(mismatch.body.job,null);
+    const recovery=await json(f.base,route,worker(credential,"POST",{expected_status:"REVIEW_REQUIRED",agent_slot:2},{"idempotency-key":"recovery-claim","x-bbc-agent-slot":"2"}));
+    assert.equal(recovery.response.status,200);
+    const lease=recovery.body.job;
+    assert.equal(lease.job_id,held.job_id);assert.equal(lease.checkpoint.doubt,"cue 165");assert.equal(lease.attempt,initial.attempt);assert.equal(lease.agent_slot,2);
+    const artifacts=await json(f.base,`/api/v1/jobs/${held.job_id}/artifacts`,worker(credential,"GET",undefined,{"x-fencing-token":String(lease.fencing_token),"x-bbc-agent-slot":"2"}));
+    assert.equal(artifacts.response.status,200);
+    const released=await json(f.base,`/api/v1/jobs/${held.job_id}/lease/release`,worker(credential,"POST",{fencing_token:lease.fencing_token},{"x-bbc-agent-slot":"2"}));
+    assert.equal(released.response.status,200);
+    const list=await json(f.base,"/api/v1/workflows/bbc-pipeline-v1/jobs",worker(credential,"GET"));
+    assert.equal(list.body.jobs.find((job:any)=>job.job_id===held.job_id).status,"REVIEW_REQUIRED");
+    assert.equal(list.body.jobs.find((job:any)=>job.job_key==="recovery-video-2").status,"PENDING");
+  }finally{await f.close();}
+});

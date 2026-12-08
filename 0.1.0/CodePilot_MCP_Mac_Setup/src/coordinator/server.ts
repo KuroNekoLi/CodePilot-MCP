@@ -374,6 +374,14 @@ export function createCoordinatorServer(options:CoordinatorServerOptions):Server
       }
       const claim=path.match(new RegExp(`^${API}/workflows/([^/]+)/jobs/claim$`));
       if(method==="POST"&&claim){const workflowId=decodeURIComponent(claim[1]!);const input=parsed(z.object({lease_ms:z.number().int().min(30_000).max(3_600_000).optional(),job_key:jobKeySchema.optional(),agent_slot:z.number().int().min(1).max(5).optional()}),await jsonBody(req));if(rawSlot!==undefined&&input.agent_slot!==undefined&&input.agent_slot!==agentSlot)throw new Error("COORDINATOR_AGENT_SLOT_CONFLICT");const key=req.headers["idempotency-key"];if(typeof key!=="string")throw new Error("COORDINATOR_IDEMPOTENCY_KEY_REQUIRED");return send(res,200,idempotent(db,`claim-${hashCanonical([worker.worker_id,workflowId]).slice(0,40)}`,key,input,Date.now(),()=>({job:claimNextJob(db,worker.worker_id,workflowId,input.lease_ms,Date.now(),input.job_key,input.agent_slot??agentSlot)})));}
+      const recoveryClaim=path.match(new RegExp(`^${API}/jobs/([^/]+)/recovery-claim$`));
+      if(method==="POST"&&recoveryClaim){
+        const jobId=decodeURIComponent(recoveryClaim[1]!);
+        const input=parsed(z.object({expected_status:z.enum(["REVIEW_REQUIRED","FAILED","BLOCKED"]),lease_ms:z.number().int().min(30_000).max(3_600_000).optional(),agent_slot:z.number().int().min(1).max(5).optional()}),await jsonBody(req));
+        if(rawSlot!==undefined&&input.agent_slot!==undefined&&input.agent_slot!==agentSlot)throw new Error("COORDINATOR_AGENT_SLOT_CONFLICT");
+        const key=req.headers["idempotency-key"];if(typeof key!=="string")throw new Error("COORDINATOR_IDEMPOTENCY_KEY_REQUIRED");
+        return send(res,200,idempotent(db,`recovery-${hashCanonical([worker.worker_id,jobId]).slice(0,40)}`,key,input,Date.now(),()=>({job:claimNextJob(db,worker.worker_id,"bbc-pipeline-v1",input.lease_ms,Date.now(),undefined,input.agent_slot??agentSlot,{jobId,expectedStatus:input.expected_status})})));
+      }
       const artifactPut=path.match(new RegExp(`^${API}/jobs/([^/]+)/artifacts/([a-f0-9]{64})/content$`));
       if(method==="PUT"&&artifactPut){
         const jobId=decodeURIComponent(artifactPut[1]!),fencingToken=Number(req.headers["x-fencing-token"]);
