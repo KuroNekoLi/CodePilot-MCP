@@ -254,6 +254,18 @@ test('secret review distinguishes credential literals from source references and
  blocked('export '+literal(capabilityName,opaque),capabilityModule);
  blocked(capabilityDeclaration+'\n'+literal(pw,opaque),capabilityModule);
  blocked(capabilityDeclaration+' '+literal(pw,opaque),capabilityModule);
+ const dartSource='lib/features/sync/firebase_sync_panel.dart';
+ const namedArgument='  '+pw+': entered.'+pw+',';
+ const availableName='canUseUsername'+pw[0]!.toUpperCase()+pw.slice(1);
+ const availability='final '+availableName+' = endpoint != null;';
+ allowed(namedArgument,dartSource);
+ allowed(availability,dartSource);
+ blocked('  '+pw+': '+JSON.stringify(opaque)+',',dartSource);
+ blocked('final '+availableName+' = '+JSON.stringify(opaque)+';',dartSource);
+ blocked(namedArgument+' '+literal(pw,opaque),dartSource);
+ blocked(availability+' '+literal(pw,opaque),dartSource);
+ blocked('  '+pw+': entered.'+pw+' + '+JSON.stringify(opaque)+',',dartSource);
+ blocked(namedArgument,src);
  const emulatorRules='test/firebase/rules.test.cjs';
  const contextName='ordinary'+pw[0]!.toUpperCase()+pw.slice(1);
  const contextCall='const '+contextName+' = environment.authenticatedContext('+JSON.stringify('ordinary-password')+', {\n';

@@ -104,6 +104,14 @@ function scanContent(raw:string,path:string){
     if(value.length>=8)return true;
     continue;
    }
+   // Dart named arguments and a boolean availability check contain runtime
+   // references, not credential literals. Do not grant Dart files a blanket
+   // exemption, and continue scanning all other assignments on the line.
+   if(extname(path).toLowerCase()==='.dart'){
+    const prefix=text.slice(text.lastIndexOf('\n',m.index!)+1,at);
+    if(pattern===assignment&&/^\s*password\s*:\s*$/.test(prefix)&&reference.test(rest))continue;
+    if(pattern===assignment&&/^\s*final\s+canUseUsernamePassword\s*=\s*$/.test(prefix)&&/^endpoint\s*!=\s*null\s*;/.test(rest))continue;
+   }
    if(code){
     const lineStart=text.lastIndexOf('\n',m.index!)+1;
     const prefix=text.slice(lineStart,at);
