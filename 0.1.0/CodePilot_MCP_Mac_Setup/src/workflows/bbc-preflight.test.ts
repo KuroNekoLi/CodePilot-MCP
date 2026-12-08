@@ -26,8 +26,23 @@ test("version mismatch, revoked Worker and inaccessible tunnel fail closed",asyn
 test("ready central Worker reports actual tool gaps; missing core tool prevents claim",async()=>{
   const ready=await bbcPreflight(env,"win32",()=>true,mock());
   assert.equal(ready.status,"READY");assert.equal(ready.authority,"vps-coordinator");
+  assert.deepEqual((ready as unknown as {worker_access:unknown}).worker_access,{worker_id:"test-worker",capabilities:["bbc.pipeline"],tool_capabilities:[],workflow_authorized:true});
   assert.ok(ready.checks.some(c=>c.name==="elp_native_validator"&&!c.ok));
   const missing=await bbcPreflight(env,"win32",(cmd)=>cmd!=="ffmpeg",mock());
   assert.equal(missing.status,"SETUP_REQUIRED");
   assert.ok(!JSON.stringify(missing).includes(env.BBC_WORKFLOW_WORKER_TOKEN));
+});
+test("tool declarations never substitute for the central workflow grant",async()=>{
+  const check=async(capabilities:string[],tools:string[])=>bbcPreflight(env,"win32",()=>true,async(url)=>{
+    if(String(url).endsWith("/readyz"))return response({status:"ready",schema_version:3});
+    return response({worker_id:"test-worker",capabilities,tool_capabilities:tools});
+  });
+  const denied=await check([],["bbc.pipeline","youtube.download"]);
+  assert.equal(denied.status,"BLOCKED");
+  assert.equal((denied as unknown as {code:string}).code,"BBC_PIPELINE_GRANT_REQUIRED");
+  assert.deepEqual((denied as unknown as {worker_access:unknown}).worker_access,{worker_id:"test-worker",capabilities:[],tool_capabilities:["bbc.pipeline","youtube.download"],workflow_authorized:false});
+  const granted=await check(["bbc.pipeline"],["youtube.download"]);
+  assert.equal(granted.status,"READY");
+  assert.deepEqual((granted as unknown as {worker_access:unknown}).worker_access,{worker_id:"test-worker",capabilities:["bbc.pipeline"],tool_capabilities:["youtube.download"],workflow_authorized:true});
+  for(const result of [denied,granted])assert.ok(!JSON.stringify(result).includes(env.BBC_WORKFLOW_WORKER_TOKEN));
 });
