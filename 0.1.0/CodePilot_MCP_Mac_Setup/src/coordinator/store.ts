@@ -1,4 +1,4 @@
-import { isRecentBbcDiscovery } from "./bbc-retention.js";
+import { isRecentBbcDiscovery, youtubeDiscoveryPolicy, YOUTUBE_CHANNELS } from "./bbc-retention.js";
 import { BBC_PUBLICATION_MAX_TITLE_LENGTH } from "../workflows/bbc-publication-limits.js";
 import { BBC_WORKER_POOL, poolSlotAvailable, saturatedPoolStages, validateAgentSlot, type LiveAgentLease, type WorkerPoolSnapshot } from "./worker-pool.js";
 import { JOB_KEY_PATTERN, bbcVideoId } from "./job-key.js";
@@ -434,7 +434,19 @@ export function createJobs(db: Database.Database, workflowId: string, items: Arr
           if(alias){
             // A recent, verified channel listing reactivates a formerly deferred item.
             if(requireSweepForNewDuringDrain&&isRecentBbcDiscovery(item.checkpoint,now)){
-              db.prepare("DELETE FROM coordinator_bbc_deferred_jobs WHERE job_id=?").run(alias.job_id);
+              const existing=decodeJob(alias);
+              const source=existing.checkpoint.source_channel_id;
+              if(source===undefined||source===item.checkpoint?.source_channel_id){
+                // Backfill discovery provenance only for untouched deferred jobs.
+                const deferred=db.prepare("SELECT 1 FROM coordinator_bbc_deferred_jobs WHERE job_id=?").get(alias.job_id);
+                if(deferred&&existing.stage==="DISCOVERY"&&existing.attempt===0){
+                  const checkpoint={...existing.checkpoint,source_channel_id:item.checkpoint?.source_channel_id,published_at:item.checkpoint?.published_at};
+                  db.prepare("UPDATE coordinator_jobs SET checkpoint_json=?,updated_at_ms=? WHERE job_id=?").run(JSON.stringify(checkpoint),now,alias.job_id);
+                  alias.checkpoint_json=JSON.stringify(checkpoint);
+                  alias.updated_at_ms=now;
+                }
+                db.prepare("DELETE FROM coordinator_bbc_deferred_jobs WHERE job_id=?").run(alias.job_id);
+              }
             }
             rows.push(decodeJob(alias));continue;
           }
@@ -483,6 +495,7 @@ export function getBbcBatchState(db:Database.Database){
 }
 export function beginBbcDiscoverySweep(db:Database.Database,workerId:string,agentSlot=1,now=Date.now()){
   validateAgentSlot(agentSlot);
+  const discoveryPolicy=youtubeDiscoveryPolicy();
   return db.transaction(()=>{
     if(Number((db.prepare("SELECT enabled FROM coordinator_maintenance WHERE id=1").get() as {enabled:number}).enabled)===1)throw new Error("COORDINATOR_MAINTENANCE_DRAINING");
     const row=db.prepare("SELECT phase,discovery_sweep_id,discovery_lease_until_ms FROM coordinator_bbc_batch_state WHERE id=1").get() as {phase:string;discovery_sweep_id:string|null;discovery_lease_until_ms:number|null};
@@ -492,7 +505,7 @@ export function beginBbcDiscoverySweep(db:Database.Database,workerId:string,agen
     db.prepare(`UPDATE coordinator_bbc_batch_state SET phase='DRAIN_STARTED_AND_NEW',discovery_sweep_id=?,discovery_worker_id=?,discovery_agent_slot=?,discovery_lease_until_ms=?,discovery_created_count=0,updated_at_ms=? WHERE id=1`)
       .run(sweepId,workerId,agentSlot,now+BBC_DISCOVERY_SWEEP_LEASE_MS,now);
     event(db,{workflow_id:BBC_WORKFLOW_ID,worker_id:workerId,event_type:"BBC_DISCOVERY_SWEEP_STARTED",payload:{agent_slot:agentSlot,sweep_id:sweepId},now});
-    return {acquired:true,sweep_id:sweepId,phase:"DRAIN_STARTED_AND_NEW",lease_until_ms:now+BBC_DISCOVERY_SWEEP_LEASE_MS};
+    return {acquired:true,sweep_id:sweepId,phase:"DRAIN_STARTED_AND_NEW",lease_until_ms:now+BBC_DISCOVERY_SWEEP_LEASE_MS,discovery_policy:discoveryPolicy};
   }).immediate();
 }
 export function renewBbcDiscoverySweep(db:Database.Database,workerId:string,agentSlot:number,sweepId:string,now=Date.now()){
@@ -565,13 +578,14 @@ export function assertBbcAgentSlot(db:Database.Database,jobId:string,workerId:st
   if(row?.workflow_id===BBC_WORKFLOW_ID && (row.agent_slot??1)!==agentSlot) throw new Error("COORDINATOR_AGENT_SLOT_CONFLICT");
 }
 
-export function claimNextJob(db: Database.Database, workerId: string, workflowId: string, leaseMs = 300_000, now = Date.now(), jobKey?: string, agentSlot=1, recovery?:RecoveryClaim): CoordinatorJob | null {
+export function claimNextJob(db: Database.Database, workerId: string, workflowId: string, leaseMs = 300_000, now = Date.now(), jobKey?: string, agentSlot=1, recovery?:RecoveryClaim, sourceChannelId?:string): CoordinatorJob | null {
   if(recovery&&(workflowId!==BBC_WORKFLOW_ID||jobKey||!["REVIEW_REQUIRED","FAILED","BLOCKED"].includes(recovery.expectedStatus)))throw new Error("COORDINATOR_RECOVERY_TARGET_INVALID");
   if (!Number.isInteger(leaseMs) || leaseMs < 30_000 || leaseMs > 3_600_000) throw new Error("COORDINATOR_LEASE_RANGE_INVALID");
   const worker = db.prepare("SELECT capabilities_json FROM coordinator_workers WHERE worker_id=? AND revoked_at_ms IS NULL").get(workerId) as {capabilities_json:string}|undefined;
   if (!worker) throw new Error("COORDINATOR_WORKER_NOT_FOUND_OR_REVOKED");
   const capabilities = JSON.parse(worker.capabilities_json) as string[];
   const isBbcWorkflow=workflowId===BBC_WORKFLOW_ID;
+  if(sourceChannelId&&(!isBbcWorkflow||recovery||!YOUTUBE_CHANNELS.some(c=>c.enabled&&c.id===sourceChannelId)))throw Error("COORDINATOR_SOURCE_CHANNEL_INVALID");
   if(isBbcWorkflow)validateAgentSlot(agentSlot);
   if (isBbcWorkflow&&!hasBbcWorkflowAccess(capabilities)) throw new Error("COORDINATOR_WORKFLOW_FORBIDDEN");
   const definition = workflow(db,workflowId);
@@ -587,13 +601,20 @@ export function claimNextJob(db: Database.Database, workerId: string, workflowId
     const deferredFilter=isBbcWorkflow?" AND NOT EXISTS (SELECT 1 FROM coordinator_bbc_deferred_jobs d WHERE d.job_id=coordinator_jobs.job_id)":"";
     const startedFirstOrder=isBbcWorkflow&&batchState?.phase==="DRAIN_STARTED_AND_NEW"?"CASE WHEN stage='DISCOVERY' AND attempt=0 THEN 1 ELSE 0 END,":"";
     const stageRank=definition.stages.map((stage,index)=>`WHEN '${stage.id}' THEN ${index+1}`).join(" ");
+    // A bounded fast-lane preference inside the existing active cohort.
+    // Eligible work waiting six hours outranks fresh work in that cohort.
+    const agedCutoff=now-6*3600000;
+    const ageOrder=isBbcWorkflow?`CASE WHEN available_at_ms<=${agedCutoff} THEN 0 ELSE 1 END,CASE WHEN available_at_ms<=${agedCutoff} THEN available_at_ms ELSE 0 END ASC,`:"";
+    const captionOrder=isBbcWorkflow?"CASE WHEN json_extract(checkpoint_json,'$.v3_publisher_fallback') IS NOT 1 AND ( (json_extract(checkpoint_json,'$.v3_source_caption.source_state')='PROVIDED_EN' AND json_extract(checkpoint_json,'$.v3_source_caption.status')='AVAILABLE') OR (json_extract(checkpoint_json,'$.v3_source_caption') IS NULL AND json_extract(checkpoint_json,'$.v3_caption_hint.source_state')='PROVIDED_EN')) AND stage IN ('DOWNLOAD','CLASSIFICATION','TRANSCRIPTION') THEN 0 ELSE 1 END,":"";
+    const sourceFilter=sourceChannelId?" AND json_extract(checkpoint_json,'$.source_channel_id')=?":"";
+    const sourceParams=sourceChannelId?[sourceChannelId]:[];
     const requestedVideo=isBbcWorkflow&&jobKey?bbcVideoId(jobKey):undefined;
     const candidates = recovery
       ? db.prepare(`SELECT * FROM coordinator_jobs WHERE workflow_id=? AND job_id=? AND status=? AND lease_owner IS NULL${deferredFilter} AND NOT EXISTS (SELECT 1 FROM coordinator_publications p WHERE p.job_id=coordinator_jobs.job_id AND p.state<>'PERMANENT_FAILURE')${stageFilter}`).all(workflowId,recovery.jobId,recovery.expectedStatus,...saturated) as Array<Record<string,unknown>>
       : jobKey
-      ? db.prepare(`SELECT * FROM coordinator_jobs WHERE workflow_id=? AND job_key IN (?,?) AND status IN ('PENDING','RETRYABLE') AND available_at_ms<=?${stageFilter}${deferredFilter}`).all(workflowId,requestedVideo??jobKey,requestedVideo?`bbc-${requestedVideo}`:jobKey,now,...saturated) as Array<Record<string,unknown>>
-      : db.prepare(`SELECT * FROM coordinator_jobs WHERE workflow_id=? AND status IN ('PENDING','RETRYABLE') AND available_at_ms<=?${stageFilter}${deferredFilter}
-        ORDER BY ${startedFirstOrder}priority DESC,CASE stage ${stageRank} ELSE 0 END DESC,CASE status WHEN 'RETRYABLE' THEN 0 ELSE 1 END,updated_at_ms ASC,job_id ASC LIMIT 100`).all(workflowId,now,...saturated) as Array<Record<string,unknown>>;
+      ? db.prepare(`SELECT * FROM coordinator_jobs WHERE workflow_id=? AND job_key IN (?,?) AND status IN ('PENDING','RETRYABLE') AND available_at_ms<=?${stageFilter}${deferredFilter}${sourceFilter}`).all(workflowId,requestedVideo??jobKey,requestedVideo?`bbc-${requestedVideo}`:jobKey,now,...saturated,...sourceParams) as Array<Record<string,unknown>>
+      : db.prepare(`SELECT * FROM coordinator_jobs WHERE workflow_id=? AND status IN ('PENDING','RETRYABLE') AND available_at_ms<=?${stageFilter}${deferredFilter}${sourceFilter}
+        ORDER BY ${startedFirstOrder}${ageOrder}priority DESC,CASE stage ${stageRank} ELSE 0 END DESC,${captionOrder}CASE status WHEN 'RETRYABLE' THEN 0 ELSE 1 END,updated_at_ms ASC,job_id ASC LIMIT 100`).all(workflowId,now,...saturated,...sourceParams) as Array<Record<string,unknown>>;
     const job = candidates.find(row => {
       const checkpoint=JSON.parse(String(row.checkpoint_json)) as Record<string,unknown>;
       const migration=checkpoint.migration_provenance as Record<string,unknown>|undefined;
@@ -650,11 +671,37 @@ function assertV3Early(db:Database.Database,jobId:string,checkpoint:Record<strin
   if(p.status!=="READY"||p.media_sha256!==h.media||!v3Ref(db,jobId,"v3_publication_preflight",p.sha256,h.media))throw Error("COORDINATOR_V3_PREFLIGHT_REQUIRED");
   if(!["AVAILABLE","UNAVAILABLE","RETRYABLE"].includes(c.status)||!v3Ref(db,jobId,"v3_source_caption",c.sha256,h.media))throw Error("COORDINATOR_V3_CAPTION_ATTEMPT_REQUIRED");
 }
+// A publisher transcript is an alternative source, never a full ASR artifact.
+function assertPublisherGate(db:Database.Database,jobId:string,checkpoint:Record<string,unknown>){
+  const h=v3Object(checkpoint.hashes),c=v3Object(checkpoint.v3_source_caption),p=v3Object(checkpoint.v3_preflight),g=v3Object(checkpoint.v3_publisher_gate),source=v3Object(c.source_evidence);
+  const duration=p.duration_ms, samples=Array.isArray(g.samples)?g.samples:[];
+  const validSpan=(x:any)=>x&&Number.isSafeInteger(x.start_ms)&&Number.isSafeInteger(x.end_ms)&&x.start_ms>=0&&x.end_ms>x.start_ms&&x.end_ms<=duration&&x.end_ms-x.start_ms<=60000;
+  const covers=(a:number,b:number)=>samples.some((x:any)=>x.start_ms<=a&&x.end_ms>=b);
+  if(c.source_state!=="PROVIDED_EN"||c.status!=="AVAILABLE"||c.kind!=="human"||source.metadata_field!=="subtitles"||source.automatic!==false||source.translated!==false||
+    source.video_id!==bbcVideoId(getJob(db,jobId)!.job_key)||(typeof checkpoint.source_channel_id==="string"&&source.channel_id!==checkpoint.source_channel_id)||!/^en(?:-[a-z]{2,8})*$/i.test(String(source.native_language))||
+    g.status!=="ACCEPTED"||g.media_sha256!==h.media||g.caption_sha256!==c.sha256||g.duration_ms!==duration||!Number.isSafeInteger(duration)||duration<1000||duration>21600000||
+    !v3Ref(db,jobId,"v3_source_caption",c.sha256,h.media)||!v3Ref(db,jobId,"v3_publisher_plan",g.plan_sha256,h.media)||
+    !v3Ref(db,jobId,"v3_publisher_review",g.review_sha256,g.plan_sha256)||!samples.length||samples.length>180||new Set(samples.map((x:any)=>x?.sha256)).size!==samples.length||
+    samples.some((x:any,i:number)=>!validSpan(x)||x.index!==i||(i>0&&x.start_ms<=samples[i-1].end_ms)||!v3Ref(db,jobId,"v3_publisher_sample",x.sha256,g.plan_sha256))||
+    samples.reduce((n:number,x:any)=>n+x.end_ms-x.start_ms,0)>=duration||
+    !covers(0,Math.min(15000,duration))||!covers(Math.max(0,duration-15000),duration))
+    throw Error("COORDINATOR_V3_PUBLISHER_GATE_REQUIRED");
+  for(let i=0;i<Math.ceil(duration/120000);i++){
+    const a=Math.max(0,i*120000-2000),b=Math.min((i+1)*120000,duration),start=Math.max(a,Math.min(Math.floor((a+b)/2)-7500,b-15000));
+    if(!covers(start,Math.min(b,start+15000)))throw Error("COORDINATOR_V3_PUBLISHER_SAMPLE_COVERAGE_REQUIRED");
+  }
+  if(!db.prepare("SELECT 1 FROM coordinator_quality_receipts WHERE job_id=? AND stage='TRANSCRIPTION' AND receipt_type='publisher_caption_review' AND validator_version='bbc-publisher-caption-v1' AND dependency_hash=? AND receipt_sha256=? LIMIT 1").get(jobId,h.media,hashCanonical(g)))
+    throw Error("COORDINATOR_V3_PUBLISHER_RECEIPT_REQUIRED");
+  return g;
+}
 function assertV3Freeze(db:Database.Database,jobId:string,checkpoint:Record<string,unknown>){
   if(checkpoint.quality_pipeline_version!==3)return;
   const h=v3Object(checkpoint.hashes),f=v3Object(checkpoint.v3_freeze);
+  const publisher=checkpoint.v3_transcript_path==="PUBLISHER";
+  const g=publisher?assertPublisherGate(db,jobId,checkpoint):null;
+  if(publisher?(f.transcript_path!=="PUBLISHER"||f.publisher_gate_sha256!==hashCanonical(g)):f.transcript_path==="PUBLISHER")throw Error("COORDINATOR_V3_SUBTITLE_PATH_MISMATCH");
   if(f.quality_pipeline_version!==3||f.decision!=="SEMANTIC_ACCEPTED"||f.media_sha256!==h.media||f.subtitle_sha256!==h.subtitle||
-     !v3Ref(db,jobId,"v3_full_comparison",f.comparison_sha256,hashCanonical({media:h.media,subtitle:h.subtitle}))||!v3Ref(db,jobId,"v3_subtitle_decision",f.decision_sha256,h.subtitle)||
+     !v3Ref(db,jobId,publisher?"v3_publisher_comparison":"v3_full_comparison",f.comparison_sha256,hashCanonical({media:h.media,subtitle:h.subtitle}))||!v3Ref(db,jobId,"v3_subtitle_decision",f.decision_sha256,h.subtitle)||
      !v3Ref(db,jobId,"bilingual_srt",h.subtitle,h.media))throw Error("COORDINATOR_V3_SUBTITLE_FREEZE_REQUIRED");
   const receipt=db.prepare("SELECT 1 FROM coordinator_quality_receipts WHERE job_id=? AND stage='SUBTITLE_REVIEW' AND receipt_type='subtitle_review' AND validator_version='bbc-quality-v3' AND dependency_hash=? AND receipt_sha256=? LIMIT 1").get(jobId,h.subtitle,hashCanonical(f));
   if(!receipt)throw Error("COORDINATOR_V3_SUBTITLE_FREEZE_RECEIPT_REQUIRED");
@@ -728,11 +775,28 @@ export function reportCheckpoint(db: Database.Database, jobId: string, lease: Le
   const checkpoint = { ...previous, ...(input.patch??{}), ...(input.checkpoint??{}) };
   if(Object.hasOwn(input.checkpoint??{},"historical_title_repair"))
     throw Error("COORDINATOR_HISTORICAL_TITLE_REPAIR_INPUT_INVALID");
+  if(row.workflow_id===BBC_WORKFLOW_ID&&typeof previous.source_channel_id==="string"&&checkpoint.source_channel_id!==previous.source_channel_id)
+    throw Error("COORDINATOR_SOURCE_CHANNEL_STICKY");
   const v3=previous.quality_pipeline_version===3||checkpoint.quality_pipeline_version===3;
   if(v3){
     if(row.workflow_id!=="bbc-pipeline-v1"||(previous.quality_pipeline_version!==3&&row.stage!=="DOWNLOAD"))throw Error("COORDINATOR_V3_ADOPTION_STAGE_REQUIRED");
     checkpoint.quality_pipeline_version=3; // Sticky once opted in; no downgrade by checkpoint patch.
   }
+  if(v3&&input.patch?.quality_v3_publisher_fallback===true){
+    if(input.status!=="RUNNING"||previous.v3_transcript_path==="ASR"||previous.v3_publisher_fallback===true||!["TRANSCRIPTION","SUBTITLE_GENERATION","SUBTITLE_REVIEW"].includes(row.stage)||(row.stage!=="TRANSCRIPTION"&&previous.v3_transcript_path!=="PUBLISHER")||recoveryStatus(db,jobId,lease.fencing_token)||db.prepare("SELECT 1 FROM coordinator_publications WHERE job_id=? LIMIT 1").get(jobId))
+      throw Error("COORDINATOR_V3_PUBLISHER_FALLBACK_INVALID");
+    const target=definition.stages.find(s=>s.id==="TRANSCRIPTION")!;
+    const reset={...previous,v3_transcript_path:"ASR",v3_publisher_fallback:true,v3_publisher_gate:null,v3_freeze:null,v3_comparison:null,hashes:{media:v3Object(previous.hashes).media,subtitle:null,learning_content:null}};
+    db.prepare("UPDATE coordinator_jobs SET stage='TRANSCRIPTION',status='PENDING',attempt=0,required_capabilities_json=?,checkpoint_json=?,lease_owner=NULL,lease_until_ms=NULL,available_at_ms=?,updated_at_ms=? WHERE job_id=?").run(JSON.stringify(target.required_capabilities??[]),JSON.stringify(reset),now,now,jobId);
+    event(db,{workflow_id:row.workflow_id,job_id:jobId,worker_id:lease.worker_id,event_type:"V3_PUBLISHER_FALLBACK",payload:{previous_stage:row.stage,reason:String(input.patch?.publisher_fallback_reason??"UNSPECIFIED").slice(0,200)},now});
+    return getJob(db,jobId)!;
+  }
+  if(v3&&previous.v3_publisher_fallback===true){
+    checkpoint.v3_publisher_fallback=true;
+    if(checkpoint.v3_transcript_path!=="ASR")throw Error("COORDINATOR_V3_PUBLISHER_FALLBACK_STICKY");
+  }
+  if(v3&&row.stage!=="TRANSCRIPTION"&&previous.v3_transcript_path!==checkpoint.v3_transcript_path)throw Error("COORDINATOR_V3_TRANSCRIPT_PATH_STICKY");
+  if(v3&&row.stage!=="TRANSCRIPTION"&&previous.v3_transcript_path==="PUBLISHER"&&hashCanonical(previous.v3_publisher_gate)!==hashCanonical(checkpoint.v3_publisher_gate))throw Error("COORDINATOR_V3_PUBLISHER_GATE_STICKY");
   if(input.patch?.quality_v3_rewind===true){
     if(!v3||input.status!=="RUNNING"||!["LEARNING_CONTENT_GENERATION","CONTENT_VALIDATION","NATIVE_VALIDATION","LOCAL_PUBLICATION","FIREBASE_SYNCHRONIZATION"].includes(row.stage))throw Error("COORDINATOR_V3_REWIND_STAGE_INVALID");
     if(recoveryStatus(db,jobId,lease.fencing_token))throw Error("COORDINATOR_V3_REWIND_RECOVERY_LEASE_UNSUPPORTED");
@@ -755,6 +819,9 @@ export function reportCheckpoint(db: Database.Database, jobId: string, lease: Le
     if(row.stage==="DOWNLOAD")assertV3Early(db,jobId,checkpoint);
     if(row.stage==="TRANSCRIPTION"){
       assertV3Early(db,jobId,checkpoint);
+      if(checkpoint.v3_transcript_path==="PUBLISHER")assertPublisherGate(db,jobId,checkpoint);
+      else{
+      if(checkpoint.v3_transcript_path!==undefined&&checkpoint.v3_transcript_path!=="ASR")throw Error("COORDINATOR_V3_TRANSCRIPT_PATH_INVALID");
       const h=v3Object(checkpoint.hashes),a=v3Object(checkpoint.v3_full_asr),p=v3Object(checkpoint.v3_preflight);
       const windows=Array.isArray(a.windows)?a.windows:[];
       const duration=p.duration_ms;
@@ -762,6 +829,7 @@ export function reportCheckpoint(db: Database.Database, jobId: string, lease: Le
         !v3Ref(db,jobId,"asr_candidate",a.sha256,h.media)||windows.length!==Math.ceil(duration/120000)||
         windows.some((w:any,i:number)=>!w||w.window_index!==i||w.start_ms!==Math.max(0,i*120000-2000)||w.end_ms!==Math.min((i+1)*120000,duration)||
           !Number.isSafeInteger(w.decoded_ms)||w.decoded_ms<w.end_ms-w.start_ms-100||!v3Ref(db,jobId,"v3_full_asr_window",w.sha256,h.media)))throw Error("COORDINATOR_V3_FULL_ASR_REQUIRED");
+      }
     }
     if(row.stage==="SUBTITLE_REVIEW"){assertV3Early(db,jobId,checkpoint);assertV3Freeze(db,jobId,checkpoint);}
     if(["LEARNING_CONTENT_GENERATION","CONTENT_VALIDATION","NATIVE_VALIDATION","LOCAL_PUBLICATION","FIREBASE_SYNCHRONIZATION"].includes(row.stage))assertV3Learning(db,jobId,checkpoint);
@@ -779,8 +847,11 @@ export function reportCheckpoint(db: Database.Database, jobId: string, lease: Le
     if (!next) throw new Error("COORDINATOR_FINAL_STAGE_CANNOT_ADVANCE");
     const artifacts = db.prepare("SELECT artifact_type FROM coordinator_artifact_refs WHERE job_id=? AND stage=?").all(jobId,row.stage) as Array<{artifact_type:string}>;
     const receipts = db.prepare("SELECT stage,receipt_type,dependency_hash FROM coordinator_quality_receipts WHERE job_id=?").all(jobId) as Array<{stage:string;receipt_type:string;dependency_hash:string}>;
-    if ((stage.completion_artifacts??[]).some(type=>!artifacts.some(a=>a.artifact_type===type)) ||
-        (stage.completion_receipts??[]).some(type=>!receipts.some(r=>r.stage===row.stage&&r.receipt_type===type&&(expected[type]===undefined||(expected[type]!==null&&r.dependency_hash===expected[type]))))) throw new Error("COORDINATOR_STAGE_GATES_INCOMPLETE");
+    const publisher=v3&&row.stage==="TRANSCRIPTION"&&checkpoint.v3_transcript_path==="PUBLISHER";
+    const requiredArtifacts=publisher?["v3_publisher_review"]:(stage.completion_artifacts??[]);
+    const requiredReceipts=publisher?["publisher_caption_review"]:(stage.completion_receipts??[]);
+    if (requiredArtifacts.some(type=>!artifacts.some(a=>a.artifact_type===type)) ||
+        requiredReceipts.some(type=>!receipts.some(r=>r.stage===row.stage&&r.receipt_type===type&&(expected[type]===undefined||(expected[type]!==null&&r.dependency_hash===expected[type]))))) throw new Error("COORDINATOR_STAGE_GATES_INCOMPLETE");
   }
   if (input.status === "COMPLETED" && ((stage.completion_artifacts??[]).some(type=>!db.prepare("SELECT 1 FROM coordinator_artifact_refs WHERE job_id=? AND stage=? AND artifact_type=? LIMIT 1").get(jobId,row.stage,type)) ||
       (stage.completion_receipts??[]).some(type=>{const receipt=db.prepare("SELECT dependency_hash FROM coordinator_quality_receipts WHERE job_id=? AND stage=? AND receipt_type=? LIMIT 1").get(jobId,row.stage,type) as {dependency_hash:string}|undefined;return !receipt||(expected[type]!==undefined&&receipt.dependency_hash!==expected[type]);}))) throw new Error("COORDINATOR_STAGE_GATES_INCOMPLETE");
@@ -930,7 +1001,8 @@ export function listWorkflowJobPage(db:Database.Database,input:{workflow_id:stri
       status_counts[row.status]=row.count;
     const total_count=Object.values(status_counts).reduce((sum,count)=>sum+count,0);
     const matching_count=input.status?status_counts[input.status]:total_count;
-    return {jobs,offset:input.offset,limit:input.limit,next_offset:input.offset+jobs.length<matching_count?input.offset+jobs.length:null,
+    const sources=input.workflow_id===BBC_WORKFLOW_ID?db.prepare("SELECT json_extract(checkpoint_json,'$.source_channel_id') AS channel_id,status,COUNT(*) AS count FROM coordinator_jobs WHERE workflow_id=? GROUP BY channel_id,status").all(input.workflow_id):[];
+    return {jobs,source_counts:sources,offset:input.offset,limit:input.limit,next_offset:input.offset+jobs.length<matching_count?input.offset+jobs.length:null,
       summary:{total_count,matching_count,status_counts,pending_or_retryable:status_counts.PENDING+status_counts.RETRYABLE,
         not_completed_or_cancelled_count:total_count-status_counts.COMPLETED-status_counts.CANCELLED}};
   })();

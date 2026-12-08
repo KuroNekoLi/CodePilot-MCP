@@ -7,6 +7,7 @@ services:
     container_name: migration-workflow-coordinator
     restart: unless-stopped
     environment:
+      YOUTUBE_DISCOVERY_DAYS: ${YOUTUBE_DISCOVERY_DAYS:-3}
       WORKFLOW_COORDINATOR_PORT: 8090
       WORKFLOW_COORDINATOR_DATA_DIR: /var/lib/workflow-coordinator
       WORKFLOW_COORDINATOR_ADMIN_TOKEN: ${WORKFLOW_COORDINATOR_ADMIN_TOKEN:?set in an untracked deployment environment file}

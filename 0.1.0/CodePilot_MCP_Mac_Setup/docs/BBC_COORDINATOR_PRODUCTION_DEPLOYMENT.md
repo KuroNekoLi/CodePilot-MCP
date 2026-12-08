@@ -77,3 +77,14 @@ referenced by a container; prune only other production Coordinator references.
 The legacy manual build remains an explicit emergency fallback.
 Install the new root-owned backup and retention helpers together with the fixed
 deployment script before enabling this version of CI deployment.
+
+## Phase 7.6 configurable YouTube discovery
+The Coordinator is the authority for YOUTUBE_DISCOVERY_DAYS (default 3; integer 1..30).
+Workers read the effective policy from each discovery sweep; the job admission gate
+uses the same server setting. Status exposes discovery_policy.retention_days.
+To change to seven days, set YOUTUBE_DISCOVERY_DAYS=7 in the production deployment
+environment, ensure the production Compose service forwards that variable, and
+recreate only the Coordinator through its approved Safe Drain procedure.
+Do not use a worker-local environment override. Invalid settings fail closed.
+Changing the window is not an instruction to delete materials, existing jobs, or
+Firebase objects. Historical BBC cleanup is a separate maintenance operation.

@@ -556,8 +556,8 @@ test("BBC rolling retention filters old and unknown public jobs and reopens BACK
     registerWorkflow(f.db,BBC_COORDINATOR_WORKFLOW,NOW);
     issueWorker(f.db,worker("rolling",["bbc.pipeline"]),NOW);
     const fresh={source_channel_id:"UC16niRr50-MSBwiO3YDb3RA",published_at:new Date(NOW-1000).toISOString()};
-    const old={...fresh,published_at:new Date(NOW-168*3600000-1).toISOString()};
-    const boundary={...fresh,published_at:new Date(NOW-168*3600000).toISOString()};
+    const old={...fresh,published_at:new Date(NOW-72*3600000-1).toISOString()};
+    const boundary={...fresh,published_at:new Date(NOW-72*3600000).toISOString()};
     const result=createJobs(f.db,flow,[
       {job_key:"Recent00001",title:"recent",checkpoint:fresh},
       {job_key:"Old00000001",title:"old",checkpoint:old},
@@ -575,5 +575,129 @@ test("BBC rolling retention filters old and unknown public jobs and reopens BACK
     assert.equal(added.newly_created_job_keys.length,0);
     finishBbcDiscoverySweep(f.db,"rolling",1,sweep.sweep_id,true,NOW);
     assert.equal(claimNextJob(f.db,"rolling",flow,300000,NOW)?.job_key,"Recent00001");
+  }finally{f.close();}
+});
+
+test("central retention allows all registered channels and preserves global video dedup",()=>{
+  const f=fixture();try{
+    const flow=BBC_COORDINATOR_WORKFLOW.workflow_id;
+    registerWorkflow(f.db,BBC_COORDINATOR_WORKFLOW,NOW);
+    const channels=["UC16niRr50-MSBwiO3YDb3RA","UCIALMKvObZNtJ6AmdCLP7Lg","UCK7tptUDHh-RYDsdxO1-5QQ","UCupvZG-5ko_eiXAupbDfxWw"];
+    const entries=channels.map((source_channel_id,i)=>({job_key:`Video00000${i}`,title:"new",checkpoint:{source_channel_id,published_at:new Date(NOW).toISOString()}}));
+    const result=createJobs(f.db,flow,entries,NOW,undefined,true);
+    assert.equal(result.newly_created_job_keys.length,4);
+    assert.equal(createJobs(f.db,flow,[{...entries[0]!,job_key:"bbc-"+entries[0]!.job_key}],NOW,undefined,true).newly_created_job_keys.length,0);
+    assert.equal(createJobs(f.db,flow,[{...entries[0]!,job_key:"Live0000001",checkpoint:{...entries[0]!.checkpoint,live_status:"is_upcoming"}}],NOW,undefined,true).newly_created_job_keys.length,0);
+  }finally{f.close();}
+});
+
+test("Publisher caption path has independent receipts, exact sample coverage and sticky fallback",()=>{
+ const f=fixture();try{
+  registerWorkflow(f.db,BBC_COORDINATOR_WORKFLOW,NOW);
+  issueWorker(f.db,worker("v3worker",["bbc.pipeline"]),NOW);
+  createJobs(f.db,BBC_COORDINATOR_WORKFLOW.workflow_id,[{job_key:"DemoV3Test1",title:"V3 test",stage:"DOWNLOAD"}],NOW);
+  let job=claimNextJob(f.db,"v3worker",BBC_COORDINATOR_WORKFLOW.workflow_id,120_000,NOW)!;
+  assert.ok(job);
+  const media="a".repeat(64),pre="b".repeat(64),cap="c".repeat(64),win="d".repeat(64),sum="e".repeat(64),sub="f".repeat(64),comparison="1".repeat(64),decision="2".repeat(64),learning="3".repeat(64);
+  const lease=()=>({worker_id:"v3worker",fencing_token:job.fencing_token});
+  const patch=(checkpoint:Record<string,unknown>)=>reportCheckpoint(f.db,job.job_id,lease(),{stage:job.stage,status:"RUNNING",checkpoint},NOW+1);
+  const advance=(checkpoint:Record<string,unknown>={})=>reportCheckpoint(f.db,job.job_id,lease(),{stage:job.stage,status:"PENDING",checkpoint},NOW+2);
+  const claim=()=>{job=claimNextJob(f.db,"v3worker",BBC_COORDINATOR_WORKFLOW.workflow_id,120_000,NOW+3)!;assert.ok(job);};
+  const artifact=(type:string,sha:string,dep:string)=>registerArtifact(f.db,job.job_id,lease(),{sha256:sha,size_bytes:100,artifact_type:type,dependency_hash:dep,storage_key:sha.slice(0,2)+"/"+sha},NOW+1);
+  const receipt=(type:string,dep:string,payload:Record<string,unknown>,version="test")=>submitQualityReceipt(f.db,job.job_id,lease(),{receipt_type:type,dependency_hash:dep,receipt_sha256:hashCanonical(payload),validator_version:version,payload},NOW+1);
+  artifact("media",media,media);
+  patch({quality_pipeline_version:3,hashes:{media}});
+  assert.throws(()=>advance({quality_pipeline_version:null}),/COORDINATOR_V3_PREFLIGHT_REQUIRED/);
+  artifact("v3_publication_preflight",pre,media);artifact("v3_source_caption",cap,media);
+  patch({v3_preflight:{status:"READY",sha256:pre,media_sha256:media,duration_ms:120000},v3_source_caption:{status:"AVAILABLE",sha256:cap,kind:"human",source_state:"PROVIDED_EN",source_evidence:{metadata_field:"subtitles",video_id:"DemoV3Test1",native_language:"en-US",automatic:false,translated:false}}});
+  receipt("media_validation",media,{ok:true});
+  advance();claim();assert.equal(job.stage,"CLASSIFICATION");
+  advance();claim();assert.equal(job.stage,"TRANSCRIPTION");
+  const plan="5".repeat(64),review="6".repeat(64),s1="7".repeat(64),s2="8".repeat(64),s3="9".repeat(64);
+  artifact("v3_publisher_plan",plan,media);artifact("v3_publisher_review",review,plan);
+  artifact("v3_publisher_sample",s1,plan);artifact("v3_publisher_sample",s2,plan);artifact("v3_publisher_sample",s3,plan);
+  const gate={status:"ACCEPTED",media_sha256:media,caption_sha256:cap,plan_sha256:plan,review_sha256:review,duration_ms:120000,samples:[
+    {index:0,start_ms:0,end_ms:15000,sha256:s1},{index:1,start_ms:52500,end_ms:67500,sha256:s2},{index:2,start_ms:105000,end_ms:120000,sha256:s3}]};
+  patch({v3_transcript_path:"PUBLISHER",v3_publisher_gate:{...gate,samples:gate.samples.slice(0,2)}});
+  assert.throws(()=>advance(),/COORDINATOR_V3_PUBLISHER_GATE_REQUIRED/);
+  patch({v3_publisher_gate:gate});
+  assert.throws(()=>advance(),/COORDINATOR_V3_PUBLISHER_RECEIPT_REQUIRED/);
+  receipt("publisher_caption_review",media,gate,"bbc-publisher-caption-v1");
+  advance();claim();assert.equal(job.stage,"SUBTITLE_GENERATION");
+  assert.throws(()=>patch({v3_transcript_path:"ASR"}),/COORDINATOR_V3_TRANSCRIPT_PATH_STICKY/);
+  artifact("bilingual_srt_candidate",sub,media);receipt("translation_review",sub,{ok:true});advance({hashes:{media,subtitle:sub}});claim();
+  artifact("bilingual_srt",sub,media);artifact("v3_full_comparison",comparison,hashCanonical({media,subtitle:sub}));artifact("v3_subtitle_decision",decision,sub);
+  const freeze={quality_pipeline_version:3,decision:"SEMANTIC_ACCEPTED",media_sha256:media,subtitle_sha256:sub,comparison_sha256:comparison,decision_sha256:decision,transcript_path:"PUBLISHER",publisher_gate_sha256:hashCanonical(gate)};
+  patch({v3_freeze:freeze});receipt("subtitle_review",sub,freeze,"bbc-quality-v3");
+  assert.throws(()=>advance(),/COORDINATOR_V3_SUBTITLE_FREEZE_REQUIRED/);
+  artifact("v3_publisher_comparison",comparison,hashCanonical({media,subtitle:sub}));
+  advance();claim();assert.equal(job.stage,"LEARNING_CONTENT_GENERATION");
+  reportCheckpoint(f.db,job.job_id,lease(),{stage:job.stage,status:"RUNNING",patch:{quality_v3_rewind:true}},NOW+3);
+  claim();assert.equal(job.stage,"SUBTITLE_REVIEW");
+  // A material discrepancy forces an actual return to TRANSCRIPTION instead of an ASR receipt.
+  const fallback=reportCheckpoint(f.db,job.job_id,lease(),{stage:job.stage,status:"RUNNING",patch:{quality_v3_publisher_fallback:true}},NOW+4);
+  assert.equal(fallback.stage,"TRANSCRIPTION");assert.equal(fallback.checkpoint.v3_transcript_path,"ASR");assert.equal(fallback.checkpoint.v3_publisher_gate,null);
+  job=claimNextJob(f.db,"v3worker",BBC_COORDINATOR_WORKFLOW.workflow_id,120_000,NOW+5)!;assert.ok(job);
+  assert.throws(()=>patch({v3_transcript_path:"PUBLISHER",v3_publisher_gate:gate}),/COORDINATOR_V3_PUBLISHER_FALLBACK_STICKY/);
+  assert.throws(()=>advance(),/COORDINATOR_V3_FULL_ASR_REQUIRED/);
+ }finally{f.close();}
+});
+
+test("discovery policy defaults to 3 days, accepts 7, rejects invalid values",async()=>{
+  const {youtubeDiscoveryDays,isRecentBbcDiscovery,YOUTUBE_CHANNELS}=await import("./bbc-retention.js");
+  const checkpoint={source_channel_id:YOUTUBE_CHANNELS[0]!.id,published_at:new Date(NOW-4*86400000).toISOString()};
+  assert.equal(youtubeDiscoveryDays(3),3);
+  assert.equal(youtubeDiscoveryDays("7"),7);
+  assert.equal(isRecentBbcDiscovery(checkpoint,NOW,3),false);
+  assert.equal(isRecentBbcDiscovery(checkpoint,NOW,7),true);
+  for(const invalid of [0,31,3.5,"",null,"seven"])assert.throws(()=>youtubeDiscoveryDays(invalid),/YOUTUBE_DISCOVERY_DAYS_INVALID/);
+});
+
+test("central configured retention governs admission and sweep negotiation",()=>{
+  const f=fixture();const previous=process.env.YOUTUBE_DISCOVERY_DAYS;
+  try{
+    const flow=BBC_COORDINATOR_WORKFLOW.workflow_id;
+    registerWorkflow(f.db,BBC_COORDINATOR_WORKFLOW,NOW);
+    issueWorker(f.db,worker("configworker",["bbc.pipeline"]),NOW);
+    const candidate={job_key:"FourDays001",title:"four days old",checkpoint:{source_channel_id:"UC16niRr50-MSBwiO3YDb3RA",published_at:new Date(NOW-4*86400000).toISOString()}};
+    delete process.env.YOUTUBE_DISCOVERY_DAYS;
+    assert.equal(createJobs(f.db,flow,[candidate],NOW,undefined,true).newly_created_job_keys.length,0);
+    process.env.YOUTUBE_DISCOVERY_DAYS="7";
+    const sweep=beginBbcDiscoverySweep(f.db,"configworker",1,NOW);
+    assert.equal(sweep.discovery_policy?.retention_days,7);
+    assert.equal(createJobs(f.db,flow,[candidate],NOW,{sweep_id:sweep.sweep_id!,worker_id:"configworker",agent_slot:1},true).newly_created_job_keys.length,1);
+    finishBbcDiscoverySweep(f.db,"configworker",1,sweep.sweep_id!,true,NOW);
+    process.env.YOUTUBE_DISCOVERY_DAYS="3";
+    assert.equal(createJobs(f.db,flow,[{...candidate,job_key:"FourDays002"}],NOW,undefined,true).newly_created_job_keys.length,0);
+    assert.equal((f.db.prepare("SELECT COUNT(*) AS count FROM coordinator_jobs WHERE workflow_id=?").get(flow) as {count:number}).count,1);
+  }finally{if(previous===undefined)delete process.env.YOUTUBE_DISCOVERY_DAYS;else process.env.YOUTUBE_DISCOVERY_DAYS=previous;f.close();}
+});
+
+test("publisher preference is bounded by the age of eligible work",()=>{
+  const f=fixture();try{
+    const flow=BBC_COORDINATOR_WORKFLOW.workflow_id;
+    registerWorkflow(f.db,BBC_COORDINATOR_WORKFLOW,NOW);
+    issueWorker(f.db,worker("priorityworker",["bbc.pipeline"]),NOW);
+    createJobs(f.db,flow,[{job_key:"Standard001",title:"standard",stage:"TRANSCRIPTION"}],NOW-1000);
+    createJobs(f.db,flow,[{job_key:"Publisher01",title:"publisher",stage:"TRANSCRIPTION",checkpoint:{v3_source_caption:{source_state:"PROVIDED_EN",status:"AVAILABLE"}}}],NOW);
+    const fast=claimNextJob(f.db,"priorityworker",flow,300000,NOW)!;
+    assert.equal(fast.job_key,"Publisher01");
+    reportCheckpoint(f.db,fast.job_id,{worker_id:"priorityworker",fencing_token:fast.fencing_token},{stage:fast.stage,status:"REVIEW_REQUIRED"},NOW+1);
+    createJobs(f.db,flow,[{job_key:"Publisher02",title:"fresh publisher",stage:"TRANSCRIPTION",checkpoint:{v3_source_caption:{source_state:"PROVIDED_EN",status:"AVAILABLE"}}}],NOW+7*3600000);
+    assert.equal(claimNextJob(f.db,"priorityworker",flow,300000,NOW+7*3600000)?.job_key,"Standard001");
+  }finally{f.close();}
+});
+
+test("scoped source claims never take another channel's work",()=>{
+  const f=fixture();try{
+    const flow=BBC_COORDINATOR_WORKFLOW.workflow_id;
+    registerWorkflow(f.db,BBC_COORDINATOR_WORKFLOW,NOW);
+    issueWorker(f.db,worker("scoped",["bbc.pipeline"]),NOW);
+    const cnn="UCupvZG-5ko_eiXAupbDfxWw",bbc="UC16niRr50-MSBwiO3YDb3RA";
+    createJobs(f.db,flow,[{job_key:"SourceBBC01",title:"bbc",checkpoint:{source_channel_id:bbc}},{job_key:"SourceCNN01",title:"cnn",checkpoint:{source_channel_id:cnn}}],NOW);
+    assert.equal(claimNextJob(f.db,"scoped",flow,300000,NOW,"SourceBBC01",1,undefined,cnn),null);
+    const claim=claimNextJob(f.db,"scoped",flow,300000,NOW,undefined,1,undefined,cnn)!;
+    assert.equal(claim.job_key,"SourceCNN01");
+    assert.throws(()=>reportCheckpoint(f.db,claim.job_id,{worker_id:"scoped",fencing_token:claim.fencing_token},{stage:"DISCOVERY",status:"RUNNING",checkpoint:{source_channel_id:bbc}},NOW+1),/SOURCE_CHANNEL_STICKY/);
   }finally{f.close();}
 });

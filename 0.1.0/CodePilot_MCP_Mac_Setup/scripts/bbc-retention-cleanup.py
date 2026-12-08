@@ -49,7 +49,9 @@ def classify():
         key=row["job_key"]; video=key[4:] if len(key)==15 and key.startswith("bbc-") else key
         history = any(provenance.get(k) for k in ("legacy_stage","legacy_status","legacy_retry_count","legacy_firebase_sync_status","legacy_quality_review_status","legacy_updated_at","csv_status","historical_event_counts","checkpoint_field_names","historical_artifact_metadata","legacy_csv_row","historical_checkpoint","historical_events","reconciliation_required"))
         unexpected = set(c) - {"source_url","migration_provenance","published_at","source_channel_id"}
-        if row["stage"]!="DISCOVERY" or row["status"] not in ("PENDING","RETRYABLE") or row["attempt"] or row["fencing_token"] or row["lease_owner"] or row["lease_until_ms"] or row["job_id"] in refs or history or unexpected:
+        if c.get("source_channel_id") not in (None, CHANNEL):
+            groups["protected"].append(row)
+        elif row["stage"]!="DISCOVERY" or row["status"] not in ("PENDING","RETRYABLE") or row["attempt"] or row["fencing_token"] or row["lease_owner"] or row["lease_until_ms"] or row["job_id"] in refs or history or unexpected:
             groups["protected"].append(row)
         elif video in recent:
             groups["recent"].append(row)

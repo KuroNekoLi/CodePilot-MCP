@@ -18,3 +18,11 @@ Remove during a safe drain window: launchctl bootout gui/$(id -u)/com.codepilot.
 Call BBC action=preflight before claiming. Use the common provisioning instructions in [Windows BBC Sync Guide](WINDOWS_BBC_SYNC_GUIDE.md), substituting macOS Keychain, the existing independent macOS SSH identity, and the LaunchAgent above. Configure the central URL, Worker ID, REQUIRE_COORDINATOR=1, absolute Artifact cache and actual local tool paths. Never transfer a Mac private key or token to another device. If unconfigured, the normal BBC workflow returns SETUP_REQUIRED rather than creating a local ledger. Native validation and model execution still require actual evidence.
 
 Full Trust bootstrap and administrator-delegated enrollment use the same [cross-platform guide](WINDOWS_BBC_SYNC_GUIDE.md). Use a separate macOS Worker identity and Keychain. No shared admin credential is stored on the Worker.
+
+## Phase 7.6 ??YouTube multi-source synchronization
+Use the existing bbc_news_pipeline tool for YouTube learning synchronization.
+The Coordinator serves the enabled channel list and discovery_policy; default
+retention is 3 days and can be configured to 7 days without recompilation.
+Use source_channel_id for a named source; do not override central lease rules.
+The publisher caption route is eligible only after actual source and sampled
+audio validation. See docs/BBC_PIPELINE_V3.md for the exact operations.

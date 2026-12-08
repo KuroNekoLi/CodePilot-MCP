@@ -1,3 +1,4 @@
+import { youtubeDiscoveryPolicy } from "./bbc-retention.js";
 import { validateAgentSlot } from "./worker-pool.js";
 import { JOB_KEY_PATTERN, bbcVideoId } from "./job-key.js";
 import { createHash, createHmac, randomUUID, timingSafeEqual } from "node:crypto";
@@ -364,13 +365,13 @@ export function createCoordinatorServer(options:CoordinatorServerOptions):Server
         const sweepId=discoverySweep[2],operation=discoverySweep[3];
         if(method==="POST"&&sweepId&&operation==="renew")return send(res,200,renewBbcDiscoverySweep(db,worker.worker_id,agentSlot,sweepId));
         if(method==="POST"&&sweepId&&operation==="finish"){
-          const input=parsed(z.object({scan_complete:z.boolean()}),await jsonBody(req));
-          return send(res,200,finishBbcDiscoverySweep(db,worker.worker_id,agentSlot,sweepId,input.scan_complete));
+          const input=parsed(z.object({scan_complete:z.boolean(),policy_version:z.literal(1).optional()}),await jsonBody(req));
+          return send(res,200,finishBbcDiscoverySweep(db,worker.worker_id,agentSlot,sweepId,input.scan_complete&&input.policy_version===1));
         }
         return fail(res,404,"COORDINATOR_DISCOVERY_SWEEP_ROUTE_NOT_FOUND",requestId);
       }
       const workflowJobs=path.match(new RegExp(`^${API}/workflows/([^/]+)/jobs$`));
-      if(method==="GET"&&workflowJobs){const workflowId=decodeURIComponent(workflowJobs[1]!);if(!workerCanAccessWorkflow(db,worker.capabilities,workflowId))return fail(res,403,"COORDINATOR_WORKFLOW_FORBIDDEN",requestId);const rawStatus=url.searchParams.get("status"),status=rawStatus as CoordinatorStatus|null;const page=listWorkflowJobPage(db,{workflow_id:workflowId,...(status?{status}:{}),limit:Number(url.searchParams.get("limit")??50),offset:Number(url.searchParams.get("offset")??0)});const maintenance=getCoordinatorMaintenance(db);return send(res,200,{...page,jobs:page.jobs.map(({checkpoint:_checkpoint,...job})=>job),coordinator_maintenance:{enabled:maintenance.enabled,generation:maintenance.generation},...(workflowId==="bbc-pipeline-v1"?{worker_pool:getBbcWorkerPool(db,worker.worker_id),bbc_batch:getBbcBatchState(db)}:{})});}
+      if(method==="GET"&&workflowJobs){const workflowId=decodeURIComponent(workflowJobs[1]!);if(!workerCanAccessWorkflow(db,worker.capabilities,workflowId))return fail(res,403,"COORDINATOR_WORKFLOW_FORBIDDEN",requestId);const rawStatus=url.searchParams.get("status"),status=rawStatus as CoordinatorStatus|null;const page=listWorkflowJobPage(db,{workflow_id:workflowId,...(status?{status}:{}),limit:Number(url.searchParams.get("limit")??50),offset:Number(url.searchParams.get("offset")??0)});const maintenance=getCoordinatorMaintenance(db);return send(res,200,{...page,jobs:page.jobs.map(({checkpoint,...job})=>({...job,source_channel_id:checkpoint.source_channel_id??null,caption_source_state:(checkpoint.v3_source_caption as Record<string,unknown>|undefined)?.source_state??(checkpoint.v3_caption_hint as Record<string,unknown>|undefined)?.source_state??"UNKNOWN",transcript_path:checkpoint.v3_transcript_path??null})),coordinator_maintenance:{enabled:maintenance.enabled,generation:maintenance.generation},...(workflowId==="bbc-pipeline-v1"?{worker_pool:getBbcWorkerPool(db,worker.worker_id),bbc_batch:getBbcBatchState(db),discovery_policy:youtubeDiscoveryPolicy(),youtube_pipeline_version:1}:{})});}
       if(method==="POST"&&workflowJobs){
         const workflowId=decodeURIComponent(workflowJobs[1]!);const input=parsed(jobsSchema,await jsonBody(req));
         if(!workerCanAccessWorkflow(db,worker.capabilities,workflowId))return fail(res,403,"COORDINATOR_JOB_CREATION_FORBIDDEN",requestId);
@@ -383,7 +384,7 @@ export function createCoordinatorServer(options:CoordinatorServerOptions):Server
         return send(res,200,idempotent(db,`jobs-${hashCanonical(workflowId).slice(0,40)}`,key,input,Date.now(),()=>createJobs(db,workflowId,jobs,Date.now(),sweep,true)));
       }
       const claim=path.match(new RegExp(`^${API}/workflows/([^/]+)/jobs/claim$`));
-      if(method==="POST"&&claim){const workflowId=decodeURIComponent(claim[1]!);const input=parsed(z.object({lease_ms:z.number().int().min(30_000).max(3_600_000).optional(),job_key:jobKeySchema.optional(),agent_slot:z.number().int().min(1).max(5).optional()}),await jsonBody(req));if(rawSlot!==undefined&&input.agent_slot!==undefined&&input.agent_slot!==agentSlot)throw new Error("COORDINATOR_AGENT_SLOT_CONFLICT");const key=req.headers["idempotency-key"];if(typeof key!=="string")throw new Error("COORDINATOR_IDEMPOTENCY_KEY_REQUIRED");return send(res,200,idempotent(db,`claim-${hashCanonical([worker.worker_id,workflowId]).slice(0,40)}`,key,input,Date.now(),()=>({job:claimNextJob(db,worker.worker_id,workflowId,input.lease_ms,Date.now(),input.job_key,input.agent_slot??agentSlot)})));}
+      if(method==="POST"&&claim){const workflowId=decodeURIComponent(claim[1]!);const input=parsed(z.object({lease_ms:z.number().int().min(30_000).max(3_600_000).optional(),job_key:jobKeySchema.optional(),source_channel_id:z.string().regex(/^UC[A-Za-z0-9_-]{22}$/).optional(),agent_slot:z.number().int().min(1).max(5).optional()}),await jsonBody(req));if(rawSlot!==undefined&&input.agent_slot!==undefined&&input.agent_slot!==agentSlot)throw new Error("COORDINATOR_AGENT_SLOT_CONFLICT");const key=req.headers["idempotency-key"];if(typeof key!=="string")throw new Error("COORDINATOR_IDEMPOTENCY_KEY_REQUIRED");return send(res,200,idempotent(db,`claim-${hashCanonical([worker.worker_id,workflowId]).slice(0,40)}`,key,input,Date.now(),()=>({job:claimNextJob(db,worker.worker_id,workflowId,input.lease_ms,Date.now(),input.job_key,input.agent_slot??agentSlot,undefined,input.source_channel_id)})));}
       const recoveryClaim=path.match(new RegExp(`^${API}/jobs/([^/]+)/recovery-claim$`));
       if(method==="POST"&&recoveryClaim){
         const jobId=decodeURIComponent(recoveryClaim[1]!);

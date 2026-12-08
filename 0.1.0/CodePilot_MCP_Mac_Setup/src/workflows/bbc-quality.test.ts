@@ -125,3 +125,12 @@ test("Coordinator canonical paths stage exact frozen files without mutating sour
     await assert.rejects(()=>canonicalBbcValidationPaths({...input,video_id:"../invalid"}),/BBC_VIDEO_ID_INVALID/);
   }finally{await rm(root,{recursive:true,force:true});}
 });
+
+test("publisher coverage is explicit and cannot be substituted for ASR by a default policy caller",()=>{
+  const fixture=decisionFixture();
+  const coverage={...fixture.coverage,full_audio_comparison:false,complete_source_caption_with_sampled_audio:true};
+  const publisher={...fixture,coverage};
+  assert.equal(assessBbcQualityPolicyV2(publisher).decision,"REVIEW_REQUIRED");
+  assert.equal(assessBbcQualityPolicyV2(publisher,true).decision,"SEMANTIC_ACCEPTED");
+  assert.equal(assessBbcQualityPolicyV2(fixture,true).decision,"REVIEW_REQUIRED");
+});

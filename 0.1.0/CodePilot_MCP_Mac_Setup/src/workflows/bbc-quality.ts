@@ -163,7 +163,7 @@ function qualityEvidence(value: unknown): boolean {
 const SHA256_PATTERN = /^[a-f0-9]{64}$/;
 
 /** Consistency check of the agent's evidence-backed decision, NOT a semantic oracle or publication gate. */
-export function assessBbcQualityPolicyV2(input: unknown): {
+export function assessBbcQualityPolicyV2(input: unknown, verifiedPublisherPath=false): {
   policy_version: string; decision: "SEMANTIC_ACCEPTED" | "REVIEW_REQUIRED";
   blockers: string[]; accepted_non_material: string[];
 } {
@@ -174,7 +174,7 @@ export function assessBbcQualityPolicyV2(input: unknown): {
     if (typeof hashes[key] !== "string" || !SHA256_PATTERN.test(hashes[key] as string)) blockers.push("REVIEW_HASH_REQUIRED:" + key);
   }
   const coverage = qualityObject(r.coverage);
-  for (const key of ["full_audio_comparison", "boundaries_and_gaps_reviewed", "english_context_reviewed", "traditional_chinese_context_reviewed"]) {
+  for (const key of [verifiedPublisherPath?"complete_source_caption_with_sampled_audio":"full_audio_comparison", "boundaries_and_gaps_reviewed", "english_context_reviewed", "traditional_chinese_context_reviewed"]) {
     if (coverage[key] !== true) blockers.push("COVERAGE_INCOMPLETE:" + key);
   }
   if (!qualityEvidence(coverage.evidence)) blockers.push("COVERAGE_EVIDENCE_REQUIRED");

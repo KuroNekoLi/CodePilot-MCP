@@ -51,3 +51,44 @@ Preflight reads actual Coordinator configured artifact cap and shared Firebase m
 6. Worker action, lease/checkpoint/upload integration and Skill 0.4.0 — implemented.
 
 Development checks: TypeScript compile, synthetic Python fixtures, Worker routing and Coordinator SQLite gate tests. Before production rollout, isolate concurrent unrelated worktree edits, commit approved changes, use safe-drain deployment, refresh Worker Runtime and connector schema, test source-caption availability and real ASR on Windows/Mac, validate actual 73-job cohort and Publisher readback + CSV. The prior Zelensky job is intentionally not migrated or republished here. No Phase 7/8 acceptance claim.
+
+## Phase 7.6.2 ??Publisher Caption Fast Path (development contract)
+
+Keep the existing workflow and tool names. V3 Standard ASR remains the default for
+AUTO_EN_ONLY, NO_EN, UNKNOWN, and historical caption attempts without verified provenance.
+The adapter accepts native English language variants including en-US and en-GB from
+subtitles, not automatic_captions or translated tracks. Exact source bytes, SHA-256,
+video/channel identity and track provenance are persisted.
+
+For a V3 TRANSCRIPTION lease with AVAILABLE / PROVIDED_EN:
+
+1. quality_operation=publisher-plan. It verifies exact source bytes and timeline against
+   the media, plans boundary, 120-second interval and long-gap audio samples, and records
+   v3_publisher_plan. FALLBACK releases the lease back to TRANSCRIPTION on the ASR route.
+2. quality_operation=publisher-sample, quality_window_index=each returned index. Existing
+   valid samples are reused by hash. Each sample is bounded, uploaded separately, and
+   records actual local ASR, model identity and source text. A numeric/currency conflict,
+   lexical mismatch or unavailable sample triggers FALLBACK; do not assert which source
+   is correct from this signal alone. Do not claim full ASR coverage.
+3. Review every source cue and every sample in context. Write a decision JSON in the
+   artifact cache: {media_sha256,caption_sha256,plan_sha256,complete_source_reviewed:true,
+   samples:[{sha256,accepted:true/false,rationale:"actual evidence"}]}.
+   Use publisher-accept with quality_decision_path. It requires all sample hashes and
+   records publisher_caption_review (not asr_review), v3_publisher_review, and the
+   PUBLISHER transcript path. Reject material uncertainty with accepted:false.
+4. Advance normally. Author bilingual SRT from verified source captions. At SUBTITLE_REVIEW
+   use compare; it automatically creates v3_publisher_comparison and lists both cue-to-source
+   and source-to-cue coverage. Review all gaps, English/Chinese meaning, and material issues.
+   The V2 decision coverage field is complete_source_caption_with_sampled_audio:true, NOT
+   full_audio_comparison:true; include the comparison SHA and v3_publisher_review SHA in
+   coverage.evidence. Use freeze for the exact candidate. Do not run the default CLI checker
+   as if this were full ASR: the adapter checks the distinct evidence route.
+5. On material source/audio discrepancy before freeze, use publisher-fallback. The server
+   rewinds to TRANSCRIPTION, clears dependent subtitle/learning hashes and releases the lease.
+   Reclaim normally and run full-window/full-summary; existing media, source and ASR evidence
+   remain reusable. After freeze, use existing rewind first where permitted. Fallback is sticky;
+   never reset an ASR job to publisher by rewriting checkpoint flags.
+6. All downstream learning, native validation, publication preparation and Firebase readback
+   gates remain unchanged. Never fabricate an ASR artifact or receipt.
+
+The above is a development contract, not evidence of a production release.

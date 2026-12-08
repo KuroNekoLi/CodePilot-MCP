@@ -130,3 +130,11 @@ Bootstrap 自動辨識現有 ELP repo 與 Dart SDK；可明確配置 BBC_ELP_PRO
 5. **Windows 產物工具相容性。** 若 `skills/youtube-download/workflow.py` 在 Windows 因 `fcntl` 匯入失敗，使用 `msvcrt` 實作互斥鎖，Unix 繼續使用 `fcntl`；解析 yt-dlp/FFmpeg 子程序輸出時指定 UTF-8 並使用明確錯誤處理，避免傳統 OEM code page 解碼失敗。若 ELP Kit `check` 因發行檔雜湊不符，先檢查 Git `core.autocrlf` 是否把套件檔 CRLF 化；本套件需以 `core.autocrlf=false` 保持 `BUILD-MANIFEST` 對應原始位元組，然後重跑 `check`、`preflight`、`prepare`、`assemble`、`publish --dry-run`、`publish`、`validate`。
 6. **ELP 原生驗證與正式完成。** 明確設定並檢查 `BBC_ELP_PROJECT_ROOT`、`BBC_ELP_DART_PATH`，讓 `scripts/bbc-native-validate.mjs` 呼叫正式 ELP Dart Validator；將最終字幕及教材精確檔案交給它，確認 SHA-256 與 Coordinator receipt 一致。這只驗證文件契約，不代替音訊人工審聽。Pipeline 最後仍必須通過中央 Publisher、Firebase 寫入及讀回、Coordinator `COMPLETED` 與正式 CSV；程式測試或本機產物完成都不足以宣告端到端成功。
 7. **字幕已進中央後又修訂時。** 在進入下一階段前確認字幕最終拼字與 SHA-256，讓教材以該字幕版本產生。若中央已有舊 `bilingual_srt` Artifact，確認部署版 Publisher 會依 Coordinator checkpoint 中的最終 SHA-256 選取字幕，再繼續發布。本機 CodePilot source 已加入這項選取規則及回歸測試；在 VPS Coordinator 尚未更新前，舊版會回報 `COORDINATOR_PUBLICATION_ARTIFACT_AMBIGUOUS`。遇到此錯誤就停止發布，使用管理端核准的 stale Artifact 復原或先正式部署更新版；不要直接改 Coordinator SQLite，也不要重複寫 Firebase。此次 Windows 驗收遇到此情況，因此 Firebase 寫入/讀回尚未驗收，不能標記完成。
+
+## Phase 7.6 ??YouTube multi-source synchronization
+Use the existing bbc_news_pipeline tool for YouTube learning synchronization.
+The Coordinator serves the enabled channel list and discovery_policy; default
+retention is 3 days and can be configured to 7 days without recompilation.
+Use source_channel_id for a named source; do not override central lease rules.
+The publisher caption route is eligible only after actual source and sampled
+audio validation. See docs/BBC_PIPELINE_V3.md for the exact operations.

@@ -78,3 +78,43 @@ test("pool slot claims negotiate support before mutation and backlog-only claim 
   await assert.rejects(runRemote(config,50,undefined,unexpected,false),/WORKER_POOL_UPDATE_REQUIRED/);assert.equal(claims,0);
   supported=true;const result=await runRemote(config,50,undefined,unexpected,false);assert.equal(result.claimed,null);assert.equal(claims,1);
 });
+
+test("multi-source discovery submits all four channels in one sweep and skips live/foreign/old entries",async t=>{
+  const {discoverRemote}=await import("./bbc-client.js");
+  const {YOUTUBE_CHANNELS}=await import("./bbc-retention.js");
+  const seen:string[]=[],submitted:Array<{job_key:string;checkpoint:Record<string,unknown>}>=[];let finished=false;
+  const server=createServer(async(req,res)=>{
+    let raw="";for await(const chunk of req)raw+=chunk;
+    const body=JSON.parse(raw||"{}");
+    res.setHeader("content-type","application/json");
+    if(req.url?.endsWith("/discovery-sweeps"))res.end(JSON.stringify({acquired:true,sweep_id:"sweep",phase:"DRAIN_STARTED_AND_NEW",discovery_policy:{version:1,retention_days:3}}));
+    else if(req.url?.endsWith("/renew"))res.end("{}");
+    else if(req.url?.endsWith("/finish")){finished=body.scan_complete;res.end(JSON.stringify({phase:"BACKLOG"}));}
+    else if(req.url?.endsWith("/jobs")){submitted.push(...body.jobs);res.end(JSON.stringify({jobs:body.jobs,newly_created_job_keys:body.jobs.map((x:{job_key:string})=>x.job_key)}));}
+    else{res.writeHead(404).end();}
+  });
+  await new Promise<void>(resolve=>server.listen(0,"127.0.0.1",resolve));t.after(()=>server.close());
+  const address=server.address();assert.ok(address&&typeof address!=="string");
+  const config={baseUrl:`http://127.0.0.1:${address.port}`,workerId:"test",token:"test-token",timeoutMs:1000};
+  const result=await discoverRemote(config,4,(channel,_limit,start)=>{
+    if((start??1)>1)return {raw_count:0,entries:[]};
+    seen.push(channel.id);
+    const base={id:`Video00000${seen.length}`,title:"new",source_url:"https://www.youtube.com",source_channel_id:channel.id,published_at:new Date().toISOString()};
+    return {raw_count:4,entries:[base,{...base,id:"Live0000001",live_status:"is_live"},{...base,id:"Old00000001",published_at:"2000-01-01T00:00:00Z"},{...base,id:"Foreign0001",source_channel_id:"foreign"}]};
+  });
+  assert.deepEqual(seen,YOUTUBE_CHANNELS.map(x=>x.id));
+  assert.deepEqual(submitted.map(x=>x.checkpoint.source_channel_id),seen);
+  assert.equal(result.newly_created_count,4);assert.equal(result.ignored_entry_count,12);
+  assert.equal(result.scan_complete,true);assert.equal(finished,true);
+  assert.equal(result.channels?.length,4);
+  assert.deepEqual(submitted.map(x=>x.checkpoint.source_channel_name),YOUTUBE_CHANNELS.map(x=>x.name));
+  assert.ok(submitted.every(x=>x.checkpoint.published_at_precision==="estimated"));
+  seen.length=0;submitted.length=0;finished=true;
+  const partial=await discoverRemote(config,4,(channel)=>{
+    if(channel.id===YOUTUBE_CHANNELS[1]!.id)throw Error("offline");
+    seen.push(channel.id);return {raw_count:0,entries:[]};
+  });
+  assert.equal(seen.length,3);assert.equal(partial.scan_complete,false);
+  assert.equal(finished,false);assert.equal(partial.channels?.[1]?.error,"BBC_DISCOVERY_SOURCE_UNAVAILABLE");
+
+});
