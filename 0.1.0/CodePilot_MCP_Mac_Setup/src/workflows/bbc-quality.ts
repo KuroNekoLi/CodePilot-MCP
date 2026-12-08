@@ -115,3 +115,63 @@ export async function validateBbcLearningSidecar(srtPath: string, documentPath: 
   const report = JSON.parse(output) as Array<Record<string, unknown>>;
   return { status: "valid", srt_path: srt, learning_content_path: document, srt_sha256: await sha256(srt), learning_content_sha256: await sha256(document), kit_report: report };
 }
+
+export const BBC_QUALITY_POLICY_V2 = "bbc-quality-policy-v2";
+
+type QualityObject = Record<string, unknown>;
+function qualityObject(value: unknown): QualityObject {
+  return value !== null && typeof value === "object" && !Array.isArray(value) ? value as QualityObject : {};
+}
+function qualityText(value: unknown): boolean {
+  return typeof value === "string" && value.trim().length > 0;
+}
+function qualityEvidence(value: unknown): boolean {
+  return Array.isArray(value) && value.length > 0 && value.every(qualityText);
+}
+const SHA256_PATTERN = /^[a-f0-9]{64}$/;
+
+/** Consistency check of the agent's evidence-backed decision, NOT a semantic oracle or publication gate. */
+export function assessBbcQualityPolicyV2(input: unknown): {
+  policy_version: string; decision: "SEMANTIC_ACCEPTED" | "REVIEW_REQUIRED";
+  blockers: string[]; accepted_non_material: string[];
+} {
+  const r = qualityObject(input), blockers: string[] = [], accepted: string[] = [];
+  if (r.policy_version !== BBC_QUALITY_POLICY_V2) blockers.push("POLICY_VERSION_REQUIRED");
+  const hashes = qualityObject(r.hashes);
+  for (const key of ["media", "subtitle"]) {
+    if (typeof hashes[key] !== "string" || !SHA256_PATTERN.test(hashes[key] as string)) blockers.push("REVIEW_HASH_REQUIRED:" + key);
+  }
+  const coverage = qualityObject(r.coverage);
+  for (const key of ["full_audio_comparison", "boundaries_and_gaps_reviewed", "english_context_reviewed", "traditional_chinese_context_reviewed"]) {
+    if (coverage[key] !== true) blockers.push("COVERAGE_INCOMPLETE:" + key);
+  }
+  if (!qualityEvidence(coverage.evidence)) blockers.push("COVERAGE_EVIDENCE_REQUIRED");
+  if (!Array.isArray(r.issues)) blockers.push("ISSUE_LIST_REQUIRED");
+  const seen = new Set<string>();
+  for (const [at, raw] of (Array.isArray(r.issues) ? r.issues : []).entries()) {
+    const issue = qualityObject(raw), id = qualityText(issue.id) ? String(issue.id) : "index-" + at;
+    const prefix = id + ":";
+    if (!qualityText(issue.id) || seen.has(id)) blockers.push(prefix + "ISSUE_ID_INVALID");
+    seen.add(id);
+    if (!qualityText(issue.location) || !qualityText(issue.rationale) || !qualityEvidence(issue.evidence)) blockers.push(prefix + "EVIDENCE_OR_RATIONALE_MISSING");
+    const severity = issue.severity, disposition = issue.disposition;
+    if (typeof severity !== "string" || !["P0","P1","P2","P3"].includes(severity)) {
+      blockers.push(prefix + "UNKNOWN_SEVERITY"); continue;
+    }
+    if (issue.previous_severity !== undefined) {
+      const previous = issue.previous_severity;
+      if (typeof previous !== "string" || !["P0","P1","P2","P3"].includes(previous)) blockers.push(prefix + "UNKNOWN_PREVIOUS_SEVERITY");
+      else if (Number(previous[1]) < Number(String(severity)[1]) && !qualityText(issue.reclassification_reason)) blockers.push(prefix + "RECLASSIFICATION_REASON_REQUIRED");
+    }
+    if (disposition === "resolved") continue;
+    if (severity === "P0" || severity === "P1") {
+      blockers.push(prefix + "MATERIAL_ISSUE_UNRESOLVED"); continue;
+    }
+    if (disposition !== "accepted_non_material" || issue.material_impact !== "none" ||
+        !qualityText(issue.non_material_reason)) {
+      blockers.push(prefix + "NON_MATERIAL_ACCEPTANCE_NOT_JUSTIFIED"); continue;
+    }
+    accepted.push(id);
+  }
+  return {policy_version:BBC_QUALITY_POLICY_V2,decision:blockers.length?"REVIEW_REQUIRED":"SEMANTIC_ACCEPTED",blockers,accepted_non_material:accepted};
+}

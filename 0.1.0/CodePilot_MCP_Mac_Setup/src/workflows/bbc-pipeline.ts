@@ -484,7 +484,7 @@ export function registerBbcPipeline(server: McpServer) {
       const {readFile}=await import("node:fs/promises");
       const legacy=process.env.BBC_WORKFLOW_MODE==="legacy"&&!process.env.BBC_WORKFLOW_COORDINATOR_URL&&process.env.BBC_WORKFLOW_REQUIRE_COORDINATOR!=="1";
       const skill=await readFile(new URL(legacy?"../../skills/bbc-news-pipeline/LEGACY.md":"../../skills/bbc-news-pipeline/SKILL.md",import.meta.url),"utf8");
-      return {content:[{type:"text" as const,text:skill}],structuredContent:{name:"bbc-news-pipeline",version:"0.2.0",instructions:skill}};
+      return {content:[{type:"text" as const,text:skill}],structuredContent:{name:"bbc-news-pipeline",version:legacy?"0.2.0":"0.3.0",instructions:skill}};
     }
     if(input.action==="bootstrap"||input.action==="run"){
       const initial=await bbcPreflight();

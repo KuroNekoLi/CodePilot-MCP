@@ -3,7 +3,7 @@ import { mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { test } from "node:test";
-import { assertBbcLibraryPath, validateBbcSrt } from "./bbc-quality.js";
+import { assertBbcLibraryPath, validateBbcSrt, assessBbcQualityPolicyV2, BBC_QUALITY_POLICY_V2 } from "./bbc-quality.js";
 
 test("bilingual SRT gate accepts sequential aligned cues and reports full structural coverage", () => {
   const srt = "\uFEFF1\r\n00:00:00,000 --> 00:00:02,000\r\nThe city council voted today.\r\n市議會今天表決。\r\n\r\n2\r\n00:00:02,100 --> 00:00:05,000\r\nThe measure takes effect next month.\r\n這項措施將於下個月生效。\r\n";
@@ -40,4 +40,64 @@ test("artifact validation accepts an explicit isolated library root without Mac 
     assert.equal(assertBbcLibraryPath(file, root), await realpath(file));
     assert.throws(() => assertBbcLibraryPath(outside, root), /BBC_LIBRARY_PATH_REQUIRED/);
   } finally { await rm(root, { recursive: true, force: true }); await rm(outsideRoot,{recursive:true,force:true}); }
+});
+
+function decisionFixture(issues: unknown[] = []) {
+  return {policy_version:BBC_QUALITY_POLICY_V2,hashes:{media:"a".repeat(64),subtitle:"b".repeat(64)},
+    coverage:{full_audio_comparison:true,boundaries_and_gaps_reviewed:true,english_context_reviewed:true,
+      traditional_chinese_context_reviewed:true,evidence:["fixture full ASR + contextual review"]},issues};
+}
+const reviewedIssue = {id:"cue-1",location:"cue 1",rationale:"Context assessed",evidence:["fixture audio evidence"]};
+
+test("V2 accepts a justified non-essential chant without requiring verbatim recognition",()=>{
+  const r=assessBbcQualityPolicyV2(decisionFixture([{...reviewedIssue,severity:"P2",previous_severity:"P1",
+    reclassification_reason:"Background sound does not convey material information",disposition:"accepted_non_material",
+    material_impact:"none",non_material_reason:"No meaningful speech or learning target omitted"}]));
+  assert.equal(r.decision,"SEMANTIC_ACCEPTED");
+  assert.deepEqual(r.accepted_non_material,["cue-1"]);
+});
+test("V2 retains all unresolved P0/P1 blockers even with acceptance labels",()=>{
+  for(const severity of ["P0","P1"]){
+    const r=assessBbcQualityPolicyV2(decisionFixture([{...reviewedIssue,severity,disposition:"accepted_non_material",material_impact:"none",non_material_reason:"fixture"}]));
+    assert.equal(r.decision,"REVIEW_REQUIRED");
+    assert.ok(r.blockers.includes("cue-1:MATERIAL_ISSUE_UNRESOLVED"));
+  }
+});
+test("V2 rejects unjustified P2/P3, unknown impact, and unsupported reclassification",()=>{
+  for(const severity of ["P2","P3"]){
+    const r=assessBbcQualityPolicyV2(decisionFixture([{...reviewedIssue,severity,previous_severity:"P0",disposition:"accepted_non_material",material_impact:"unknown"}]));
+    assert.equal(r.decision,"REVIEW_REQUIRED");
+    assert.ok(r.blockers.includes("cue-1:RECLASSIFICATION_REASON_REQUIRED"));
+    assert.ok(r.blockers.includes("cue-1:NON_MATERIAL_ACCEPTANCE_NOT_JUSTIFIED"));
+  }
+});
+test("V2 accepts verified material corrections and no residual issues",()=>{
+  assert.equal(assessBbcQualityPolicyV2(decisionFixture([{...reviewedIssue,severity:"P1",disposition:"resolved"}])).decision,"SEMANTIC_ACCEPTED");
+  assert.equal(assessBbcQualityPolicyV2(decisionFixture()).decision,"SEMANTIC_ACCEPTED");
+});
+test("V2 rejects partial ASR coverage, missing evidence and missing review hashes",()=>{
+  const fixture=decisionFixture();
+  fixture.coverage.full_audio_comparison=false;
+  fixture.coverage.evidence=[];
+  fixture.hashes.subtitle="not-a-hash";
+  const r=assessBbcQualityPolicyV2(fixture);
+  assert.equal(r.decision,"REVIEW_REQUIRED");
+  assert.ok(r.blockers.includes("COVERAGE_INCOMPLETE:full_audio_comparison"));
+  assert.ok(r.blockers.includes("COVERAGE_EVIDENCE_REQUIRED"));
+  assert.ok(r.blockers.includes("REVIEW_HASH_REQUIRED:subtitle"));
+});
+test("V2 fails closed on missing records, unknown severity and duplicate IDs",()=>{
+  assert.equal(assessBbcQualityPolicyV2(null).decision,"REVIEW_REQUIRED");
+  const r=assessBbcQualityPolicyV2(decisionFixture([{...reviewedIssue,severity:"UNKNOWN",disposition:"resolved"},{...reviewedIssue,severity:"P3",disposition:"resolved"}]));
+  assert.equal(r.decision,"REVIEW_REQUIRED");
+  assert.ok(r.blockers.includes("cue-1:UNKNOWN_SEVERITY"));
+  assert.ok(r.blockers.includes("cue-1:ISSUE_ID_INVALID"));
+});
+
+test("V2 never coerces malformed severity into an acceptable non-material issue",()=>{
+  for(const severity of [["P0"],["P1"],null,1]){
+    const r=assessBbcQualityPolicyV2(decisionFixture([{...reviewedIssue,severity,disposition:"accepted_non_material",material_impact:"none",non_material_reason:"fixture"}]));
+    assert.equal(r.decision,"REVIEW_REQUIRED");
+    assert.ok(r.blockers.includes("cue-1:UNKNOWN_SEVERITY"));
+  }
 });
