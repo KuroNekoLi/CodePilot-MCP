@@ -46,7 +46,14 @@ function normalizeEmbedded(text:string){
  // Inspect JSON/JS-escaped source snippets too; do not drop literals or entire comments.
  return text.replace(/\\(?:["'\x60]|[nrt])/g,m=>m==='\\n'?'\n':m==='\\r'?'\r':m==='\\t'?'\t':m.slice(1));
 }
-function safeFixture(value:string,path:string){return testPath(path)&&fixtures.has(value);}
+// Flutter uses test/**/name_test.dart rather than name.test.ts.
+// Only these exact public dummy values are reviewed for Dart fixtures.
+const dartTestPath = (path:string) => /(?:^|\/)test\/(?:[^/]+\/)*[^/]+_test\.dart$/i.test(path.replaceAll('\\','/'));
+const dartFixtures = new Set(['test-key','demo-key','fake-token']);
+function safeFixture(value:string,path:string){
+ return (testPath(path)&&fixtures.has(value)) ||
+   (dartTestPath(path)&&dartFixtures.has(value));
+}
 function staticLiteral(text:string,at:number){
  const first=literalAt(text,at);
  if(!first.quoted)return first;

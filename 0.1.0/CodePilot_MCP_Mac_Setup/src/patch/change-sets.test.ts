@@ -30,6 +30,7 @@ import {
   ChangePathConflictError,
   type FileChangeInput,
 } from "./change-sets.js";
+import { previewCodePatch, approvePatch, applyApprovedPatch } from "./proposals.js";
 const hash = (s: string) => createHash("sha256").update(s).digest("hex");
 async function fixture(run: (id: string, root: string) => Promise<void>) {
   const temp = await mkdtemp(join(tmpdir(), "codepilot-change-set-"));
@@ -287,4 +288,24 @@ test("MCP reports actual conflict details and applies a valid update/delete prop
       await client.close();
       await transport.close();
     }
+  }));
+
+test("Flutter dummy fixture patch and change set share the Git scanner", () =>
+  fixture(async (id, root) => {
+    await mkdir(join(root, "test"));
+    const path = "test/firebase_sync_test.dart";
+    const field = "apiKey";
+    const old = field + ": " + JSON.stringify("test-key") + ",";
+    const next = field + ": " + JSON.stringify("demo-key") + ",";
+    const unknown = field + ": " + JSON.stringify("unknown-opaque-value") + ",";
+    await writeFile(join(root,path), old);
+    const patch = await previewCodePatch({project_id:id,path,expected_file_hash:hash(old),search_text:old,replacement_text:next});
+    const approved = await approvePatch(patch.proposal_id);
+    await applyApprovedPatch(patch.proposal_id,approved.approval_id);
+    assert.equal(await readFile(join(root,path),"utf8"),next);
+    await apply(id,[{kind:"update",path,expected_file_hash:hash(next),content:old}]);
+    assert.equal(await readFile(join(root,path),"utf8"),old);
+    await assert.rejects(previewCodePatch({project_id:id,path,expected_file_hash:hash(old),search_text:old,replacement_text:unknown}),/SECRET_LEAK_PREVENTED/);
+    await assert.rejects(previewChangeSet(id,[{kind:"update",path,expected_file_hash:hash(old),content:unknown}]),/SECRET_LEAK_PREVENTED/);
+    await assert.rejects(previewChangeSet(id,[{kind:"move",from:path,to:"production.dart",expected_file_hash:hash(old)}]),/SECRET_LEAK_PREVENTED/);
   }));

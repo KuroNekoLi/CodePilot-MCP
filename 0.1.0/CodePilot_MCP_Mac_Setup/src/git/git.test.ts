@@ -414,3 +414,33 @@ test('image-only review supports initial commits and leaves staged credential ch
   assert.equal(command(f.root,'ls-tree','--name-only','HEAD'),'icon.png');
  } finally { await f.close(); }
 });
+
+test('Flutter test fixtures use exact reviewed dummy values without exempting real credentials', async () => {
+ const path='test/features/sync/firebase_sync_state_transport_test.dart';
+ const field='apiKey';
+ const literal=(value:string)=>field+': '+JSON.stringify(value)+',';
+ const harmless=literal('demo-key');
+ const unknown=literal('unknown-opaque-value');
+ assert.equal(hasSecretText(harmless,path),false);
+ assert.equal(hasSecretText(literal('test-key'),path.replaceAll('/',String.fromCharCode(92))),false);
+ assert.equal(hasSecretText(harmless,'lib/firebase.dart'),true);
+ assert.equal(hasSecretText(harmless,'stdin.txt'),true);
+ assert.equal(hasSecretText(unknown,path),true);
+ assert.equal(hasSecretText(literal('demo-key-extra'),path),true);
+ assert.equal(hasSecretText(harmless+'\n'+unknown,path),true);
+ const signature=['ghp','_', 'X'.repeat(36)].join('');
+ assert.equal(hasSecretText(literal(signature),path),true);
+ const f=await fixture();
+ try {
+  await mkdir(resolve(f.root,'test/features/sync'),{recursive:true});
+  await writeFile(resolve(f.root,path),harmless+'\n');
+  await commit(f.root,'initial');
+  await writeFile(resolve(f.root,path),harmless+'\n// changed\n');
+  const stage=await previewGitStage(f.id,[path]);
+  await applyGitStage(stage.proposal_id);
+  const plan=await previewGitCommit(f.id,'fix: 修正測試資料辨識');
+  await applyGitCommit(plan.proposal_id);
+  await writeFile(resolve(f.root,path),unknown+'\n');
+  await assert.rejects(()=>previewGitStage(f.id,[path]),/GIT_SECRET_REVIEW_BLOCKED/);
+ } finally {await f.close();}
+});

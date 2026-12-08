@@ -2,7 +2,8 @@ import {centralTrust} from "../trust/manager.js";
 import { randomUUID, createHash } from "node:crypto";
 import { link, lstat, mkdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
-import { createPatch } from "diff";
+import { createTwoFilesPatch } from "diff";
+import { hasSecretText, hasSecretDiff } from "../git/secret-scanner.js";
 import { getApprovedProject, requireProjectWriteAccess, resolveProjectFilePath } from "../workspace/registry.js";
 import { getDataDirectory } from "../storage.js";
 
@@ -45,14 +46,13 @@ const MAX_FILES = 50;
 const MAX_FILE_BYTES = 512 * 1024;
 const MAX_TOTAL_BYTES = 2 * 1024 * 1024;
 const TTL_MS = 10 * 60 * 1000;
-const SECRET_TEXT = /(?:authorization|proxy-authorization|cookie|set-cookie)\s*[:=]\s*(?:(?:bearer|basic)\s+)?[A-Za-z0-9._~+/=-]{12,}|(?:api[_-]?key|access[_-]?token|refresh[_-]?token|password|client[_-]?secret|secret)\s*[:=]\s*["']?[^\s"']{8,}|-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----/i;
 
 function proposalFile(): string { return resolve(getDataDirectory(), "change-sets.json"); }
 function sha256(value: string): string { return createHash("sha256").update(value, "utf8").digest("hex"); }
 function assertFresh(set: ChangeSet): void { if (Date.now() - Date.parse(set.created_at) > TTL_MS) throw new Error("CHANGE_SET_EXPIRED"); }
-function checkText(value: string): void {
+function checkText(value: string, path: string): void {
   if (Buffer.byteLength(value, "utf8") > MAX_FILE_BYTES) throw new Error("CHANGE_FILE_TOO_LARGE");
-  if (SECRET_TEXT.test(value)) throw new Error("SECRET_LEAK_PREVENTED");
+  if (hasSecretText(value, path)) throw new Error("SECRET_LEAK_PREVENTED");
 }
 
 async function readAll(): Promise<ChangeSet[]> {
@@ -121,7 +121,7 @@ async function readExisting(projectId: string, path: string, expectedHash: strin
   const target = await resolveProjectFilePath(projectId, requested);
   const content = await readFile(target.realFile, "utf8");
   if (sha256(content) !== expectedHash) throw new Error("STALE_FILE_HASH");
-  checkText(content);
+  checkText(content, requested);
   const parts = target.normalized.split("/");
   let walk = target.project.canonical_root;
   for (const part of parts) { walk = resolve(walk, part); if ((await lstat(walk)).isSymbolicLink()) throw new Error("SYMLINK_WRITE_DENIED"); }
@@ -133,7 +133,9 @@ function renderDiff(change: PreparedChange): string {
   const to = change.new_content ?? "";
   const oldName = change.kind === "create" ? "/dev/null" : change.from ?? change.to;
   const newName = change.kind === "delete" ? "/dev/null" : change.to;
-  return createPatch(`${oldName} → ${newName}`, from, to, change.kind === "create" ? "(new file)" : "current", change.kind === "delete" ? "(deleted)" : "proposed", { context: 2 });
+  const diff = createTwoFilesPatch(oldName, newName, from, to, change.kind === "create" ? "(new file)" : "current", change.kind === "delete" ? "(deleted)" : "proposed", { context: 2 });
+  if (hasSecretDiff(diff, change.to)) throw new Error("SECRET_LEAK_PREVENTED");
+  return diff;
 }
 
 export async function previewChangeSet(projectId: string, inputs: FileChangeInput[]) {
@@ -144,12 +146,12 @@ export async function previewChangeSet(projectId: string, inputs: FileChangeInpu
   for (const [operationIndex, input] of inputs.entries()) {
     if (input.kind === "create") {
       const to = await validateNewPath(projectId, input.path);
-      checkText(input.content);
+      checkText(input.content, to);
       totalBytes += Buffer.byteLength(input.content, "utf8");
       changes.push({ kind: input.kind, to, new_content: input.content });
     } else if (input.kind === "update") {
       const existing = await readExisting(projectId, input.path, input.expected_file_hash);
-      checkText(input.content);
+      checkText(input.content, existing.path);
       totalBytes += Buffer.byteLength(existing.content, "utf8") + Buffer.byteLength(input.content, "utf8");
       changes.push({ kind: input.kind, from: existing.path, to: existing.path, expected_hash: input.expected_file_hash, old_content: existing.content, new_content: input.content });
     } else if (input.kind === "delete") {
@@ -159,6 +161,7 @@ export async function previewChangeSet(projectId: string, inputs: FileChangeInpu
     } else {
       const existing = await readExisting(projectId, input.from, input.expected_file_hash);
       const to = await validateNewPath(projectId, input.to);
+      checkText(existing.content, to);
       totalBytes += Buffer.byteLength(existing.content, "utf8");
       changes.push({ kind: input.kind, from: existing.path, to, expected_hash: input.expected_file_hash, old_content: existing.content, new_content: existing.content });
     }
@@ -174,7 +177,7 @@ export async function previewChangeSet(projectId: string, inputs: FileChangeInpu
   }
   if (totalBytes > MAX_TOTAL_BYTES) throw new Error("CHANGE_SET_TOO_LARGE");
   const diff = changes.map(renderDiff).join("\n");
-  checkText(diff);
+  if (Buffer.byteLength(diff, "utf8") > MAX_FILE_BYTES) throw new Error("CHANGE_FILE_TOO_LARGE");
   if (Buffer.byteLength(diff, "utf8") > MAX_TOTAL_BYTES) throw new Error("CHANGE_SET_DIFF_TOO_LARGE");
   const set: ChangeSet = { proposal_id: `changes_${randomUUID().replaceAll("-", "")}`, project_id: projectId, state: "pending_approval", created_at: new Date().toISOString(), changes };
   const all = await readAll();
@@ -191,6 +194,7 @@ export async function getChangeSetPreview(proposalId: string) {
   for (const change of set.changes) {
     if (change.from) await readExisting(set.project_id, change.from, change.expected_hash!);
     if (change.kind === "create" || change.kind === "move") await validateNewPath(set.project_id, change.to);
+    if (change.new_content !== undefined) checkText(change.new_content, change.to);
   }
   const diff = set.changes.map(renderDiff).join("\n");
   return { set, diff };
@@ -238,6 +242,7 @@ export async function applyApprovedChangeSet(proposalId: string, approvalId: str
       }
       if (change.kind === "create" || change.kind === "move") await validateNewPath(set.project_id, change.to);
       if (change.new_content !== undefined) {
+        checkText(change.new_content, change.to);
         const target = resolve(project.canonical_root, change.to);
         const temp = resolve(dirname(target), `.codepilot-stage-${randomUUID()}.tmp`);
         const mode = change.from ? (await stat(resolve(project.canonical_root, change.from))).mode & 0o777 : 0o600;

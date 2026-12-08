@@ -3,6 +3,7 @@ import { randomUUID, createHash } from "node:crypto";
 import { lstat, mkdir, readFile, rename, stat, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { createPatch } from "diff";
+import { hasSecretText, hasSecretDiff } from "../git/secret-scanner.js";
 import { getApprovedProject, requireProjectWriteAccess, resolveProjectFilePath } from "../workspace/registry.js";
 import { getDataDirectory } from "../storage.js";
 
@@ -57,13 +58,10 @@ function assertNotExpired(proposal: PatchProposal): void {
   if (Date.now() - Date.parse(proposal.created_at) > PROPOSAL_TTL_MS) throw new Error("PATCH_PROPOSAL_EXPIRED");
 }
 
-function rejectCredentialLikeText(value: string): void {
-  const patterns = [
-    /(?:authorization|proxy-authorization|cookie|set-cookie)\s*[:=]\s*(?:(?:bearer|basic)\s+)?[A-Za-z0-9._~+/=-]{12,}/i,
-    /(?:api[_-]?key|access[_-]?token|refresh[_-]?token|password|client[_-]?secret|secret)\s*[:=]\s*["']?[^\s"']{8,}/i,
-    /-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----/i,
-  ];
-  if (patterns.some((pattern) => pattern.test(value))) throw new Error("SECRET_LEAK_PREVENTED");
+function rejectCredentialLikeText(value: string, path: string, diff = false): void {
+  if (diff ? hasSecretDiff(value, path) : hasSecretText(value, path)) {
+    throw new Error("SECRET_LEAK_PREVENTED");
+  }
 }
 
 async function getCurrent(proposal: PatchProposal) {
@@ -99,8 +97,8 @@ export async function previewCodePatch(input: {
   if (!input.search_text || input.search_text.length > MAX_PATCH_BYTES || input.replacement_text.length > MAX_PATCH_BYTES) {
     throw new Error("PATCH_SIZE_INVALID");
   }
-  rejectCredentialLikeText(input.search_text);
-  rejectCredentialLikeText(input.replacement_text);
+  rejectCredentialLikeText(input.search_text, input.path);
+  rejectCredentialLikeText(input.replacement_text, input.path);
   const provisional: PatchProposal = {
     proposal_id: "preview",
     project_id: input.project_id,
@@ -114,7 +112,7 @@ export async function previewCodePatch(input: {
   const { content } = await getCurrent(provisional);
   const updated = updatedContent(content, provisional);
   const diff = createPatch(input.path, content, updated, "current", "proposed", { context: 3 });
-  rejectCredentialLikeText(diff);
+  rejectCredentialLikeText(diff, provisional.relative_path, true);
   if (Buffer.byteLength(diff, "utf8") > MAX_PATCH_BYTES) throw new Error("PATCH_PREVIEW_TOO_LARGE");
   const proposal: PatchProposal = { ...provisional, proposal_id: `patch_${randomUUID().replaceAll("-", "")}` };
   const proposals = await readAll();
@@ -131,7 +129,7 @@ export async function getPatchPreview(proposalId: string) {
   const { content } = await getCurrent(proposal);
   const updated = updatedContent(content, proposal);
   const diff = createPatch(proposal.relative_path, content, updated, "current", "proposed", { context: 3 });
-  rejectCredentialLikeText(diff);
+  rejectCredentialLikeText(diff, proposal.relative_path, true);
   return { proposal, diff };
 }
 
