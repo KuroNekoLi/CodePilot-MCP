@@ -701,3 +701,38 @@ test("scoped source claims never take another channel's work",()=>{
     assert.throws(()=>reportCheckpoint(f.db,claim.job_id,{worker_id:"scoped",fencing_token:claim.fencing_token},{stage:"DISCOVERY",status:"RUNNING",checkpoint:{source_channel_id:bbc}},NOW+1),/SOURCE_CHANNEL_STICKY/);
   }finally{f.close();}
 });
+
+
+test("explicit Taipei date ranges admit historical jobs only under a valid sweep",async()=>{
+ const {resolveYoutubeDateRange,youtubeDateBounds,isYoutubeDiscoveryInRange}=await import("./bbc-retention.js");
+ const now=Date.parse("2026-12-08T16:05:00Z");
+ assert.deepEqual(resolveYoutubeDateRange("today",undefined,undefined,now),{start_date:"2026-12-09",end_date:"2026-12-09"});
+ assert.deepEqual(resolveYoutubeDateRange("yesterday",undefined,undefined,now),{start_date:"2026-12-08",end_date:"2026-12-08"});
+ const range=resolveYoutubeDateRange("range","2026-11-01","2026-11-02",now);
+ assert.deepEqual(youtubeDateBounds(range,now),{from:Date.parse("2026-10-31T16:00:00Z"),until:Date.parse("2026-11-02T16:00:00Z")});
+ const checkpoint={source_channel_id:"UC16niRr50-MSBwiO3YDb3RA",published_at:"2026-11-01T00:00:00Z"};
+ assert.equal(isYoutubeDiscoveryInRange({...checkpoint,published_at:"2026-10-31T16:00:00Z"},now,range),true);
+ assert.equal(isYoutubeDiscoveryInRange({...checkpoint,published_at:"2026-11-02T16:00:00Z"},now,range),false);
+ assert.equal(isYoutubeDiscoveryInRange({...checkpoint,live_status:"is_live"},now,range),false);
+ assert.throws(()=>resolveYoutubeDateRange("range","2026-02-30","2026-03-01",now),/DATE_RANGE_INVALID/);
+ assert.throws(()=>resolveYoutubeDateRange("range","2026-01-01","2026-02-01",now),/DATE_RANGE_INVALID/);
+ assert.throws(()=>resolveYoutubeDateRange("range","2026-12-10","2026-12-10",now),/DATE_RANGE_INVALID/);
+ const f=fixture();try{
+  const flow=BBC_COORDINATOR_WORKFLOW.workflow_id;
+  registerWorkflow(f.db,BBC_COORDINATOR_WORKFLOW,now);
+  issueWorker(f.db,worker("range-worker",["bbc.pipeline"]),now);
+  const entry={job_key:"Range000001",title:"requested history",checkpoint};
+  assert.equal(createJobs(f.db,flow,[entry],now,undefined,true).newly_created_job_keys.length,0);
+  assert.throws(()=>createJobs(f.db,flow,[entry],now,undefined,true,range),/DATE_RANGE_INVALID/);
+  const sweep=beginBbcDiscoverySweep(f.db,"range-worker",1,now);
+  assert.ok(sweep.sweep_id);
+  const scope={sweep_id:sweep.sweep_id!,worker_id:"range-worker",agent_slot:1};
+  const result=createJobs(f.db,flow,[entry,{...entry,job_key:"Wrong000001",checkpoint:{...checkpoint,published_at:"2026-11-03T00:00:00Z"}},{...entry,job_key:"NoDate00001",checkpoint:{source_channel_id:checkpoint.source_channel_id}}],now,scope,true,range);
+  assert.deepEqual(result.newly_created_job_keys,[entry.job_key]);
+  assert.deepEqual(result.jobs[0]!.checkpoint.requested_date_range,range);
+  assert.equal(createJobs(f.db,flow,[entry],now,scope,true,range).newly_created_job_keys.length,0);
+  assert.throws(()=>createJobs(f.db,flow,[entry],now,{...scope,agent_slot:2},true,range),/SWEEP_LOST/);
+  finishBbcDiscoverySweep(f.db,"range-worker",1,sweep.sweep_id!,false,now);
+  assert.equal(claimNextJob(f.db,"range-worker",flow,300000,now,entry.job_key)?.job_key,entry.job_key);
+ }finally{f.close();}
+});

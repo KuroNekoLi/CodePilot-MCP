@@ -1,4 +1,4 @@
-import { isRecentBbcDiscovery, youtubeDiscoveryPolicy, YOUTUBE_CHANNELS } from "./bbc-retention.js";
+import { isYoutubeDiscoveryInRange, youtubeDateBounds, type YoutubeDateRange, isRecentBbcDiscovery, youtubeDiscoveryPolicy, YOUTUBE_CHANNELS } from "./bbc-retention.js";
 import { BBC_PUBLICATION_MAX_TITLE_LENGTH } from "../workflows/bbc-publication-limits.js";
 import { BBC_WORKER_POOL, poolSlotAvailable, saturatedPoolStages, validateAgentSlot, type LiveAgentLease, type WorkerPoolSnapshot } from "./worker-pool.js";
 import { JOB_KEY_PATTERN, bbcVideoId } from "./job-key.js";
@@ -406,7 +406,9 @@ export type CreateJobsResult={jobs:CoordinatorJob[];newly_created_job_keys:strin
 export type BbcDiscoverySweep={sweep_id:string;worker_id:string;agent_slot:number};
 const BBC_DISCOVERY_SWEEP_LEASE_MS=5*60_000;
 
-export function createJobs(db: Database.Database, workflowId: string, items: Array<{job_key:string;title:string;stage?:string;priority?:number;max_attempts?:number;checkpoint?:Record<string,unknown>}>, now = Date.now(), discoverySweep?:BbcDiscoverySweep,requireSweepForNewDuringDrain=false):CreateJobsResult {
+export function createJobs(db: Database.Database, workflowId: string, items: Array<{job_key:string;title:string;stage?:string;priority?:number;max_attempts?:number;checkpoint?:Record<string,unknown>}>, now = Date.now(), discoverySweep?:BbcDiscoverySweep,requireSweepForNewDuringDrain=false,dateRange?:YoutubeDateRange):CreateJobsResult {
+  if(dateRange){if(workflowId!==BBC_WORKFLOW_ID||!discoverySweep||!requireSweepForNewDuringDrain)throw Error("COORDINATOR_DATE_RANGE_INVALID");youtubeDateBounds(dateRange,now);}
+  const eligible=(checkpoint:Record<string,unknown>|undefined)=>dateRange?isYoutubeDiscoveryInRange(checkpoint,now,dateRange):isRecentBbcDiscovery(checkpoint,now);
   const definition = workflow(db,workflowId), stages = new Set(definition.stages.map(x=>x.id));
   if (items.length > 500) throw new Error("COORDINATOR_JOB_BATCH_LIMIT");
   const insert = db.prepare(`INSERT INTO coordinator_jobs(job_id,workflow_id,job_key,title,stage,status,priority,max_attempts,required_capabilities_json,available_at_ms,checkpoint_json,created_at_ms,updated_at_ms)
@@ -426,6 +428,7 @@ export function createJobs(db: Database.Database, workflowId: string, items: Arr
       if (!JOB_KEY_PATTERN.test(item.job_key) || !item.title.trim() || item.title.length > 500 || !stages.has(stage) ||
           (item.priority !== undefined && (!Number.isInteger(item.priority) || item.priority < -1000 || item.priority > 1000)) ||
           (item.max_attempts !== undefined && (!Number.isInteger(item.max_attempts) || item.max_attempts < 1 || item.max_attempts > 20))) throw new Error("COORDINATOR_JOB_INPUT_INVALID");
+      if(dateRange&&!eligible(item.checkpoint))continue;
       const videoId=workflowId===BBC_WORKFLOW_ID?bbcVideoId(item.job_key):undefined;
       const jobKey=videoId??item.job_key;
       if(workflowId===BBC_WORKFLOW_ID){
@@ -433,14 +436,14 @@ export function createJobs(db: Database.Database, workflowId: string, items: Arr
           const alias=db.prepare("SELECT * FROM coordinator_jobs WHERE workflow_id=? AND job_key IN (?,?) LIMIT 1").get(workflowId,videoId,`bbc-${videoId}`) as Record<string,unknown>|undefined;
           if(alias){
             // A recent, verified channel listing reactivates a formerly deferred item.
-            if(requireSweepForNewDuringDrain&&isRecentBbcDiscovery(item.checkpoint,now)){
+            if(requireSweepForNewDuringDrain&&eligible(item.checkpoint)){
               const existing=decodeJob(alias);
               const source=existing.checkpoint.source_channel_id;
               if(source===undefined||source===item.checkpoint?.source_channel_id){
                 // Backfill discovery provenance only for untouched deferred jobs.
                 const deferred=db.prepare("SELECT 1 FROM coordinator_bbc_deferred_jobs WHERE job_id=?").get(alias.job_id);
                 if(deferred&&existing.stage==="DISCOVERY"&&existing.attempt===0){
-                  const checkpoint={...existing.checkpoint,source_channel_id:item.checkpoint?.source_channel_id,published_at:item.checkpoint?.published_at};
+                  const checkpoint={...existing.checkpoint,source_channel_id:item.checkpoint?.source_channel_id,source_channel_name:item.checkpoint?.source_channel_name,published_at:item.checkpoint?.published_at,published_at_precision:item.checkpoint?.published_at_precision,...(dateRange?{requested_date_range:dateRange}:{})};
                   db.prepare("UPDATE coordinator_jobs SET checkpoint_json=?,updated_at_ms=? WHERE job_id=?").run(JSON.stringify(checkpoint),now,alias.job_id);
                   alias.checkpoint_json=JSON.stringify(checkpoint);
                   alias.updated_at_ms=now;
@@ -453,11 +456,11 @@ export function createJobs(db: Database.Database, workflowId: string, items: Arr
         }
       }
       // The public BBC creation path must never recreate historical/undated jobs.
-      if(workflowId===BBC_WORKFLOW_ID&&requireSweepForNewDuringDrain&&!isRecentBbcDiscovery(item.checkpoint,now))continue;
+      if(workflowId===BBC_WORKFLOW_ID&&requireSweepForNewDuringDrain&&!eligible(item.checkpoint))continue;
       const stageDefinition = definition.stages.find(x=>x.id===stage)!;
       const jobId = randomUUID();
       const result = insert.run(jobId,workflowId,jobKey,item.title,stage,item.priority??0,item.max_attempts??4,
-        JSON.stringify(stageDefinition.required_capabilities),now,JSON.stringify(item.checkpoint??{}),now,now);
+        JSON.stringify(stageDefinition.required_capabilities),now,JSON.stringify({...item.checkpoint,...(dateRange?{requested_date_range:dateRange}:{})}),now,now);
       const row = db.prepare("SELECT * FROM coordinator_jobs WHERE workflow_id=? AND job_key=?").get(workflowId,jobKey) as Record<string,unknown>;
       rows.push(decodeJob(row));
       if (result.changes) {

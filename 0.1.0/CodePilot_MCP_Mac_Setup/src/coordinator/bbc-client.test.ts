@@ -82,15 +82,15 @@ test("pool slot claims negotiate support before mutation and backlog-only claim 
 test("multi-source discovery submits all four channels in one sweep and skips live/foreign/old entries",async t=>{
   const {discoverRemote}=await import("./bbc-client.js");
   const {YOUTUBE_CHANNELS}=await import("./bbc-retention.js");
-  const seen:string[]=[],submitted:Array<{job_key:string;checkpoint:Record<string,unknown>}>=[];let finished=false;
+  const ranges:unknown[]=[];const seen:string[]=[],submitted:Array<{job_key:string;checkpoint:Record<string,unknown>}>=[];let finished=false;
   const server=createServer(async(req,res)=>{
     let raw="";for await(const chunk of req)raw+=chunk;
     const body=JSON.parse(raw||"{}");
     res.setHeader("content-type","application/json");
-    if(req.url?.endsWith("/discovery-sweeps"))res.end(JSON.stringify({acquired:true,sweep_id:"sweep",phase:"DRAIN_STARTED_AND_NEW",discovery_policy:{version:1,retention_days:3}}));
+    if(req.url?.endsWith("/discovery-sweeps"))res.end(JSON.stringify({acquired:true,sweep_id:"sweep",phase:"DRAIN_STARTED_AND_NEW",discovery_policy:{version:1,retention_days:3,date_range_version:1}}));
     else if(req.url?.endsWith("/renew"))res.end("{}");
     else if(req.url?.endsWith("/finish")){finished=body.scan_complete;res.end(JSON.stringify({phase:"BACKLOG"}));}
-    else if(req.url?.endsWith("/jobs")){submitted.push(...body.jobs);res.end(JSON.stringify({jobs:body.jobs,newly_created_job_keys:body.jobs.map((x:{job_key:string})=>x.job_key)}));}
+    else if(req.url?.endsWith("/jobs")){ranges.push(body.discovery_date_range);submitted.push(...body.jobs);res.end(JSON.stringify({jobs:body.jobs,newly_created_job_keys:body.jobs.map((x:{job_key:string})=>x.job_key)}));}
     else{res.writeHead(404).end();}
   });
   await new Promise<void>(resolve=>server.listen(0,"127.0.0.1",resolve));t.after(()=>server.close());
@@ -116,5 +116,16 @@ test("multi-source discovery submits all four channels in one sweep and skips li
   });
   assert.equal(seen.length,3);assert.equal(partial.scan_complete,false);
   assert.equal(finished,false);assert.equal(partial.channels?.[1]?.error,"BBC_DISCOVERY_SOURCE_UNAVAILABLE");
+  submitted.length=0;ranges.length=0;finished=true;
+  const range={start_date:"2026-11-01",end_date:"2026-11-01"};
+  const explicit=await discoverRemote(config,2,(channel,_limit,start)=>{
+    if((start??1)>1)return {raw_count:0,entries:[]};
+    const base={id:"Range000001",title:"history",source_url:"https://www.youtube.com/",source_channel_id:channel.id,published_at:"2026-11-01T00:00:00Z"};
+    return {raw_count:2,entries:[base,{...base,id:"Wrong000001",published_at:"2026-11-02T16:00:00Z"}]};
+  },YOUTUBE_CHANNELS[0]!.id,range);
+  assert.deepEqual(ranges,[range]);assert.equal(submitted.length,1);
+  assert.deepEqual(explicit.scanned_video_ids,["Range000001"]);
+  assert.equal(explicit.target_scan_complete,true);assert.equal(explicit.scan_complete,false);assert.equal(finished,false);
+
 
 });
