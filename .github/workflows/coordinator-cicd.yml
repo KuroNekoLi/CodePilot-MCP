@@ -26,6 +26,13 @@ jobs:
   verify:
     runs-on: ubuntu-24.04
     timeout-minutes: 25
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      decision: ${{ steps.plan.outputs.decision }}
+      reason: ${{ steps.plan.outputs.reason }}
+      fingerprint: ${{ steps.plan.outputs.fingerprint }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -40,7 +47,7 @@ jobs:
           set -euo pipefail
           npm ci
           command -v ffmpeg >/dev/null || { sudo apt-get update && sudo apt-get install -y ffmpeg; }
-          node --test scripts/coordinator-build-fingerprint.test.mjs
+          node --test scripts/coordinator-build-fingerprint.test.mjs scripts/coordinator-deployment-plan.test.mjs
           node scripts/coordinator-build-fingerprint.mjs HEAD
           bash scripts/coordinator-image-release.test.sh
           python3 -B scripts/backup-coordinator-incremental-test.py
@@ -55,10 +62,23 @@ jobs:
           npx --no-install tsc -p tsconfig.coordinator-tests.json
           node --test --test-concurrency=1 dist/coordinator/store.test.js dist/coordinator/server.test.js dist/coordinator/bbc-client.test.js dist/coordinator/firebase-service-account.test.js dist/workflows/bbc-quality.test.js dist/workflows/bbc-firebase-sync.test.js
           npx --no-install tsc -p tsconfig.coordinator.json
+      - name: Determine whether production inputs changed
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COORDINATOR_BUILD_EPOCH: ${{ vars.COORDINATOR_BUILD_EPOCH }}
+        run: node scripts/coordinator-deployment-plan.mjs plan
+      - name: Preserve unchanged deployment receipt
+        if: steps.plan.outputs.decision == 'skip'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: coordinator-deployment-receipt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/coordinator-deployment-receipt.json
+          if-no-files-found: error
 
   publish:
     needs: verify
-    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && needs.verify.outputs.decision != 'skip'
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     permissions:
@@ -91,8 +111,8 @@ jobs:
         run: docker logout ghcr.io
 
   deploy:
-    needs: publish
-    if: github.ref == 'refs/heads/main' && ((github.event_name == 'push' && vars.COORDINATOR_AUTO_DEPLOY == 'true') || (github.event_name == 'workflow_dispatch' && inputs.deploy))
+    needs: [verify, publish]
+    if: needs.verify.outputs.decision != 'skip' && github.ref == 'refs/heads/main' && ((github.event_name == 'push' && vars.COORDINATOR_AUTO_DEPLOY == 'true') || (github.event_name == 'workflow_dispatch' && inputs.deploy))
     runs-on: ubuntu-24.04
     timeout-minutes: 55
     environment: coordinator-production
@@ -109,6 +129,7 @@ jobs:
         with:
           node-version: '22'
       - name: Deploy verified immutable image
+        id: deploy
         env:
           DEPLOY_HOST: ${{ vars.COORDINATOR_DEPLOY_HOST }}
           DEPLOY_KEY: ${{ secrets.COORDINATOR_DEPLOY_SSH_KEY }}
@@ -136,3 +157,12 @@ jobs:
           printf '%s\n' "$KNOWN_HOSTS" > "$HOME/.ssh/known_hosts"
           unset DEPLOY_KEY KNOWN_HOSTS
           node scripts/deploy-coordinator-production.mjs --host "$DEPLOY_HOST" --identity "$identity" --commit "$GITHUB_SHA" --image "$IMAGE" --image-revision "$REVISION" --fingerprint "$FINGERPRINT"
+          node scripts/coordinator-deployment-plan.mjs record
+          echo "verified=true" >> "$GITHUB_OUTPUT"
+      - name: Preserve verified production deployment receipt
+        if: steps.deploy.outputs.verified == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: coordinator-deployment-receipt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/coordinator-deployment-receipt.json
+          if-no-files-found: error

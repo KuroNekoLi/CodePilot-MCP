@@ -1,11 +1,11 @@
-# Coordinator CI/CD
+# Coordinator CI/CD V2 — Change-aware Deployment
 
 ## 架構與觸發條件
 
 GitHub Actions workflow: `.github/workflows/coordinator-cicd.yml`。
 
 - Pull request：執行獨立 Coordinator 編譯、Fingerprint／Registry 模擬測試及 Coordinator、Publisher 回歸測試，不發布 Image，不使用正式部署憑證。
-- Push main：驗證成功後，計算 SHA-256 Build Fingerprint，查詢 GHCR 的 `fp-<fingerprint>`。命中時不 Docker Build、不重複 Push；缺少 Manifest 才建置、Smoke Test、Push，再以 Digest 拉取並檢查標籤。授權、網路或 Metadata 錯誤直接失敗。
+- Push main：完整驗證成功後，計算 SHA-256 Build Fingerprint；若上一個 main workflow 已有成功部署收據且指紋相同，直接跳過 publish 與 deploy。其餘情況查詢 GHCR 的 `fp-<fingerprint>`。命中時不 Docker Build、不重複 Push；缺少 Manifest 才建置、Smoke Test、Push，再以 Digest 拉取並檢查標籤。授權、網路或 Metadata 錯誤直接失敗。
 - Deployment：預設停用。完成 owner provisioning 後，可由 workflow_dispatch 勾選 deploy，或以 repository variable 開啟自動部署。部署 job 使用既有 VPS 部署入口，不在 VPS Build，不傳送整包原始碼；只傳送已提交的部署腳本。部署前再次檢查 main 是否仍為目前執行版本。
 - Gateway：既有 Runtime 建置與更新流程不變。本次 CI/CD 範圍僅為 Coordinator；Gateway-only 修改不應導致 Coordinator Image 重建。
 
@@ -16,6 +16,35 @@ GitHub Actions workflow: `.github/workflows/coordinator-cicd.yml`。
 普通 Gateway／文件變更不影響指紋；隨 Image 整包複製的 Learning Kit 文件仍屬建置輸入。共享 package.json 與 package-lock.json 的變更保守觸發重建。
 
 `COORDINATOR_BUILD_EPOCH`：選用 repository variable，維護者可變更其值並手動重跑 workflow，主動刷新 mutable Node base image 或 apt 安全更新。它不是完全可重現建置的保證；目前 base image 與 apt 仍可能變動。正式環境必須確認 VPS 架構支援 linux/amd64。
+
+
+## V2 部署決策與收據
+
+`verify` 始終執行原有編譯與回歸測試，並在成功後執行
+`scripts/coordinator-deployment-plan.mjs plan`。只有 main push 具有合格前序
+workflow run、同一個 build fingerprint 與完整部署收據時，才輸出
+`decision=skip`，整個 publish/deploy job 都跳過，不登入 GHCR/VPS，
+不進入 production environment，不取得 Maintenance。
+決策與 fingerprint 顯示在 GitHub Actions Step Summary。
+
+收據是同一 repository、同一 workflow 的
+`coordinator-deployment-receipt-<run_attempt>` Artifact，記錄 commit、
+fingerprint、immutable image digest、image revision、run ID/attempt、原始
+已驗證 run ID 與結果。只在正式部署入口成功返回（包含已運行相同
+digest 的 no-op）後寫入；已過時的 main 提交不寫收據。
+純本機／文件變更則承接前序收據，不聲稱重新部署。
+驗證 job 的 GitHub token 僅需 contents:read 與 actions:read；
+不新增 VPS 權限，也不把憑證寫入收據。
+
+缺少、過期、格式錯誤、讀取失敗、前序未成功、版本不符，或連續 push
+使需要部署的前序被取消／跳過時，保守走原有 publish/deploy 驗證入口。
+不能只比較單次 git diff，也不能把 GHCR 已有 image 當成成功部署。
+V2 首次上線尚無收據，亦走此路徑；相同 digest 的 VPS 最後防線仍維持，
+正常情況下不加鎖、不重啟。手動 workflow_dispatch 保留原有 deploy 選項，
+不受此 skip gate 限制；AUTO_DEPLOY 未開啟時仍不自動部署。
+變更 Build Epoch 同樣會影響指紋。若正式環境曾經由 CI 之外的手動
+部署或回滾變更，請使用 workflow_dispatch deploy=true 重新驗證，
+因為 skip 收據是 CI 的最後成功證據，不是每次對 VPS 的即時探測。
 
 ## 首次上線：擁有者授權
 
@@ -38,4 +67,4 @@ VPS 在既有 flock 保護下拉取 Digest，核對 revision 與 fingerprint，�
 ## 驗收
 
 本機：`node --test scripts/coordinator-build-fingerprint.test.mjs`、`bash scripts/coordinator-image-release.test.sh`、`tsc -p tsconfig.coordinator.json`、`tsc -p tsconfig.coordinator-tests.json`。Registry 模擬測試不連線 GHCR 或 VPS。
-正式驗收需實際驗證首次 publish、純 Gateway／文件提交重用 digest、Coordinator 修改建置新 image、重試部署不重建、部署鎖、Safe Drain、Backup、Rollback 與 Status；不可用本機模擬測試替代。
+V2 額外執行 `node --test scripts/coordinator-deployment-plan.test.mjs`，覆蓋指紋未變、變更、缺失收據、前序失敗、重跑與收據承接。正式驗收需實際驗證首次收據建立、純 Gateway／文件提交 skip publish/deploy 且 VPS PID/啟動時間及 Maintenance generation 不變、Coordinator 修改建置新 image、重試部署不重建、部署鎖、Safe Drain、Backup、Rollback 與 Status；不可用本機模擬測試替代。
