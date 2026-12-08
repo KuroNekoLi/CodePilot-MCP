@@ -632,6 +632,36 @@ export function releaseLease(db: Database.Database, jobId: string, lease: Lease,
   return {job_id:jobId,released:true};
 }
 
+/** Opt-in V3 gates. Existing held and already-started V2 jobs retain their original contract. */
+const v3Object=(value:unknown):Record<string,any>=>value&&typeof value==="object"&&!Array.isArray(value)?value as Record<string,any>:{};
+function v3Ref(db:Database.Database,jobId:string,type:string,sha:unknown,dependency:unknown){
+  return typeof sha==="string"&&HASH.test(sha)&&typeof dependency==="string"&&!!db.prepare("SELECT 1 FROM coordinator_artifact_refs WHERE job_id=? AND artifact_type=? AND sha256=? AND dependency_hash=? LIMIT 1").get(jobId,type,sha,dependency);
+}
+function assertV3Early(db:Database.Database,jobId:string,checkpoint:Record<string,unknown>){
+  const h=v3Object(checkpoint.hashes),p=v3Object(checkpoint.v3_preflight),c=v3Object(checkpoint.v3_source_caption);
+  if(p.status!=="READY"||p.media_sha256!==h.media||!v3Ref(db,jobId,"v3_publication_preflight",p.sha256,h.media))throw Error("COORDINATOR_V3_PREFLIGHT_REQUIRED");
+  if(!["AVAILABLE","UNAVAILABLE","RETRYABLE"].includes(c.status)||!v3Ref(db,jobId,"v3_source_caption",c.sha256,h.media))throw Error("COORDINATOR_V3_CAPTION_ATTEMPT_REQUIRED");
+}
+function assertV3Freeze(db:Database.Database,jobId:string,checkpoint:Record<string,unknown>){
+  if(checkpoint.quality_pipeline_version!==3)return;
+  const h=v3Object(checkpoint.hashes),f=v3Object(checkpoint.v3_freeze);
+  if(f.quality_pipeline_version!==3||f.decision!=="SEMANTIC_ACCEPTED"||f.media_sha256!==h.media||f.subtitle_sha256!==h.subtitle||
+     !v3Ref(db,jobId,"v3_full_comparison",f.comparison_sha256,hashCanonical({media:h.media,subtitle:h.subtitle}))||!v3Ref(db,jobId,"v3_subtitle_decision",f.decision_sha256,h.subtitle)||
+     !v3Ref(db,jobId,"bilingual_srt",h.subtitle,h.media))throw Error("COORDINATOR_V3_SUBTITLE_FREEZE_REQUIRED");
+  const receipt=db.prepare("SELECT 1 FROM coordinator_quality_receipts WHERE job_id=? AND stage='SUBTITLE_REVIEW' AND receipt_type='subtitle_review' AND validator_version='bbc-quality-v3' AND dependency_hash=? AND receipt_sha256=? LIMIT 1").get(jobId,h.subtitle,hashCanonical(f));
+  if(!receipt)throw Error("COORDINATOR_V3_SUBTITLE_FREEZE_RECEIPT_REQUIRED");
+}
+function assertV3Learning(db:Database.Database,jobId:string,checkpoint:Record<string,unknown>){
+  const h=v3Object(checkpoint.hashes);
+  if(!v3Ref(db,jobId,"learning_content_candidate",h.learning_content,h.subtitle)&&!v3Ref(db,jobId,"learning_content",h.learning_content,h.subtitle))throw Error("COORDINATOR_V3_LEARNING_DEPENDENCY_REQUIRED");
+}
+function assertV3FinalPreflight(db:Database.Database,jobId:string,checkpoint:Record<string,unknown>){
+  const h=v3Object(checkpoint.hashes),p=v3Object(checkpoint.v3_final_preflight);
+  if(![h.media,h.subtitle,h.learning_content].every(x=>typeof x==="string"&&HASH.test(x)))throw Error("COORDINATOR_V3_FINAL_HASHES_REQUIRED");
+  const dep=hashCanonical({media:h.media,subtitle:h.subtitle,learning_content:h.learning_content});
+  if(p.status!=="READY"||p.dependency_hash!==dep||!v3Ref(db,jobId,"v3_final_preflight",p.sha256,dep))throw Error("COORDINATOR_V3_FINAL_PREFLIGHT_REQUIRED");
+}
+
 export function reportCheckpoint(db: Database.Database, jobId: string, lease: Lease, input: { stage:string;status:CoordinatorStatus;patch?:Record<string,unknown>;checkpoint?:Record<string,unknown>;receipt_types?:string[] }, now = Date.now()) {
   const row = assertLease(db,jobId,lease,now);
   if (!COORDINATOR_STATUSES.includes(input.status)) throw new Error("COORDINATOR_STATUS_INVALID");
@@ -639,7 +669,47 @@ export function reportCheckpoint(db: Database.Database, jobId: string, lease: Le
   if (input.stage !== row.stage || stageIndex < 0) throw new Error("COORDINATOR_STAGE_OUT_OF_ORDER");
   if (input.status === "COMPLETED" && stageIndex !== definition.stages.length-1) throw new Error("COORDINATOR_ONLY_FINAL_STAGE_CAN_COMPLETE");
   const stage = definition.stages[stageIndex]!;
-  const checkpoint = { ...(JSON.parse(String((db.prepare("SELECT checkpoint_json FROM coordinator_jobs WHERE job_id=?").get(jobId) as {checkpoint_json:string}).checkpoint_json)) as Record<string,unknown>), ...(input.patch??{}), ...(input.checkpoint??{}) };
+  const previous=JSON.parse(String((db.prepare("SELECT checkpoint_json FROM coordinator_jobs WHERE job_id=?").get(jobId) as {checkpoint_json:string}).checkpoint_json)) as Record<string,unknown>;
+  const checkpoint = { ...previous, ...(input.patch??{}), ...(input.checkpoint??{}) };
+  const v3=previous.quality_pipeline_version===3||checkpoint.quality_pipeline_version===3;
+  if(v3){
+    if(row.workflow_id!=="bbc-pipeline-v1"||(previous.quality_pipeline_version!==3&&row.stage!=="DOWNLOAD"))throw Error("COORDINATOR_V3_ADOPTION_STAGE_REQUIRED");
+    checkpoint.quality_pipeline_version=3; // Sticky once opted in; no downgrade by checkpoint patch.
+  }
+  if(input.patch?.quality_v3_rewind===true){
+    if(!v3||input.status!=="RUNNING"||!["LEARNING_CONTENT_GENERATION","CONTENT_VALIDATION","NATIVE_VALIDATION","LOCAL_PUBLICATION","FIREBASE_SYNCHRONIZATION"].includes(row.stage))throw Error("COORDINATOR_V3_REWIND_STAGE_INVALID");
+    if(recoveryStatus(db,jobId,lease.fencing_token))throw Error("COORDINATOR_V3_REWIND_RECOVERY_LEASE_UNSUPPORTED");
+    if(db.prepare("SELECT 1 FROM coordinator_publications WHERE job_id=? LIMIT 1").get(jobId))throw Error("COORDINATOR_V3_REWIND_PUBLICATION_EXISTS");
+    const target=definition.stages.find(s=>s.id==="SUBTITLE_REVIEW");if(!target)throw Error("COORDINATOR_V3_REVIEW_STAGE_MISSING");
+    const h=v3Object(previous.hashes);
+    const reset={...previous,quality_pipeline_version:3,hashes:{media:h.media,subtitle:null,learning_content:null},v3_freeze:null,v3_comparison:null,v3_final_preflight:null,quality_review_status:"STALE",quality_gate:null,validation_receipts:null};
+    // Preserve immutable artifact/receipt history; hashes make previous dependencies stale.
+    db.prepare("UPDATE coordinator_jobs SET stage='SUBTITLE_REVIEW',status='PENDING',attempt=0,required_capabilities_json=?,checkpoint_json=?,lease_owner=NULL,lease_until_ms=NULL,available_at_ms=?,updated_at_ms=? WHERE job_id=? AND fencing_token=?").run(JSON.stringify(target.required_capabilities??[]),JSON.stringify(reset),now,now,jobId,lease.fencing_token);
+    event(db,{workflow_id:row.workflow_id,job_id:jobId,worker_id:lease.worker_id,event_type:"V3_SUBTITLE_REWIND",fencing_token:lease.fencing_token,payload:{old_hashes:h,previous_stage:row.stage},now});
+    return getJob(db,jobId)!;
+  }
+  if(v3&&["LEARNING_CONTENT_GENERATION","CONTENT_VALIDATION","NATIVE_VALIDATION","LOCAL_PUBLICATION","FIREBASE_SYNCHRONIZATION","FINAL_VERIFICATION"].includes(row.stage)){
+    // Rewind explicitly instead of silently mixing new subtitles with stale learning anchors.
+    assertV3Freeze(db,jobId,checkpoint);
+    const oldHashes=v3Object(previous.hashes),newHashes=v3Object(checkpoint.hashes);
+    if(oldHashes.media!==newHashes.media||oldHashes.subtitle!==newHashes.subtitle)throw Error("COORDINATOR_V3_REWIND_REQUIRED");
+  }
+  if(v3&&input.status==="PENDING"){
+    if(row.stage==="DOWNLOAD")assertV3Early(db,jobId,checkpoint);
+    if(row.stage==="TRANSCRIPTION"){
+      assertV3Early(db,jobId,checkpoint);
+      const h=v3Object(checkpoint.hashes),a=v3Object(checkpoint.v3_full_asr),p=v3Object(checkpoint.v3_preflight);
+      const windows=Array.isArray(a.windows)?a.windows:[];
+      const duration=p.duration_ms;
+      if(!Number.isSafeInteger(duration)||duration<1000||duration>21600000||a.duration_ms!==duration||a.media_sha256!==h.media||a.decoded_coverage!=="full"||
+        !v3Ref(db,jobId,"asr_candidate",a.sha256,h.media)||windows.length!==Math.ceil(duration/120000)||
+        windows.some((w:any,i:number)=>!w||w.window_index!==i||w.start_ms!==Math.max(0,i*120000-2000)||w.end_ms!==Math.min((i+1)*120000,duration)||
+          !Number.isSafeInteger(w.decoded_ms)||w.decoded_ms<w.end_ms-w.start_ms-100||!v3Ref(db,jobId,"v3_full_asr_window",w.sha256,h.media)))throw Error("COORDINATOR_V3_FULL_ASR_REQUIRED");
+    }
+    if(row.stage==="SUBTITLE_REVIEW"){assertV3Early(db,jobId,checkpoint);assertV3Freeze(db,jobId,checkpoint);}
+    if(["LEARNING_CONTENT_GENERATION","CONTENT_VALIDATION","NATIVE_VALIDATION","LOCAL_PUBLICATION","FIREBASE_SYNCHRONIZATION"].includes(row.stage))assertV3Learning(db,jobId,checkpoint);
+    if(row.stage==="LOCAL_PUBLICATION")assertV3FinalPreflight(db,jobId,checkpoint);
+  }
   const hashes=checkpoint.hashes&&typeof checkpoint.hashes==="object"&&!Array.isArray(checkpoint.hashes)?checkpoint.hashes as Record<string,unknown>:{};
   const values=[hashes.media,hashes.subtitle,hashes.learning_content];
   const combined=values.every(value=>typeof value==="string"&&HASH.test(value))?hashCanonical({media:hashes.media,subtitle:hashes.subtitle,learning_content:hashes.learning_content}):null;
@@ -710,6 +780,8 @@ export function preparePublication(db: Database.Database, jobId: string, lease: 
     const row=assertLease(db,jobId,lease,now);
     assertRecoveryEvidence(db,jobId,lease);
     if(row.stage!=="FIREBASE_SYNCHRONIZATION")throw new Error("COORDINATOR_PUBLICATION_STAGE_INVALID");
+    const checkpoint=getJob(db,jobId)!.checkpoint;
+    if(checkpoint.quality_pipeline_version===3){assertV3Freeze(db,jobId,checkpoint);assertV3Learning(db,jobId,checkpoint);assertV3FinalPreflight(db,jobId,checkpoint);}
     const quality=db.prepare("SELECT dependency_hash,stage,producer_worker_id,fencing_token FROM coordinator_quality_receipts WHERE receipt_id=? AND job_id=? AND receipt_type='firebase_publication_quality'").get(input.quality_receipt_id,jobId) as {dependency_hash:string;stage:string;producer_worker_id:string;fencing_token:number}|undefined;
     if(!quality||quality.dependency_hash!==input.manifest_hash||quality.stage!==row.stage||quality.producer_worker_id!==lease.worker_id||quality.fencing_token!==lease.fencing_token)throw new Error("COORDINATOR_PUBLICATION_QUALITY_RECEIPT_REQUIRED");
     const generationRow=db.prepare("SELECT MAX(publication_generation) AS generation FROM coordinator_publications WHERE target_key=?").get(targetKey) as {generation:number|null};

@@ -9,6 +9,7 @@ import { autoBootstrap } from "./bbc-bootstrap.js";
 import { centralTrust } from "../trust/manager.js";
 import { bbcPreflight } from "./bbc-preflight.js";
 import { validateBbcArtifacts } from "./bbc-quality.js";
+import { runBbcQualityV3 } from "./bbc-quality-v3.js";
 import { configureBbcFirebaseOwner, syncBbcJobToFirebase } from "./bbc-firebase-sync.js";
 import { getDataDirectory } from "../storage.js";
 import { requireProjectWriteAccess } from "../workspace/registry.js";
@@ -463,11 +464,12 @@ export function registerBbcPipeline(server: McpServer) {
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
     inputSchema: z.object({
       project_id: z.string().min(1).max(100),
-      action: z.enum(["run", "skill", "preflight", "bootstrap", "status", "discover", "validate", "configure-owner", "sync", "claim", "recovery-claim", "heartbeat", "recover", "recover-stage", "checkpoint", "advance", "release", "capabilities", "artifact-upload", "artifact-download", "artifact-list", "quality-receipt", "publication-prepare", "publication-status", "maintenance-enter", "maintenance-exit", "drain-status"]).default("run"),
+      action: z.enum(["run", "skill", "preflight", "bootstrap", "status", "discover", "validate", "configure-owner", "sync", "claim", "recovery-claim", "heartbeat", "recover", "recover-stage", "checkpoint", "advance", "release", "capabilities", "artifact-upload", "artifact-download", "artifact-list", "quality-receipt", "publication-prepare", "publication-status", "quality-v3", "maintenance-enter", "maintenance-exit", "drain-status"]).default("run"),
       video_id: z.string().optional(), worker_id: z.string().optional(), stage: z.enum([...BBC_STAGES, "NATIVE_VALIDATION"]).optional(),
       coordinator_job_id: z.string().optional(), recovery_expected_status:z.enum(["REVIEW_REQUIRED","FAILED","BLOCKED"]).optional(), fencing_token: z.number().int().positive().optional(), capabilities: z.array(z.string()).optional(),
       artifact_path: z.string().optional(), artifact_sha256: z.string().optional(), artifact_type: z.string().optional(), schema_version: z.string().optional(), validator_version: z.string().optional(), dependency_hash: z.string().optional(),
       media_path: z.string().optional(), subtitle_path: z.string().optional(), learning_content_path: z.string().optional(), media_hash: z.string().optional(), subtitle_hash: z.string().optional(), learning_content_hash: z.string().optional(),
+      quality_operation:z.enum(["preflight","captions","full-window","full-summary","targeted","compare","freeze","final-preflight","rewind"]).optional(), quality_window_index:z.number().int().min(0).max(179).optional(), quality_language:z.string().optional(), quality_issue_id:z.string().optional(), quality_severity:z.enum(["P0","P1","P2","P3","UNKNOWN"]).optional(), quality_start_ms:z.number().int().nonnegative().optional(), quality_end_ms:z.number().int().positive().optional(), quality_prior_attempts:z.number().int().min(0).optional(), quality_decision_path:z.string().optional(),
       receipt_type: z.string().optional(), receipt_sha256: z.string().optional(), receipt_payload: z.record(z.string(),z.unknown()).optional(),
       idempotency_key: z.string().optional(), manifest_hash: z.string().optional(), publication_id: z.string().optional(),
       stage_status: z.enum(BBC_JOB_STATUSES).optional(), patch: z.record(z.string(), z.unknown()).optional(),
@@ -484,7 +486,7 @@ export function registerBbcPipeline(server: McpServer) {
       const {readFile}=await import("node:fs/promises");
       const legacy=process.env.BBC_WORKFLOW_MODE==="legacy"&&!process.env.BBC_WORKFLOW_COORDINATOR_URL&&process.env.BBC_WORKFLOW_REQUIRE_COORDINATOR!=="1";
       const skill=await readFile(new URL(legacy?"../../skills/bbc-news-pipeline/LEGACY.md":"../../skills/bbc-news-pipeline/SKILL.md",import.meta.url),"utf8");
-      return {content:[{type:"text" as const,text:skill}],structuredContent:{name:"bbc-news-pipeline",version:legacy?"0.2.0":"0.3.0",instructions:skill}};
+      return {content:[{type:"text" as const,text:skill}],structuredContent:{name:"bbc-news-pipeline",version:legacy?"0.2.0":"0.4.0",instructions:skill}};
     }
     if(input.action==="bootstrap"||input.action==="run"){
       const initial=await bbcPreflight();
@@ -529,6 +531,7 @@ export function registerBbcPipeline(server: McpServer) {
       if(input.action==="sync")throw new Error("BBC_COORDINATOR_FIREBASE_PUBLISHER_NOT_AVAILABLE");
       if(input.action==="claim"){const result=await runRemote(coordinator,Math.min(input.limit,200),input.video_id,undefined,false);return {content:[{type:"text" as const,text:JSON.stringify(result)}],structuredContent:result};}
       if(input.action==="heartbeat"||input.action==="release"){if(!jobId||!token)throw new Error("BBC_COORDINATOR_LEASE_FIELDS_REQUIRED");const result=input.action==="heartbeat"?await renewRemote(coordinator,jobId,token):await releaseRemote(coordinator,jobId,token);return {content:[{type:"text" as const,text:JSON.stringify(result)}],structuredContent:result};}
+      if(input.action==="quality-v3"){if(!jobId||!token||!input.quality_operation)throw Error("BBC_V3_FIELDS_REQUIRED");const result=await runBbcQualityV3(coordinator,{op:input.quality_operation,jobId,fence:token,...(input.media_path?{mediaPath:input.media_path}:{}),...(input.subtitle_path?{subtitlePath:input.subtitle_path}:{}),...(input.learning_content_path?{learningPath:input.learning_content_path}:{}),...(input.quality_decision_path?{decisionPath:input.quality_decision_path}:{}),...(input.quality_window_index!==undefined?{windowIndex:input.quality_window_index}:{}),...(input.quality_language?{language:input.quality_language}:{}),...(input.quality_issue_id?{issueId:input.quality_issue_id}:{}),...(input.quality_severity?{severity:input.quality_severity}:{}),...(input.quality_start_ms!==undefined?{startMs:input.quality_start_ms}:{}),...(input.quality_end_ms!==undefined?{endMs:input.quality_end_ms}:{}),...(input.quality_prior_attempts!==undefined?{priorAttempts:input.quality_prior_attempts}:{})});return {content:[{type:"text" as const,text:JSON.stringify(result)}],structuredContent:result};}
       if(input.action==="artifact-upload"){if(!jobId||!token||!input.artifact_path||!input.artifact_type)throw new Error("BBC_COORDINATOR_ARTIFACT_FIELDS_REQUIRED");const result=await uploadArtifactRemote(coordinator,{jobId,fencingToken:token,filePath:input.artifact_path,artifactType:input.artifact_type,...(input.schema_version?{schemaVersion:input.schema_version}:{}),...(input.validator_version?{validatorVersion:input.validator_version}:{}),...(input.dependency_hash?{dependencyHash:input.dependency_hash}:{})});return {content:[{type:"text" as const,text:JSON.stringify(result)}],structuredContent:result};}
       if(input.action==="artifact-download"){if(!jobId||!token||!input.artifact_sha256)throw new Error("BBC_COORDINATOR_ARTIFACT_FIELDS_REQUIRED");const result=await downloadArtifactRemote(coordinator,jobId,token,input.artifact_sha256);return {content:[{type:"text" as const,text:JSON.stringify(result)}],structuredContent:result};}
       if(input.action==="artifact-list"){if(!jobId||!token)throw new Error("BBC_COORDINATOR_ARTIFACT_FIELDS_REQUIRED");const result=await listArtifactsRemote(coordinator,jobId,token);return {content:[{type:"text" as const,text:JSON.stringify(result)}],structuredContent:result};}

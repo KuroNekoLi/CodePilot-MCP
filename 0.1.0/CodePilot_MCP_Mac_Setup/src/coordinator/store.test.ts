@@ -376,3 +376,52 @@ test("Recovery Lease rejects deferred, pending and unauthorized targets and hono
     assert.throws(()=>claimNextJob(f.db,"mac",flow,30_000,NOW+4,undefined,1,claim),/COORDINATOR_MAINTENANCE_DRAINING/);
   }finally{f.close();}
 });
+
+test("V3 adoption is sticky, requires early evidence, full window coverage, exact freeze and fenced rewind",()=>{
+ const f=fixture();try{
+  registerWorkflow(f.db,BBC_COORDINATOR_WORKFLOW,NOW);
+  issueWorker(f.db,worker("v3worker",["bbc.pipeline"]),NOW);
+  createJobs(f.db,BBC_COORDINATOR_WORKFLOW.workflow_id,[{job_key:"DemoV3Test1",title:"V3 test",stage:"DOWNLOAD"}],NOW);
+  let job=claimNextJob(f.db,"v3worker",BBC_COORDINATOR_WORKFLOW.workflow_id,120_000,NOW)!;
+  assert.ok(job);
+  const media="a".repeat(64),pre="b".repeat(64),cap="c".repeat(64),win="d".repeat(64),sum="e".repeat(64),sub="f".repeat(64),comparison="1".repeat(64),decision="2".repeat(64),learning="3".repeat(64);
+  const lease=()=>({worker_id:"v3worker",fencing_token:job.fencing_token});
+  const patch=(checkpoint:Record<string,unknown>)=>reportCheckpoint(f.db,job.job_id,lease(),{stage:job.stage,status:"RUNNING",checkpoint},NOW+1);
+  const advance=(checkpoint:Record<string,unknown>={})=>reportCheckpoint(f.db,job.job_id,lease(),{stage:job.stage,status:"PENDING",checkpoint},NOW+2);
+  const claim=()=>{job=claimNextJob(f.db,"v3worker",BBC_COORDINATOR_WORKFLOW.workflow_id,120_000,NOW+3)!;assert.ok(job);};
+  const artifact=(type:string,sha:string,dep:string)=>registerArtifact(f.db,job.job_id,lease(),{sha256:sha,size_bytes:100,artifact_type:type,dependency_hash:dep,storage_key:sha.slice(0,2)+"/"+sha},NOW+1);
+  const receipt=(type:string,dep:string,payload:Record<string,unknown>,version="test")=>submitQualityReceipt(f.db,job.job_id,lease(),{receipt_type:type,dependency_hash:dep,receipt_sha256:hashCanonical(payload),validator_version:version,payload},NOW+1);
+  artifact("media",media,media);
+  patch({quality_pipeline_version:3,hashes:{media}});
+  assert.throws(()=>advance({quality_pipeline_version:null}),/COORDINATOR_V3_PREFLIGHT_REQUIRED/);
+  artifact("v3_publication_preflight",pre,media);artifact("v3_source_caption",cap,media);
+  patch({v3_preflight:{status:"READY",sha256:pre,media_sha256:media,duration_ms:2000},v3_source_caption:{status:"UNAVAILABLE",sha256:cap}});
+  receipt("media_validation",media,{ok:true});
+  advance();claim();assert.equal(job.stage,"CLASSIFICATION");
+  advance();claim();assert.equal(job.stage,"TRANSCRIPTION");
+  artifact("v3_full_asr_window",win,media);artifact("asr_candidate",sum,media);receipt("asr_review",media,{ok:true});
+  assert.throws(()=>advance(),/COORDINATOR_V3_FULL_ASR_REQUIRED/);
+  patch({v3_full_asr:{sha256:sum,media_sha256:media,duration_ms:2000,decoded_coverage:"full",windows:[{window_index:0,start_ms:0,end_ms:2000,decoded_ms:2000,sha256:win}]}});
+  advance();claim();assert.equal(job.stage,"SUBTITLE_GENERATION");
+  artifact("bilingual_srt_candidate",sub,media);receipt("translation_review",sub,{ok:true});advance({hashes:{media,subtitle:sub}});claim();
+  assert.equal(job.stage,"SUBTITLE_REVIEW");
+  artifact("bilingual_srt",sub,media);receipt("subtitle_review",sub,{ok:true});
+  assert.throws(()=>advance(),/COORDINATOR_V3_SUBTITLE_FREEZE_REQUIRED/);
+  artifact("v3_full_comparison",comparison,hashCanonical({media,subtitle:sub}));artifact("v3_subtitle_decision",decision,sub);
+  const freeze={quality_pipeline_version:3,decision:"SEMANTIC_ACCEPTED",media_sha256:media,subtitle_sha256:sub,comparison_sha256:comparison,decision_sha256:decision};
+  patch({v3_freeze:freeze});assert.throws(()=>advance(),/COORDINATOR_V3_SUBTITLE_FREEZE_RECEIPT_REQUIRED/);
+  receipt("subtitle_review",sub,freeze,"bbc-quality-v3");advance();claim();
+  assert.equal(job.stage,"LEARNING_CONTENT_GENERATION");
+  assert.throws(()=>patch({hashes:{media,subtitle:"4".repeat(64)}}),/COORDINATOR_V3_SUBTITLE_FREEZE_REQUIRED|COORDINATOR_V3_REWIND_REQUIRED/);
+  artifact("learning_content_candidate",learning,"4".repeat(64));receipt("learning_review",learning,{ok:true});
+  assert.throws(()=>advance({hashes:{media,subtitle:sub,learning_content:learning}}),/COORDINATOR_V3_LEARNING_DEPENDENCY_REQUIRED/);
+  const oldId=job.job_id,oldFence=job.fencing_token;
+  const rewound=reportCheckpoint(f.db,oldId,lease(),{stage:job.stage,status:"RUNNING",patch:{quality_v3_rewind:true}},NOW+4);
+  assert.equal(rewound.stage,"SUBTITLE_REVIEW");assert.equal(rewound.status,"PENDING");
+  assert.deepEqual(rewound.checkpoint.hashes,{media,subtitle:null,learning_content:null});
+  assert.equal(rewound.checkpoint.v3_freeze,null);
+  assert.throws(()=>reportCheckpoint(f.db,oldId,{worker_id:"v3worker",fencing_token:oldFence},{stage:"SUBTITLE_REVIEW",status:"RUNNING"},NOW+5));
+  // Historical artifact references and quality receipts are not deleted.
+  assert.ok(listJobArtifacts(f.db,oldId).length>=9);
+ }finally{f.close();}
+});

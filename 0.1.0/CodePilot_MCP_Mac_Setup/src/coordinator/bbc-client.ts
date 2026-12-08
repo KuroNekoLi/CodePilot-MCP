@@ -173,7 +173,7 @@ export async function listRemote(config:RemoteConfig,limit:number,offset=0) {
     worker_pool:result.worker_pool??null,coordinator_maintenance:result.coordinator_maintenance??null,bbc_batch:result.bbc_batch??null,authority:"vps-coordinator"};
 }
 export async function getRemoteJob(config:RemoteConfig,jobId:string,fencingToken:number) {
-  return coordinatorRequest<{job:Record<string,unknown>}>(config,`/jobs/${encodeURIComponent(jobId)}`,{headers:{"x-fencing-token":String(fencingToken)}});
+  return coordinatorRequest<{job:Record<string,unknown>;publication_limits?:{artifact_bytes:number;media_bytes:number;small_bytes:number;title_chars:number;publisher_configured:boolean}}>(config,`/jobs/${encodeURIComponent(jobId)}`,{headers:{"x-fencing-token":String(fencingToken)}});
 }
 export async function listQualityReceiptsRemote(config:RemoteConfig,jobId:string,fencingToken:number) {
   return coordinatorRequest<{receipts:Array<Record<string,unknown>>}>(config,`/jobs/${encodeURIComponent(jobId)}/quality-receipts`,{headers:{"x-fencing-token":String(fencingToken)}});

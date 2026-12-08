@@ -1,0 +1,50 @@
+import importlib.util, json, tempfile, unittest, base64, hashlib
+from pathlib import Path
+from unittest.mock import patch
+spec=importlib.util.spec_from_file_location("quality",Path(__file__).with_name("bbc-quality-v3.py"))
+q=importlib.util.module_from_spec(spec);spec.loader.exec_module(q)
+class QualityV3(unittest.TestCase):
+    def test_windows(self):
+        self.assertEqual(q.windows(240001),[(0,120000),(118000,240000),(238000,240001)])
+        self.assertEqual(len(q.windows(21600000)),180)
+    def test_caption_parsers(self):
+        raw=b"WEBVTT\n\n00:00:01.000 --> 00:00:03.000\n<b>Hello</b> &amp; welcome.\n"
+        self.assertEqual(q.caption_words(q.caption_text_events(raw)),[{"start_ms":1000,"text":"Hello & welcome."}])
+    def test_human_caption_preferred_to_auto(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            info={"id":"DemoV3Test1","subtitles":{"en":[{"ext":"vtt"}]},"automatic_captions":{"en-orig":[{"ext":"json3"}]}}
+            def mock_run(args,timeout):
+                if "--dump-single-json" in args:return json.dumps(info).encode()
+                self.assertIn("--write-subs",args);self.assertNotIn("--write-auto-subs",args)
+                template=Path(args[args.index("-o")+1])
+                template.with_name("caption.en.vtt").write_bytes(b"WEBVTT\n\n00:00:01.000 --> 00:00:03.000\nHello.\n")
+                return b""
+            with patch.object(q,"run",side_effect=mock_run):
+                result=q.captions({"video_id":"DemoV3Test1","media_sha256":"a"*64,"scratch":tmp})
+                self.assertEqual(result["kind"],"human")
+                self.assertEqual(result["format"],"vtt")
+                self.assertEqual(hashlib.sha256(base64.b64decode(result["raw_base64"])).hexdigest(),result["raw_sha256"])
+    def test_full_summary_and_compare(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p=Path(tmp);media=p/"audio";media.write_bytes(b"synthetic")
+            h=q.sha(media);w=p/"window.json"
+            r={"schema":"bbc-asr-evidence-v3","media_sha256":h,"kind":"full","method":"turbo","model_sha256":"a"*64,"window_index":0,"window_count":1,"start_ms":0,"end_ms":4000,"decoded_ms":4000,"language":"en","raw":{"result":{"language":"en"}},"segments":[{"start_ms":1000,"end_ms":2000,"text":"hello world"}]}
+            w.write_text(json.dumps(r))
+            s=p/"test.srt";s.write_text("1\n00:00:01,000 --> 00:00:02,000\nHello world.\n你好。\n",encoding="utf8")
+            with patch.object(q,"probe",return_value=(4000,"m4a")):
+                result=q.compare({"media":str(media),"windows":[str(w)],"subtitle":str(s)})
+                self.assertEqual(result["decoded_coverage"],"full")
+                self.assertEqual(len(result["gaps"]),2)
+                self.assertFalse(result["cues"][0]["needs_review"])
+                r["decoded_ms"]=1000;w.write_text(json.dumps(r))
+                with self.assertRaisesRegex(ValueError,"FULL_ASR_COVERAGE_INVALID"):q.full_summary({"media":str(media),"windows":[str(w)]})
+                with self.assertRaisesRegex(ValueError,"FULL_ASR_WINDOW_COUNT"):q.full_summary({"media":str(media),"windows":[]})
+    def test_preflight(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p=Path(tmp)/"audio";p.write_bytes(b"abc")
+            with patch.object(q,"probe",return_value=(4000,"m4a")):
+                req={"media":str(p),"limits":{"artifact_bytes":10,"media_bytes":10,"publisher_configured":True}}
+                self.assertEqual(q.preflight(req)["status"],"READY")
+                req["limits"]["artifact_bytes"]=2
+                self.assertEqual(q.preflight(req)["blockers"],["MEDIA_TOO_LARGE"])
+if __name__=="__main__":unittest.main()

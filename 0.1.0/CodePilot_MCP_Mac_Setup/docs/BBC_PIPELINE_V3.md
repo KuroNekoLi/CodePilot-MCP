@@ -1,0 +1,48 @@
+# BBC Pipeline V3 — Quality-First Production
+
+Development scope: Phase 1–6 only. No production adoption, migration, queue activation, or Firebase writes in this release preparation.
+
+## Flow and compatibility
+
+DOWNLOAD (verified media + publication preflight + source captions)
+→ CLASSIFICATION → TRANSCRIPTION (bounded full windows + summary)
+→ SUBTITLE_GENERATION → SUBTITLE_REVIEW (comparison, targeted repair, V2 decision, freeze)
+→ LEARNING_CONTENT_GENERATION (frozen hash) → CONTENT_VALIDATION → NATIVE_VALIDATION
+→ LOCAL_PUBLICATION (final preflight) → FIREBASE_SYNCHRONIZATION → FINAL_VERIFICATION.
+
+Reuse the existing Coordinator, artifact cache, Worker pool, maintenance drain, leases, fencing, publisher, ELP Kit and native validation. Do not alter database schema or workflow stage definitions. V3 is adopted at DOWNLOAD through preflight, persisted by a sticky quality_pipeline_version=3; old jobs already past DOWNLOAD are not automatically changed. Until all Workers are updated and rollout acceptance is done, old Runtime jobs can still take V2 path. Coordinator validation enforces V3 gates for adopted jobs only; it does not establish semantic truth. Do not enable deferred backlog as a side effect of this development.
+
+## Operations
+
+Use bbc_news_pipeline action=quality-v3, quality_operation, current job ID, fence, and agent slot. All media must be a verified registered artifact. Paths must be in the established cache. Upload records are content-addressed; local scratch is removed after each operation, but uploaded evidence remains durable. Fetch report via artifact-download by SHA. No worker credentials are sent to the Python child. A long operation renews the existing lease every 45s, aborts on heartbeat failure and rechecks fence before uploads. One operation per job in each Runtime process, no extra lease. Live OS-level child-process cancellation and multi-slot resource behavior must be checked during cross-platform canary; a lost lease never authorizes an upload. Do not release while the operation runs.
+
+| Operation | Stage | Required parameters (besides lease) | Central result |
+|---|---|---|---|
+| preflight | DOWNLOAD | registered media; media_path optional | v3_publication_preflight, marker, media hash |
+| captions | DOWNLOAD / TRANSCRIPTION | none | v3_source_caption with human/auto provenance and raw bytes, or explicit unavailable/retryable |
+| full-window | TRANSCRIPTION | quality_window_index; optional quality_language (en/auto/tl etc.) | v3_full_asr_window; return window_count |
+| full-summary | TRANSCRIPTION | none | asr_candidate, complete window manifest |
+| compare | SUBTITLE_REVIEW | subtitle_path | v3_full_comparison, dependency on media+subtitle |
+| targeted | TRANSCRIPTION / SUBTITLE_REVIEW | quality_issue_id, quality_severity P0/P1, quality_start_ms/end_ms, quality_language, historical quality_prior_attempts if any | v3_targeted_asr or REVIEW_REQUIRED |
+| freeze | SUBTITLE_REVIEW | subtitle_path, quality_decision_path | bilingual_srt, V2 decision artifact, exact-hash subtitle_review and freeze checkpoint |
+| rewind | after SUBTITLE_REVIEW, before any publication record | ordinary live lease | return SUBTITLE_REVIEW/PENDING, clear downstream current hashes, release |
+| final-preflight | CONTENT_VALIDATION / LOCAL_PUBLICATION / FIREBASE_SYNCHRONIZATION | subtitle_path, learning_content_path | v3_final_preflight exact combined dependency |
+
+Full windows: 120s with 2s overlap, exact decoded duration and primary model hash. Full-summary requires every expected window and consistent model identity. It preserves overlapping ASR segments and times, not a naive concatenated transcript. Historical artifacts from the old manual recovery are not silently treated as V3 full-window records. A window's auto language detection may be wrong; contextual targeted evidence is still necessary. Compare uses cue-level lexical triage with both ASR and source and reports all nonzero timeline gaps; scores are not WER or semantic coverage. A completely decoded input does not prove that all speech is recognized. Source subtitle preference is human English then automatic, JSON3/VTT/SRT; VTT/SRT cue-level time is coarse. Provider failures get two attempts; an unavailable source does not prevent full ASR. Save the raw bytes and their hash.
+
+Target routing: configured primary Whisper for full pass; Qwen and Large-v3 are optional distinct alternate models. A known P0/P1 requires repair; unknown impact requires assessment; P2/P3 does not trigger retries. Count prior historical targeted attempts and overlapping V3 attempts, max 3 total; do not rerun unchanged evidence. Distinct model names are not proof of independent accuracy. Use trusted configured model directories; Qwen is CPU FP32 in isolated existing venv, offline; do not install on demand. Target max 60s. No model selection asserts final correctness. V2 remains the semantic decision policy and Agent must provide evidence for all material issues.
+
+Freeze: SRT structural validation + current exact comparison artifact + V2 acceptance record with exact media/subtitle SHA and comparison SHA in coverage.evidence; upload and submit existing subtitle_review receipt. Central gate checks exact registered dependency hashes, matching receipt and sticky marker. Later stage hash change is blocked. Rewind clears current subtitle/learning hashes, quality state and final preflight, retains historical immutable artifacts/receipts and requires new fence and new review. Rewind intentionally disallowed under Recovery Lease or if a publication record already exists; resolve those with existing publication/recovery controls. Never fabricate L5, use outdated anchors or overwrite finalized material. Existing content/native/Publisher receipts remain mandatory.
+
+Preflight reads actual Coordinator configured artifact cap and shared Firebase media/small caps (200/2 MiB), validates current media against M4A-compatible container and ELP title length (80 JS UTF-16 units). Full decode is still separate. It checks Publisher configuration presence, not access token health or Firestore reachability. Final preflight validates exact three files and current caps again; real Publisher still validates them before writing. No transcode, auto truncation or direct publishing. If size/title invalid, record blocker and decide remediation explicitly.
+
+## Phase status and deferred acceptance
+
+1. Source captions acquisition and preservation — implemented.
+2. Bounded full ASR, manifest and diff — implemented.
+3. Adaptive alternate-model routing — implemented; installed models and cross-platform invocation require real canary.
+4. Central opt-in subtitle freeze, learning dependency and rewind — implemented.
+5. Early/final preflight sharing actual Publisher limits — implemented.
+6. Worker action, lease/checkpoint/upload integration and Skill 0.4.0 — implemented.
+
+Development checks: TypeScript compile, synthetic Python fixtures, Worker routing and Coordinator SQLite gate tests. Before production rollout, isolate concurrent unrelated worktree edits, commit approved changes, use safe-drain deployment, refresh Worker Runtime and connector schema, test source-caption availability and real ASR on Windows/Mac, validate actual 73-job cohort and Publisher readback + CSV. The prior Zelensky job is intentionally not migrated or republished here. No Phase 7/8 acceptance claim.

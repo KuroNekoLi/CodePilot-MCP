@@ -9,8 +9,7 @@ import { getDataDirectory } from "../storage.js";
 
 const FIREBASE_PROJECT = "english-learning-player-auth";
 const FIREBASE_BUCKET = "english-learning-player-auth.firebasestorage.app";
-const MAX_MEDIA = 200 * 1024 * 1024;
-const MAX_SMALL = 2 * 1024 * 1024;
+import { BBC_PUBLICATION_MAX_MEDIA as MAX_MEDIA, BBC_PUBLICATION_MAX_SMALL as MAX_SMALL } from "./bbc-publication-limits.js";
 const HASH = /^[a-f0-9]{64}$/;
 
 export type BbcFirebaseTarget = { project: string; bucket: string; uid: string; firestoreBase?:string; storageBase?:string; storageApiBase?:string; storageUploadBase?:string };
