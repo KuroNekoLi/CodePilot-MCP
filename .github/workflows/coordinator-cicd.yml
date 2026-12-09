@@ -113,14 +113,20 @@ jobs:
           npm run build
           npm run test:launcher
           node --test scripts/runtime-auto-update.test.mjs scripts/maintenance-supervisor.test.mjs scripts/maintenance-recovery.test.mjs scripts/maintenance-failure-injection.test.mjs
-      - name: Verify Git governance in isolated synthetic repositories
-        # The runner's global/system LFS filters are unrelated to temporary test repos.
-        # Production runtime remains fail-closed; the tests also exercise explicit local filters.
-        env:
-          GIT_CONFIG_NOSYSTEM: '1'
-          GIT_CONFIG_GLOBAL: ${{ runner.temp }}/codepilot-fixture-global.gitconfig
+      - name: Verify Git operations in isolated synthetic repositories
+        shell: bash
         run: |
-          node --test --test-concurrency=1 dist/git/git.test.js dist/git/governance.test.js dist/git/authentication.test.js scripts/secret-review-precision.test.mjs dist/trust/local-ui.test.js
+          if [[ "$RUNNER_OS" == "macOS" ]]; then
+            fixture_home="$(mktemp -d "$RUNNER_TEMP/codepilot-fixture-home.XXXXXX")"
+            mkdir -p "$fixture_home/xdg"
+            export HOME="$fixture_home"
+            export XDG_CONFIG_HOME="$fixture_home/xdg"
+            export GIT_CONFIG_NOSYSTEM=1
+          fi
+          node --test --test-concurrency=1 dist/git/git.test.js
+      - name: Verify governance, authentication and secret review
+        run: |
+          node --test --test-concurrency=1 dist/git/governance.test.js dist/git/authentication.test.js scripts/secret-review-precision.test.mjs dist/trust/local-ui.test.js
 
   publish:
     needs: [verify, verify-runtime]

@@ -17,13 +17,26 @@ const hash = (s: string) => createHash("sha256").update(s).digest("hex");
 const git = (root: string, ...args: string[]) =>
   execFileSync("git", ["-C", root, ...args], {encoding:"utf8",stdio:["ignore","pipe","pipe"]}).trim();
 
+// POSIX mode flags do not establish a Windows DACL. Set up only the new
+// fixture paths, with an explicit owner and inherited owner-only permissions.
+function privateFixtureAcl(path:string,directory=false){
+  if(process.platform!=="win32")return;
+  const system=join(process.env.SystemRoot!,"System32");
+  const identity=execFileSync(join(system,"whoami.exe"),["/user","/fo","csv","/nh"],{encoding:"utf8"});
+  const sid=identity.match(/S-1-(?:[0-9]+-)+[0-9]+/)?.[0];
+  assert.ok(sid,"fixture owner SID required");
+  const icacls=join(system,"icacls.exe");
+  execFileSync(icacls,[path,"/setowner","*"+sid],{stdio:"ignore"});
+  execFileSync(icacls,[path,"/inheritance:r","/grant:r","*"+sid+(directory?":(OI)(CI)F":":F")],{stdio:"ignore"});
+}
+
 async function fixture() {
   const base = process.platform === "win32" ? homedir() : tmpdir();
   const dir = await realpath(await mkdtemp(join(base, "governance-test-")));
   const old = process.env.CODEPILOT_DATA_DIR;
   const data = join(dir,"data"), root = join(dir,"repo");
   process.env.CODEPILOT_DATA_DIR = data;
-  await mkdir(data,{mode:0o700}); await mkdir(root);
+  await mkdir(data,{mode:0o700}); privateFixtureAcl(data,true); await mkdir(root);
   git(root,"init","-b","main");
   git(root,"config","user.name","Fixture");
   git(root,"config","user.email","fixture@example.invalid");
@@ -49,14 +62,14 @@ async function fixture() {
     const script=windows
       ? "import sys,json\nprint("+JSON.stringify(JSON.stringify(response))+")\nsys.exit("+exit+")\n"
       : "fixture runner";
-    await writeFile(runner,script,{mode:0o600});
+    await writeFile(runner,script,{mode:0o600}); privateFixtureAcl(runner);
     const executable=windows ? execFileSync("python",["-c","import sys;print(sys.executable)"],{encoding:"utf8"}).trim() : join(data,"fake-python");
     const content="#!/bin/sh\nprintf '%s\\n' '"+JSON.stringify(response).replaceAll("'","'\\''")+"'\nexit "+exit+"\n";
     if (!windows) await writeFile(executable,content,{mode:0o700});
     const policy={version:1,project_id:id,root:rootPath,python:executable,dart:windows?process.execPath:"/usr/bin/false",
       runner,runner_sha256:hash(script),package_config:join(rootPath,".dart_tool","package_config.json"),
       package_sha256:"0".repeat(64),...extra};
-    await writeFile(config,JSON.stringify(policy),{mode:0o600});
+    await writeFile(config,JSON.stringify(policy),{mode:0o600}); privateFixtureAcl(config);
     return policy;
   };
   return {dir,data,root:rootPath,id,head,tree,runner,config,receipt,install,
@@ -115,7 +128,7 @@ test("graph smoke probe rejects missing known callers and accepts bounded known 
     const cli=join(f.data,"graph.cjs");
     const script=(bad:boolean)=>"const a=process.argv.slice(2);const root="+JSON.stringify(f.root)+";const head="+JSON.stringify(f.head)+";const callee="+JSON.stringify(callee)+";const caller="+JSON.stringify(caller)+";let j;if(a[0]==='status')j={repository:root,status:'up-to-date',current:{commit:head},index:{commit:head,runnerIdentityStatus:'current'}};else if(a[0]==='context')j={status:'found',symbol:{name:'savePosition',kind:'Method',filePath:callee},incoming:{calls:"+ (bad?"[]":"['_runAudioCommand','suspendForOriginalContext'].map(name=>({name,filePath:caller}))") +"}};else j={target:{name:'savePosition',type:'Method',filePath:callee},risk:'CRITICAL',impactedCount:18};console.log(JSON.stringify(j));";
     for(const bad of [true,false]){
-      const code=script(bad); await writeFile(cli,code);
+      const code=script(bad); await writeFile(cli,code); privateFixtureAcl(cli);
       await f.install(f.receipt,0,{graph:{node:process.execPath,cli,cli_sha256:hash(code)}});
       const result=await probeGovernanceGraph(f.id,f.root,f.head);
       assert.equal(result?.state,bad?"unconfirmed":"canary_pass");
