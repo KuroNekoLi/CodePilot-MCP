@@ -277,3 +277,24 @@ test("publication source metadata is optional, normalized and preserves existing
   assert.deepEqual(publicationSourceMetadata({published_at:"not-a-date"}),{});
   assert.deepEqual(publicationSourceMetadata({published_at:"2026-12-08T00:00:00Z"},{publishedAt:"2026-12-06T12:00:00Z",publishedAtPrecision:"exact"}),{publishedAt:"2026-12-06T12:00:00Z",publishedAtPrecision:"exact"});
 });
+
+test("Catalog readback rejects partial publication and inconsistent cursor", async ()=>{
+  const {catalogProjectionEvidence}=await import("./bbc-firebase-sync.js");
+  const expected={materialId:"bbc_demo",title:"Lesson",assetId:"asset",mediaHash:"a".repeat(64),mediaBytes:100,
+    subtitleHash:"b".repeat(64),subtitleBytes:20,learningHash:"c".repeat(64),learningBytes:30,
+    documentId:"doc",folderId:"law",rootId:"root",folderName:"Law"};
+  const item={id:expected.materialId,displayName:expected.title,assetId:expected.assetId,sha256:expected.mediaHash,
+    byteLength:100,folderIds:["law"],subtitleTracks:["en","zh-TW"].map(languageTag=>({
+      languageTag,sha256:expected.subtitleHash,byteLength:20,cueProjection:"bilingual"})),
+    learningManifest:{documentId:"doc",sha256:expected.learningHash,byteLength:30}};
+  const catalog={epoch:1,revision:12,highWater:12,materials:[item],folders:[
+    {id:"root",parentId:null},{id:"law",parentId:"root",name:"Law"}]};
+  const state={epoch:1,catalogRevision:12,catalogReady:true};
+  assert.match(catalogProjectionEvidence(catalog,state,expected)??"",/^[a-f0-9]{64}$/);
+  for(const incomplete of [{...item,folderIds:[]},{...item,subtitleTracks:[item.subtitleTracks[0]]},{...item,learningManifest:null}]) {
+    assert.equal(catalogProjectionEvidence({...catalog,materials:[incomplete]},state,expected),null);
+  }
+  assert.equal(catalogProjectionEvidence(catalog,{...state,catalogRevision:13},expected),null);
+  assert.equal(catalogProjectionEvidence(catalog,{...state,catalogReady:false},expected),null);
+  assert.equal(catalogProjectionEvidence({...catalog,folders:[catalog.folders[0]]},state,expected),null);
+});
