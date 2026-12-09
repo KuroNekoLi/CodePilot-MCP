@@ -25,7 +25,7 @@ import { LocalOwnerVerifier } from "../trust/owner.js";
 import { oracleProfile, callOracleWorker } from "./profile.js";
 import { runOracleOperation, prepareOracleApproval } from "./service.js";
 import { packOracleResult, readOracleResult } from "./results.js";
-const python = resolve("../../tools/oracle-knowledge-mcp/.venv/bin/python");
+const python = oracleProfile().python;
 const enabled = { skip: !existsSync(python) };
 const identity = {
   user: "FIXTURE_USER",

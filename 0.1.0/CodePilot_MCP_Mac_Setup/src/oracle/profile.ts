@@ -3,6 +3,7 @@ import { existsSync, realpathSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { resolve, isAbsolute } from "node:path";
 import { fileURLToPath } from "node:url";
+import { oracleRuntimeLayout, resolveOraclePython } from "../../scripts/oracle-runtime.mjs";
 import { runOwnedProcess } from "../trust/process.js";
 import { currentTrustSignal } from "../trust/manager.js";
 export type OracleIdentity = {
@@ -30,14 +31,16 @@ export function oracleProfile(): OracleProfile {
   const dir = fileURLToPath(
     new URL("../../../../tools/oracle-knowledge-mcp/", import.meta.url),
   );
-  const python =
-    process.env.CODEPILOT_ORACLE_PYTHON ??
-    resolve(
-      dir,
-      process.platform === "win32"
-        ? ".venv/Scripts/python.exe"
-        : ".venv/bin/python",
-    );
+  // Status must remain callable even before setup; an unverified managed directory
+  // cannot become an executable candidate merely by containing a Python binary.
+  const layout = oracleRuntimeLayout(dir);
+  let python: string;
+  try {
+    python = resolveOraclePython(dir);
+  } catch (error) {
+    if (!(error instanceof Error) || error.message !== "ORACLE_RUNTIME_NOT_INSTALLED") throw error;
+    python = layout.legacyPython;
+  }
   const worker = resolve(dir, "worker.py");
   const connection_name =
     process.env.CODEPILOT_ORACLE_CONNECTION_NAME ?? "OracleChatGPT";

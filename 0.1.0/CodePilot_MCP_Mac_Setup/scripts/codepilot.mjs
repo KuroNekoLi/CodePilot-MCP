@@ -227,6 +227,8 @@ export function connectRuntime(config, { tunnel, npm, root = projectRoot, env = 
       if (!existsSync(join(root, 'dist', 'index.js'))) throw new Error('Build completed without dist/index.js. The runtime was not stopped.');
     }
     if (!existsSync(join(root, 'dist', 'index.js'))) throw new Error('Release build missing; runtime was not stopped.');
+    // Oracle is optional; configured hosts must pass dependency preflight before any stop/reservation.
+    execute(process.execPath, [join(root, 'scripts', 'setup-oracle.mjs'), '--if-configured'], { cwd: root, env: buildEnv });
     try { status = readStatus(); } catch { status = null; }
     if (initialMacConnect) {
       assertKnownStatus(status);
