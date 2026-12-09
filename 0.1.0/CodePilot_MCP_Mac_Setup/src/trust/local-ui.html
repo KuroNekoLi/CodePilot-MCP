@@ -112,6 +112,11 @@
   </section>
   <p id="message" role="status"></p>
   <section>
+    <h2>Runtime 自動更新（Windows）</h2>
+    <p>顯示上次執行紀錄，並非即時程序狀態。</p>
+    <pre id="runtime-update-status">尚未載入。</pre>
+  </section>
+  <section>
     <h2>專案政策管理</h2>
     <p>以下為本機已註冊專案與目前有效政策。額外稽核與開發檢查規劃不取代既有工具驗證、Git 治理或 CI。</p>
     <p id="policy-status" role="status">尚未載入。</p>
@@ -208,6 +213,8 @@
     const policySource=(value)=>value.source==="global"?"全域":"專案";
     function renderPolicies(s){
       policyState=s;
+      const runtime=s.runtime_auto_update;
+      $("runtime-update-status").textContent=runtime?JSON.stringify({...runtime,observed_at:runtime.observed_at_ms?new Date(runtime.observed_at_ms).toLocaleString():undefined,observed_at_ms:undefined},null,2):"狀態無法讀取";
       $("policy-status").textContent="已載入 "+s.projects.length+" 個本機專案 · Security revision "+s.security_revision+" · Development revision "+s.development_revision;
       $("policy-global").textContent=JSON.stringify(s.global,null,2);
       const container=$("policy-projects");container.replaceChildren();

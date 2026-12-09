@@ -51,13 +51,17 @@ test('macOS LaunchAgent uses an independent label and one minute interval',t=>{
 });
 test('Windows task runs as current interactive user, never elevated, with no overlapping update',t=>{
  const dir=fixture(t),node=join(dir,'node.exe'),script=join(dir,'runtime updater.mjs');
- const plan=windowsSchedule(node,script,'S-1-5-21-1-2-3-1001','2026-12-09T08:00:00.000Z');
+ const host=join(dir,'wscript.exe'),launcher=join(dir,'silent launcher.vbs');
+ const plan=windowsSchedule(node,script,'S-1-5-21-1-2-3-1001','2026-12-09T08:00:00.000Z',host,launcher);
  assert.match(plan,/<Interval>PT1M<\/Interval>/);
  assert.match(plan,/<LogonType>InteractiveToken<\/LogonType>/);
  assert.match(plan,/<RunLevel>LeastPrivilege<\/RunLevel>/);
  assert.match(plan,/<MultipleInstancesPolicy>IgnoreNew<\/MultipleInstancesPolicy>/);
+ assert.match(plan,/wscript\.exe<\/Command>/);
+ assert.ok(plan.includes('//B //NoLogo'));
+ assert.match(plan,/silent launcher\.vbs/);
  assert.match(plan,/&quot;.*runtime updater\.mjs&quot;/);
- assert.throws(()=>windowsSchedule(node,script,'SYSTEM','2026-12-09T08:00:00.000Z'),/IDENTITY_INVALID/);
+ assert.throws(()=>windowsSchedule(node,script,'SYSTEM','2026-12-09T08:00:00.000Z',host,launcher),/IDENTITY_INVALID/);
 });
 
 import {ownerAdminRequest} from './worker-native-deployment.mjs';
@@ -80,4 +84,80 @@ test('macOS SSH uses native Keychain with existing strict noninteractive authori
   assert.equal((await request({method:'GET',path:'/api/v2/maintenance/status'})).maintenance_protocol,2);
   assert.equal(called,true);
  }
+});
+
+import {acquireSupervisorLock,windowsProcessStart} from './runtime-auto-update.mjs';
+import {existsSync,readdirSync} from 'node:fs';
+import {spawnSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
+const startA='638999999999000000',startB='638999999999100000';
+function fakeOwner(dir,phase='CHECKING'){
+ const lock=join(dir,'automatic-runtime-update.lock');mkdirSync(lock);
+ writeFileSync(join(lock,'owner.json'),JSON.stringify({schema:1,id:'11111111-1111-4111-8111-111111111111',pid:101,start:startA,phase}));
+ return lock;
+}
+const options=(oldStart=null)=>({platform:'win32',pid:202,probe:pid=>pid===202?startB:oldStart});
+test('Windows recovers only proven dead or reused PID in a safe phase',t=>{
+ for(const observed of [null,startB]){
+  const dir=fixture(t);fakeOwner(dir);
+  const lock=acquireSupervisorLock(dir,options(observed));
+  assert.equal(lock.recovered,true);
+  assert.equal(JSON.parse(readFileSync(join(dir,'automatic-runtime-update.lock','owner.json'),'utf8')).pid,202);
+  lock.release();assert.equal(existsSync(join(dir,'automatic-runtime-update.lock')),false);
+  assert.equal(readdirSync(dir).filter(x=>x.includes('.stale.')).length,1);
+ }
+});
+test('live owner, interrupted mutation, legacy lock, recovery journal and reclaim contention fail closed',t=>{
+ const live=fixture(t);fakeOwner(live);
+ assert.throws(()=>acquireSupervisorLock(live,options(startA)),/ALREADY_ACTIVE/);
+ const mutating=fixture(t);fakeOwner(mutating,'MUTATING');
+ assert.throws(()=>acquireSupervisorLock(mutating,options()),/INTERRUPTED_MUTATION/);
+ const legacy=fixture(t);mkdirSync(join(legacy,'automatic-runtime-update.lock'));
+ assert.throws(()=>acquireSupervisorLock(legacy,options()),/OWNER_REVIEW_REQUIRED/);
+ const blocked=fixture(t);fakeOwner(blocked);mkdirSync(join(blocked,'windows-update.lock'));
+ assert.throws(()=>acquireSupervisorLock(blocked,options()),/HOST_LOCK_HELD/);
+ const reclaim=fixture(t);const r=fakeOwner(reclaim);writeFileSync(join(r,'reclaim.json'),'existing');
+ assert.throws(()=>acquireSupervisorLock(reclaim,options()),/RECLAIM_REVIEW_REQUIRED/);
+ const unknown=fixture(t);fakeOwner(unknown);
+ assert.throws(()=>acquireSupervisorLock(unknown,options('unknown')),/OWNER_PROBE_FAILED/);
+});
+test('Windows lock records phase and preserves interrupted mutation for owner recovery',t=>{
+ const dir=fixture(t),path=join(dir,'automatic-runtime-update.lock');
+ const lock=acquireSupervisorLock(dir,options());
+ lock.markMutating();lock.release();assert.equal(existsSync(path),true);
+ assert.equal(JSON.parse(readFileSync(join(path,'owner.json'),'utf8')).phase,'MUTATING');
+});
+test('finished Windows deployment releases its generation',t=>{
+ const dir=fixture(t),lock=acquireSupervisorLock(dir,options());
+ lock.markMutating();lock.markFinished();lock.release();
+ assert.equal(existsSync(join(dir,'automatic-runtime-update.lock')),false);
+});
+test('native process identity matches live Windows PID',{skip:process.platform!=='win32'},()=>{
+ assert.match(windowsProcessStart(process.pid),/^\d{15,20}$/);
+});
+test('Windows GUI launcher waits and propagates child exit code',{skip:process.platform!=='win32'},t=>{
+ const dir=fixture(t),child=join(dir,'child script.mjs');
+ writeFileSync(child,'process.exitCode=7;');
+ const launcher=fileURLToPath(new URL('./runtime-auto-update-launcher.vbs',import.meta.url));
+ const host=join(process.env.SystemRoot,'System32','wscript.exe');
+ const result=spawnSync(host,['//B','//NoLogo',launcher,process.execPath,child],{windowsHide:true,timeout:20000});
+ assert.ifError(result.error);assert.equal(result.status,7);
+});
+
+import {validateRepairTask,validateLegacyLock} from './runtime-auto-update-install.mjs';
+test('repair only accepts exact owner task, least privilege, no overlap, minute interval, and quiescent state',t=>{
+ const dir=fixture(t),node=join(dir,'node.exe'),args='"'+join(dir,'runtime-auto-update.mjs')+'"',sid='S-1-5-21-1-2-3-1001';
+ const expected={sid,executable:node,args},task={state:'Ready',sid,logon:'Interactive',level:'Limited',multiple:'IgnoreNew',actions:[{Execute:node,Arguments:args}],intervals:['PT1M']};
+ assert.doesNotThrow(()=>validateRepairTask(task,expected));
+ for(const change of [{sid:'other'},{logon:'Password'},{level:'Highest'},{multiple:'Parallel'},{intervals:['PT5M']},{actions:[{Execute:node,Arguments:'other'}]}])assert.throws(()=>validateRepairTask({...task,...change},expected),/TASK_REVIEW_REQUIRED/);
+ assert.throws(()=>validateRepairTask({...task,state:'Running'},expected),/NOT_QUIESCENT/);
+ assert.doesNotThrow(()=>validateRepairTask({...task,state:'Disabled'},{...expected,disabled:true}));
+});
+test('legacy lock is never recoverable without explicit owner flag and empty directory',t=>{
+ const dir=fixture(t),lock=join(dir,'automatic-runtime-update.lock');
+ assert.equal(validateLegacyLock(dir,false),false);mkdirSync(lock);
+ assert.throws(()=>validateLegacyLock(dir,false),/LEGACY_LOCK_REVIEW_REQUIRED/);
+ assert.equal(validateLegacyLock(dir,true),true);
+ writeFileSync(join(lock,'owner.json'),'{}');
+ assert.throws(()=>validateLegacyLock(dir,true),/LEGACY_LOCK_REVIEW_REQUIRED/);
 });

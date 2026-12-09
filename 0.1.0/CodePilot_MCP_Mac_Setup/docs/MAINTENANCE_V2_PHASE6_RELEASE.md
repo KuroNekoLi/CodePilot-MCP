@@ -26,3 +26,19 @@ No production deployment until the candidate CI image is verified and both nativ
 - Targeted regression after changes: 24/24 passed (8 automatic update tests, 6 supervisor, 10 recovery). Git diff --check passed.
 - VPS remains schema V3; new V2 admin helper is not installed. CI cutover and automatic update variables remain unset/unavailable. No production deployment.
 - Git secret review is still the blocking release gate: source cleaned, historical deleted credential-shaped fixture in codepilot.test.mjs rejected by managed diff review. No scanner policy change or alternate Git commit path used. Requires authorized review of the precise historical fixture and safe cleanup via supported owner process, then CI, immutable digest and coordinated cutover.
+
+## Windows P0: silent task and lock recovery
+
+New Windows installations use the fixed GUI host `wscript.exe //B //NoLogo` and the bundled launcher, which runs the existing Node supervisor hidden, waits for it, and forwards its exit code. No change to the 60-second cadence, current user, least privilege, strict Git approval, SSH, or maintenance policy.
+
+Windows supervisor locks record PID, OS process creation identity, generation UUID, and phase. A dead/reused PID in CHECKING or FINISHED with clean recovery journals may be archived and replaced. MUTATING, unknown owners, ambiguous probes, and reclaim contention fail closed. Legacy empty locks are not automatically recoverable.
+
+**Existing installation:** first follow the normal approved immutable runtime release and owner cutover process. From the verified, approved release root, open an independent Windows Owner Terminal (not an MCP captured shell), verify no running updater or unfinished deployment, then run:
+
+```powershell
+node scripts/runtime-auto-update-install.mjs --repair-windows
+# Only if the owner has reviewed an old empty lock:
+node scripts/runtime-auto-update-install.mjs --repair-windows --recover-legacy-lock
+```
+
+Repair reuses the existing SSH configuration, verifies current pin, gateway target, approved ref and central OPEN, checks the exact legacy task identity/action/interval, disables the task only when quiescent, backs up the prior script/XML and optionally archives the explicitly reviewed legacy lock, replaces the stable updater, and switches the task action. If any step fails after disable, review the backup and state before enabling it. Do not run repair on an unapproved main checkout. Verify two consecutive scheduled observations and no terminal flash; check the local Owner UI's last recorded status. WSH/VBScript availability is a prerequisite on Windows; the actual launcher test exercises it.

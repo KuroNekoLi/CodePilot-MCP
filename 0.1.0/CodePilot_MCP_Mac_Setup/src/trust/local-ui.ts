@@ -4,7 +4,9 @@ import {
   type ServerResponse,
 } from "node:http";
 import { randomBytes, randomInt, timingSafeEqual, createHash } from "node:crypto";
-import { readFile } from "node:fs/promises";
+import { readFile,lstat } from "node:fs/promises";
+import { homedir } from "node:os";
+import { join } from "node:path";
 import { LocalOwnerVerifier, consumeOwnerProof } from "./owner.js";
 import { SecurityPolicyManager } from "../security-policy/manager.js";
 import { ProjectPolicyManager } from "../project-policy/manager.js";
@@ -42,6 +44,21 @@ const hash = (v: unknown) =>
   createHash("sha256").update(JSON.stringify(v)).digest("hex");
 /** Local UI only. Test injection is confined to a locally constructed controller;
  * no configuration/env/MCP option can replace the production native verifier. */
+// Report only bounded, sanitized metadata; never expose the updater config or credentials.
+export async function readRuntimeAutoUpdateStatus(dir=join(process.env.APPDATA||join(homedir(),"AppData","Roaming"),"CodePilotMCP")){
+  if(process.platform!=="win32")return {state:"NOT_SUPPORTED"};
+  try{
+    const file=join(dir,"runtime-auto-update-status.json"),stat=await lstat(file);
+    if(!stat.isFile()||stat.isSymbolicLink()||stat.size>4096)return {state:"STATUS_UNAVAILABLE"};
+    const v=JSON.parse(await readFile(file,"utf8"));
+    if(!["BLOCKED","ALREADY_CURRENT","COMPLETED"].includes(v?.state))return {state:"STATUS_UNAVAILABLE"};
+    return {state:v.state,
+      code:typeof v.code==="string"&&/^AUTO_UPDATE_[A-Z0-9_]{1,90}$/.test(v.code)?v.code:undefined,
+      revision:typeof v.revision==="string"&&/^[a-f0-9]{40}$/.test(v.revision)?v.revision:undefined,
+      observed_at_ms:Number.isSafeInteger(v.observed_at_ms)&&v.observed_at_ms>0&&v.observed_at_ms<=Date.now()+60000?v.observed_at_ms:undefined,
+      stale_lock_recovered:v.stale_lock_recovered===true};
+  }catch(e){return {state:(e as NodeJS.ErrnoException).code==="ENOENT"?"NO_STATUS":"STATUS_UNAVAILABLE"};}
+}
 export async function startTrustUi(
   options: {
     manager?: CentralTrustManager;
@@ -78,7 +95,7 @@ export async function startTrustUi(
       if(available)try{effectiveAccess=manager.effectiveWorkspace(metadata).access_mode;}catch{}
       return {...p,available,effective_access:effectiveAccess};
     }));
-    return {...summary,projects,trust:manager.query(),security_audit:securityPolicy.audit(20),development_audit:projectPolicy.audit(20)};
+    return {...summary,projects,runtime_auto_update:await readRuntimeAutoUpdateStatus(),trust:manager.query(),security_audit:securityPolicy.audit(20),development_audit:projectPolicy.audit(20)};
   }
   let origin = "",
     busy = false;

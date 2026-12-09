@@ -5,7 +5,7 @@ import { test } from "node:test";
 import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { startTrustUi } from "./local-ui.js";
+import { startTrustUi,readRuntimeAutoUpdateStatus } from "./local-ui.js";
 import { LocalOwnerVerifier } from "./owner.js";
 import { centralTrust } from "./manager.js";
 import {
@@ -362,3 +362,17 @@ test("owner policy UI loads registered projects and requires local proof for per
     assert.equal(final.projects[0].development.checks.lint.source,"global");
     assert.equal(final.trust.revision,initial.trust.revision);
   }));
+
+test("Windows runtime status exposes only bounded metadata",{skip:process.platform!=="win32"},async()=>{
+ const dir=await mkdtemp(join(tmpdir(),"runtime-status-"));
+ try{
+  assert.deepEqual(await readRuntimeAutoUpdateStatus(dir),{state:"NO_STATUS"});
+  const file=join(dir,"runtime-auto-update-status.json");
+  await writeFile(file,JSON.stringify({state:"BLOCKED",code:"AUTO_UPDATE_SUPERVISOR_ALREADY_ACTIVE",observed_at_ms:Date.now(),ssh_identity:"private-path",token:"private"}));
+  const v=await readRuntimeAutoUpdateStatus(dir);
+  assert.equal(v.state,"BLOCKED");assert.match(v.code??"",/ALREADY_ACTIVE/);
+  assert.equal(Object.hasOwn(v,"token"),false);assert.equal(Object.hasOwn(v,"ssh_identity"),false);
+  await writeFile(file,JSON.stringify({state:"invalid",code:"secret"}));
+  assert.deepEqual(await readRuntimeAutoUpdateStatus(dir),{state:"STATUS_UNAVAILABLE"});
+ }finally{await rm(dir,{recursive:true,force:true});}
+});
