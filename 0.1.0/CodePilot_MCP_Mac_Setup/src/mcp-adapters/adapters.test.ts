@@ -1,10 +1,11 @@
+import {fileURLToPath} from "node:url";
 import {centralTrust} from '../trust/manager.js';
 import assert from 'node:assert/strict';import {test} from 'node:test';import {mkdtemp,mkdir,writeFile,rm} from 'node:fs/promises';import {tmpdir} from 'node:os';import {join} from 'node:path';
 import {requestProjectRegistration,approveProjectRegistration,setProjectTrustedMode} from '../workspace/registry.js';
 import {AdapterManager} from './manager.js';import {forwardResult} from './forward.js';import {runShell} from './shell.js';import {builtinRegistry} from './config.js';
 async function fixture(run:(m:AdapterManager,p:string,r:string)=>Promise<void>,timeout=3000){
  const temp=await mkdtemp(join(tmpdir(),'codepilot-adapters-')),before={data:process.env.CODEPILOT_DATA_DIR,config:process.env.CODEPILOT_MCP_ADAPTERS_FILE};process.env.CODEPILOT_DATA_DIR=join(temp,'data');process.env.CODEPILOT_MCP_ADAPTERS_FILE=join(temp,'registry.json');
- const entry=new URL('./fixture-upstream.js',import.meta.url).pathname;const adapter=(id:string)=>({id,label:id,kind:'project',enabled:true,command:process.execPath,args:[entry],tools:{observe:{effect:'observe'},act:{effect:'interactive'},image:{effect:'observe'},error:{effect:'observe'},slow:{effect:'observe'}},timeout_ms:timeout});
+ const entry=fileURLToPath(new URL('./fixture-upstream.js',import.meta.url));const adapter=(id:string)=>({id,label:id,kind:'project',enabled:true,command:process.execPath,args:[entry],tools:{observe:{effect:'observe'},act:{effect:'interactive'},image:{effect:'observe'},error:{effect:'observe'},slow:{effect:'observe'}},timeout_ms:timeout});
  await writeFile(process.env.CODEPILOT_MCP_ADAPTERS_FILE,JSON.stringify({version:1,adapters:[adapter('one'),adapter('two')],shell_commands:builtinRegistry().shell_commands}));
  const manager=new AdapterManager();try{const root=join(temp,'root');await mkdir(root);const p=await approveProjectRegistration((await requestProjectRegistration(root)).request_id);await run(manager,p.project_id,root);}finally{await manager.close();for(const [key,value]of [['CODEPILOT_DATA_DIR',before.data],['CODEPILOT_MCP_ADAPTERS_FILE',before.config]])if(value===undefined)delete process.env[key!];else process.env[key!]=value;await rm(temp,{recursive:true,force:true});}
 }

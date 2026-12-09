@@ -13,7 +13,7 @@ const result=(data:unknown)=>({content:[{type:'text' as const,text:JSON.stringif
 const browser=builtinRegistry().adapters[0]!,desktop=builtinRegistry().adapters[1]!;
 test('project paths reject symlink escapes, including nonexistent descendants',async()=>{
  const dir=await mkdtemp(join(tmpdir(),'codepilot-scope-'));
- try{const root=join(dir,'approved'),outside=join(dir,'outside');await mkdir(root);await mkdir(outside);await symlink(outside,join(root,'escape'));const s={...makeSession(),root:await realpath(root)},config={...browser,kind:'project' as const};const raw:RawCall=async()=>result({});
+ try{const root=join(dir,'approved'),outside=join(dir,'outside');await mkdir(root);await mkdir(outside);await symlink(outside,join(root,'escape'),process.platform==='win32'?'junction':'dir');const s={...makeSession(),root:await realpath(root)},config={...browser,kind:'project' as const};const raw:RawCall=async()=>result({});
   await assert.rejects(guardCall(config,s,'read',{path:'escape/new/file.txt'},raw),/MCP_PROJECT_PATH_DENIED/);
   await assert.rejects(guardCall(config,s,'read',{path:'../outside'},raw),/MCP_PROJECT_PATH_DENIED/);
   assert.deepEqual(await guardCall(config,s,'read',{path:'new/file.txt'},raw),{path:'new/file.txt'});

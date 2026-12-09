@@ -212,10 +212,11 @@ test("Emergency Stop persists and aborts an active operation across manager inst
       p.project_id,
     );
     setTimeout(() => new CentralTrustManager().emergencyStop(), 20);
-    await assert.rejects(
-      operation,
-      /TRUST_EMERGENCY_STOPPED|TRUST_AUTHORIZATION_CHANGED/,
-    );
+    // Keep the isolated test event loop alive while the production unref poll observes revocation.
+    let deadline: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await assert.rejects(Promise.race([operation,new Promise((_,reject)=>{deadline=setTimeout(()=>reject(Error("FIXTURE_REVOCATION_TIMEOUT")),2000);})]),/TRUST_EMERGENCY_STOPPED|TRUST_AUTHORIZATION_CHANGED/);
+    } finally { if(deadline)clearTimeout(deadline); }
     assert.ok(Date.now() - started < 1000);
     assert.equal(new CentralTrustManager().query().emergency_stopped, true);
     assert.throws(() => m.assertRunning(), /TRUST_EMERGENCY_STOPPED/);
