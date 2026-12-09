@@ -90,11 +90,20 @@ function ssh(target: SshTarget, extra: string[], command: string, signal: AbortS
     signal, { ...process.env, LC_ALL: "C", ...env }, input);
 }
 
-function probe(target: SshTarget, signal: AbortSignal, identity?: string) {
-  return ssh(target, [
-    "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes", "-o", "UpdateHostKeys=no", "ControlPath=none",
+export function buildVpsProbeArgs(target: SshTarget, identity?: string): string[] {
+  return [
+    "-T", "-o", "ConnectTimeout=8", "-o", "ClearAllForwardings=yes", "-o", "PermitLocalCommand=no",
+    ...(target.user ? ["-l", target.user] : []),
+    ...(target.port ? ["-p", String(target.port)] : []),
+    "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes", "-o", "UpdateHostKeys=no", "-o", "ControlPath=none",
     ...(identity ? ["-i", identity, "-o", "IdentitiesOnly=yes"] : []),
-  ], "true", signal);
+    "--", target.host, "true",
+  ];
+}
+
+function probe(target: SshTarget, signal: AbortSignal, identity?: string) {
+  // Explicit native OpenSSH probe argv, independent of the remote-command wrapper.
+  return run(sshExecutable(), buildVpsProbeArgs(target, identity), signal, { ...process.env, LC_ALL: "C" });
 }
 
 async function exists(file: string) {

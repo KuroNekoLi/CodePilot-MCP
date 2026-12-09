@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { sshExecutable } from "./ssh.js";
+import { sshExecutable, buildVpsProbeArgs } from "./ssh.js";
 import { parseCoordinatorStatus } from "./status.js";
 
 test("native OpenSSH executable is selected by platform",()=>{
@@ -26,4 +26,22 @@ test("CI image identity is optional for older status helpers and validated when 
   assert.equal(result.image_digest,image_digest);
   assert.equal(result.image_build_fingerprint,image_build_fingerprint);
   assert.throws(()=>parseCoordinatorStatus(JSON.stringify({...status,image_digest:"latest"})),/VPS_SSH_STATUS_INVALID/);
+});
+
+test("native probe preserves Windows identity and host argument boundaries",()=>{
+  const identity="C:\\Users\\Test User\\.ssh\\vps-key";
+  assert.deepEqual(buildVpsProbeArgs({host:"vps.example.test",user:"ubuntu",port:22},identity),[
+    "-T","-o","ConnectTimeout=8","-o","ClearAllForwardings=yes","-o","PermitLocalCommand=no",
+    "-l","ubuntu","-p","22","-o","BatchMode=yes","-o","StrictHostKeyChecking=yes",
+    "-o","UpdateHostKeys=no","-o","ControlPath=none","-i",identity,"-o","IdentitiesOnly=yes",
+    "--","vps.example.test","true",
+  ]);
+});
+test("probe without explicit identity retains strict host verification",()=>{
+  const args=buildVpsProbeArgs({host:"vps.example.test"});
+  assert.deepEqual(args.slice(-3),["--","vps.example.test","true"]);
+  assert.ok(args.includes("StrictHostKeyChecking=yes"));
+  assert.ok(args.includes("BatchMode=yes"));
+  assert.ok(args.includes("ControlPath=none"));
+  assert.ok(!args.includes("-i"));
 });
