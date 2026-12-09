@@ -5,7 +5,12 @@ import {
 } from "node:http";
 import { randomBytes, randomInt, timingSafeEqual, createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
-import { LocalOwnerVerifier } from "./owner.js";
+import { LocalOwnerVerifier, consumeOwnerProof } from "./owner.js";
+import { SecurityPolicyManager } from "../security-policy/manager.js";
+import { ProjectPolicyManager } from "../project-policy/manager.js";
+import { buildPolicyOverview } from "../policy-common/overview.js";
+import { policyChangeSchema, expectedRevisionSchema } from "../security-policy/schema.js";
+import { projectPolicyChangeSchema } from "../project-policy/schema.js";
 import { HistoricalReviewQueue } from "../git/remediation-review.js";
 import { appendTrustAudit } from "./store.js";
 import { CentralTrustManager, centralTrust } from "./manager.js";
@@ -62,12 +67,25 @@ export async function startTrustUi(
     token = randomBytes(32).toString("hex"),
     nonce = randomBytes(18).toString("base64");
   const historicalReviews=new HistoricalReviewQueue();
+  const securityPolicy=new SecurityPolicyManager(), projectPolicy=new ProjectPolicyManager();
+  async function policyOverview(){
+    const records=await listProjectMetadata();
+    const summary=buildPolicyOverview(records.map(p=>({project_id:p.project_id,name:p.root_name,access_mode:p.access_mode})),securityPolicy,projectPolicy);
+    const projects=await Promise.all(summary.projects.map(async p=>{
+      const metadata=records.find(r=>r.project_id===p.project_id)!;
+      const available=await getProjectMetadata(p.project_id).then(()=>true,()=>false);
+      let effectiveAccess:"read_only"|"read_write"|"unavailable"="unavailable";
+      if(available)try{effectiveAccess=manager.effectiveWorkspace(metadata).access_mode;}catch{}
+      return {...p,available,effective_access:effectiveAccess};
+    }));
+    return {...summary,projects,trust:manager.query(),security_audit:securityPolicy.audit(20),development_audit:projectPolicy.audit(20)};
+  }
   let origin = "",
     busy = false;
   let verifiedAccounts: Array<{ provider: "postman"; account_id: string }> = [];
   const safeError = (e: unknown) =>
     e instanceof Error &&
-    /^(TRUST|PROJECT|MCP|POSTMAN|GIT)_[A-Z0-9_]+$/.test(e.message)
+    /^(TRUST|PROJECT|MCP|POSTMAN|GIT|SECURITY_POLICY)_[A-Z0-9_]+$/.test(e.message)
       ? e.message
       : "TRUST_LOCAL_UI_FAILED";
   const response = (res: ServerResponse, status: number, value: unknown) => {
@@ -168,6 +186,9 @@ export async function startTrustUi(
         response(res, 403, { error: { code: "TRUST_LOCAL_SESSION_REQUIRED" } });
         return;
       }
+      if(req.method==="GET" && url.pathname==="/api/policies"){
+        response(res,200,{ok:true,...await policyOverview()});return;
+      }
       if (req.method === "GET" && url.pathname === "/api/state") {
         verifiedAccounts = options.accounts
           ? await options.accounts().catch(() => [])
@@ -226,6 +247,29 @@ export async function startTrustUi(
       }
       busy = true;
       try {
+        if(url.pathname==="/api/policies/update"){
+          const selection=z.discriminatedUnion("domain",[
+            z.strictObject({domain:z.literal("security"),expectedRevision:expectedRevisionSchema,change:policyChangeSchema}),
+            z.strictObject({domain:z.literal("development"),expectedRevision:expectedRevisionSchema,change:projectPolicyChangeSchema}),
+          ]).parse(input);
+          const before=manager.assertRunning().revision;
+          const identity=async()=>{
+            if(selection.change.scope!=="project")return null;
+            const p=await getProjectMetadata(selection.change.projectId);
+            return hash([p.project_id,p.canonical_root,p.approval_id]);
+          };
+          const projectIdentity=await identity();
+          const current=selection.domain==="security"?securityPolicy.status():projectPolicy.status();
+          if(current.revision!==selection.expectedRevision)throw Error("PROJECT_POLICY_REVISION_CONFLICT");
+          const proof=await owner.verify();
+          if(await identity()!==projectIdentity)throw Error("PROJECT_POLICY_IDENTITY_CHANGED");
+          if(manager.assertRunning().revision!==before)throw Error("TRUST_STATE_CHANGED_DURING_AUTH");
+          if(res.destroyed)return;
+          consumeOwnerProof(proof);
+          if(selection.domain==="security")securityPolicy.update(selection.expectedRevision,selection.change);
+          else projectPolicy.update(selection.expectedRevision,selection.change);
+          response(res,200,{ok:true,...await policyOverview()});return;
+        }
         if(url.pathname==="/api/secret-review/preview"){
           const selection=z.strictObject({project_id:z.string().min(1).max(100),repository_path:z.string().min(1).max(4096),path:z.string().min(1).max(4096)}).parse(input);
           const revision=manager.assertRunning().revision;

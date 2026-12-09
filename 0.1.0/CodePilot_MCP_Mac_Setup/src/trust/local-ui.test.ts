@@ -328,3 +328,37 @@ test("historical review uses local authenticated UI, redacted result, native own
  const changed=await post("decide",{...decision,review_id:next.review_id});
  assert.equal(changed.status,400);assert.match(await changed.text(),/GIT_REMEDIATION_CONTENT_CHANGED/);assert.equal(calls(),1);
 }));
+
+test("owner policy UI loads registered projects and requires local proof for persisted supplemental settings", () =>
+  fixture(async (ui,p,calls) => {
+    const get=async()=>await (await fetch(ui.origin+"/api/policies",{headers:headers(ui)})).json() as any;
+    const post=async(body:unknown)=>await fetch(ui.origin+"/api/policies/update",{method:"POST",headers:headers(ui),body:JSON.stringify(body)});
+    assert.equal((await fetch(ui.origin+"/api/policies")).status,403);
+    const initial=await get();
+    assert.equal(initial.projects.length,1);
+    assert.equal(initial.projects[0].project_id,p.project_id);
+    assert.equal(initial.projects[0].name,p.root_name);
+    assert.equal(initial.projects[0].effective_access,"read_only");
+    assert.equal(initial.projects[0].optionalRepositoryAudit.enabled,false);
+    assert.equal(initial.security_revision,0);
+    assert.equal(calls(),0);
+    const missing=await post({domain:"security",expectedRevision:0,change:{scope:"project",projectId:"p_unknown",mode:"enabled"}});
+    assert.equal(missing.status,400);assert.equal(calls(),0);
+    const change={domain:"security",expectedRevision:0,change:{scope:"project",projectId:p.project_id,mode:"enabled"}};
+    const result=await post(change);
+    assert.equal(result.status,200,await result.text());assert.equal(calls(),1);
+    const after=await get();
+    assert.equal(after.security_revision,1);
+    assert.equal(after.projects[0].optionalRepositoryAudit.enabled,true);
+    assert.equal(after.projects[0].optionalRepositoryAudit.source,"project");
+    assert.equal(after.security_audit.length,1);
+    assert.equal(after.trust.revision,initial.trust.revision);
+    assert.equal((await post(change)).status,400);assert.equal(calls(),1);
+    const development=await post({domain:"development",expectedRevision:0,change:{scope:"global",check:"lint",enabled:true}});
+    assert.equal(development.status,200,await development.text());assert.equal(calls(),2);
+    const final=await get();
+    assert.equal(final.development_revision,1);
+    assert.equal(final.projects[0].development.checks.lint.enabled,true);
+    assert.equal(final.projects[0].development.checks.lint.source,"global");
+    assert.equal(final.trust.revision,initial.trust.revision);
+  }));

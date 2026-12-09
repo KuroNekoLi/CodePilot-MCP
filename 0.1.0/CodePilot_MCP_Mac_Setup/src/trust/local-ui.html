@@ -62,6 +62,10 @@
     input {
       margin-right: 10px;
     }
+    #policy-projects { overflow-x:auto; }
+    #policy-projects table { border-collapse:collapse; width:100%; font-size:.85rem; }
+    #policy-projects th, #policy-projects td { text-align:left; padding:8px; border-bottom:1px solid #8885; }
+    #policy-projects th { white-space:nowrap; }
   </style>
   <h1>CodePilot 統一信任管理</h1>
   <p>本機使用者、此裝置、選定專案與已驗證帳戶共用同一份持久授權。</p>
@@ -107,6 +111,20 @@
     >
   </section>
   <p id="message" role="status"></p>
+  <section>
+    <h2>專案政策管理</h2>
+    <p>以下為本機已註冊專案與目前有效政策。額外稽核與開發檢查規劃不取代既有工具驗證、Git 治理或 CI。</p>
+    <p id="policy-status" role="status">尚未載入。</p>
+    <pre id="policy-global"></pre>
+    <div id="policy-projects"></div>
+    <h3>修改選用政策</h3>
+    <label>範圍 <select id="policy-scope"><option value="">全域預設</option></select></label>
+    <label>檢查 <select id="policy-check"><option value="audit">額外 Repository Audit</option><option value="lint">額外 Lint</option><option value="test">額外 Test</option><option value="hookReview">Hook Review</option></select></label>
+    <label>政策 <select id="policy-mode"><option value="enabled">啟用</option><option value="disabled">不啟用</option><option value="inherit">繼承</option></select></label>
+    <button id="policy-save" disabled>本機驗證並儲存</button>
+    <p>儲存前將要求本機 Owner 驗證。這些設定目前為額外檢查規劃；排程與執行整合尚未啟用。</p>
+    <details><summary>最近政策變更（不含原始內容）</summary><pre id="policy-audit"></pre></details>
+  </section>
   <section>
     <h2>Git 歷史內容安全覆核</h2>
     <p>僅核對歷史命中；不顯示憑證原文、不授權提交。確認前請在本機檢查檔案及歷史資料。</p>
@@ -185,8 +203,59 @@
       label.append(input, document.createTextNode(text));
       container.append(label);
     }
+    let policyState=null;
+    const policyText=(value)=>value.enabled?"啟用":"不啟用";
+    const policySource=(value)=>value.source==="global"?"全域":"專案";
+    function renderPolicies(s){
+      policyState=s;
+      $("policy-status").textContent="已載入 "+s.projects.length+" 個本機專案 · Security revision "+s.security_revision+" · Development revision "+s.development_revision;
+      $("policy-global").textContent=JSON.stringify(s.global,null,2);
+      const container=$("policy-projects");container.replaceChildren();
+      const table=document.createElement("table"),head=document.createElement("tr");
+      for(const title of ["專案","有效存取","額外稽核","Lint","Test","Hook Review"]){
+        const th=document.createElement("th");th.textContent=title;head.append(th);
+      }
+      table.append(head);
+      const select=$("policy-scope"),previous=select.value;
+      select.replaceChildren(new Option("全域預設",""));
+      for(const p of s.projects){
+        const row=document.createElement("tr");
+        const cells=[p.name+" · "+p.project_id,p.available?p.effective_access:"路徑無法存取",...[p.optionalRepositoryAudit,p.development.checks.lint,p.development.checks.test,p.development.checks.hookReview].map(v=>policyText(v)+"（"+policySource(v)+"）")];
+        for(const value of cells){const td=document.createElement("td");td.textContent=value;row.append(td);}
+        table.append(row);
+        const option=new Option(p.name+" · "+p.project_id,p.project_id);option.disabled=!p.available;select.append(option);
+      }
+      container.append(table);
+      if([...select.options].some(o=>o.value===previous&&!o.disabled))select.value=previous;
+      $("policy-audit").textContent=JSON.stringify({security:s.security_audit,development:s.development_audit},null,2);
+      updatePolicyControls();
+    }
+    function updatePolicyControls(){
+      const scope=$("policy-scope").value;
+      const check=$("policy-check").value;
+      const row=policyState?.projects.find(p=>p.project_id===scope);
+      const value=check==="audit"?row?.optionalRepositoryAudit:row?.development.checks[check];
+      $("policy-mode").options[2].disabled=!scope;
+      if(scope&&value)$("policy-mode").value=value.source==="global"?"inherit":value.enabled?"enabled":"disabled";
+      else if(policyState)$("policy-mode").value=(check==="audit"?policyState.global.optionalRepositoryAudit:policyState.global.development[check])?"enabled":"disabled";
+      $("policy-save").disabled=busy||!policyState||Boolean(scope&&!row?.available)||policyState?.trust.emergency_stopped===true;
+    }
+    $("policy-scope").onchange=updatePolicyControls;
+    $("policy-check").onchange=updatePolicyControls;
+    $("policy-save").onclick=()=>act(async()=>{
+      if(!policyState)throw Error("PROJECT_POLICY_NOT_LOADED");
+      const scope=$("policy-scope").value,check=$("policy-check").value,mode=$("policy-mode").value;
+      const domain=check==="audit"?"security":"development";
+      if(!scope&&mode==="inherit")throw Error("PROJECT_POLICY_INVALID_SCOPE");
+      const change=scope?{scope:"project",projectId:scope,mode}:{scope:"global",enabled:mode==="enabled"};
+      if(domain==="development")change.check=check;
+      const result=await api("policies/update",{domain,expectedRevision:domain==="security"?policyState.security_revision:policyState.development_revision,change});
+      renderPolicies(result);
+      return "選用政策已儲存並重新讀取。";
+    },"請在本機作業系統驗證視窗確認政策變更…");
     async function refresh() {
       const s = await api("state");
+      try{renderPolicies(await api("policies"));}catch(e){policyState=null;$("policy-status").textContent="政策無法讀取："+e.message;$("policy-projects").replaceChildren();$("policy-global").textContent="";$("policy-audit").textContent="";}
       $("status").textContent = s.trust.emergency_stopped
         ? "Emergency Stop 已生效"
         : s.trust.mode === "full" && s.trust.active
@@ -267,6 +336,7 @@
           .forEach((i) => (i.disabled = i.dataset.unavailable === "true"));
         updateEnableButtons();
         historicalButtons();
+        updatePolicyControls();
       }
     }
     $("refresh").onclick = () => act(refresh);
