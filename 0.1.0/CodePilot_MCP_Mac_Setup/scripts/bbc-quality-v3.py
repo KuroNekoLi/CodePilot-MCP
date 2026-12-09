@@ -36,8 +36,16 @@ def preflight(r):
     # The central Publisher currently materializes the media as .m4a.
     if r.get("title_length",0)>limits.get("title_chars",80):reasons.append("TITLE_TOO_LONG_FOR_ELP_INDEX")
     if not limits["publisher_configured"]:reasons.append("PUBLISHER_NOT_CONFIGURED")
-    # Full decode is independently required by existing DOWNLOAD and CONTENT_VALIDATION.
-    return dict(schema="bbc-publication-preflight-v3",media_sha256=sha(p),duration_ms=duration,format=fmt,media_bytes=p.stat().st_size,limits=limits,blockers=reasons,status="BLOCKED" if reasons else "READY")
+    media_sha=sha(p)
+    if media_sha!=r.get("media_sha256",media_sha):
+        raise ValueError("MEDIA_HASH_MISMATCH")
+    full_decode=False
+    if not reasons and r.get("require_full_decode") is True:
+        run([tool("FFMPEG_PATH","ffmpeg"),"-nostdin","-v","error","-xerror","-i",p,"-map","0:a","-f","null","-"],220)
+        if sha(p)!=media_sha:
+            raise ValueError("MEDIA_CHANGED_DURING_DECODE")
+        full_decode=True
+    return dict(schema="bbc-publication-preflight-v3",media_sha256=media_sha,duration_ms=duration,format=fmt,media_bytes=p.stat().st_size,limits=limits,blockers=reasons,status="BLOCKED" if reasons else "READY",full_decode=full_decode)
 
 def caption_words(data):
     out=[]

@@ -11,7 +11,7 @@ import { autoBootstrap } from "./bbc-bootstrap.js";
 import { centralTrust } from "../trust/manager.js";
 import { bbcPreflight } from "./bbc-preflight.js";
 import { validateBbcArtifacts, canonicalBbcValidationPaths } from "./bbc-quality.js";
-import { runBbcQualityV3 } from "./bbc-quality-v3.js";
+import { findMediaValidationReceipt, runBbcQualityV3 } from "./bbc-quality-v3.js";
 import { configureBbcFirebaseOwner, syncBbcJobToFirebase } from "./bbc-firebase-sync.js";
 import { getDataDirectory } from "../storage.js";
 import { requireProjectWriteAccess } from "../workspace/registry.js";
@@ -567,7 +567,19 @@ export function registerBbcPipeline(server: McpServer) {
       if(input.action==="quality-receipt"){if(!jobId||!token||!input.receipt_type||!input.receipt_sha256||!input.dependency_hash||!input.validator_version||!input.receipt_payload)throw new Error("BBC_COORDINATOR_RECEIPT_FIELDS_REQUIRED");const result=await submitReceiptRemote(coordinator,jobId,token,{receiptType:input.receipt_type,receiptSha256:input.receipt_sha256,dependencyHash:input.dependency_hash,validatorVersion:input.validator_version,payload:input.receipt_payload});return {content:[{type:"text" as const,text:JSON.stringify(result)}],structuredContent:result};}
       if(input.action==="publication-prepare"){if(!jobId||!token||!input.idempotency_key||!input.manifest_hash)throw new Error("BBC_COORDINATOR_PUBLICATION_FIELDS_REQUIRED");const result=await preparePublicationRemote(coordinator,jobId,token,input.idempotency_key,input.manifest_hash);return {content:[{type:"text" as const,text:JSON.stringify(result)}],structuredContent:result};}
       if(input.action==="publication-status"){if(!jobId||!input.publication_id)throw new Error("BBC_COORDINATOR_PUBLICATION_FIELDS_REQUIRED");const result=await publicationStatusRemote(coordinator,jobId,input.publication_id);return {content:[{type:"text" as const,text:JSON.stringify(result)}],structuredContent:result};}
-      if(input.action==="checkpoint"||input.action==="advance"){if(!jobId||!token||!input.stage)throw new Error("BBC_COORDINATOR_CHECKPOINT_FIELDS_REQUIRED");if(input.action==="advance"&&input.stage_status!==undefined)throw new Error("BBC_ADVANCE_STATUS_NOT_ALLOWED");const status=input.action==="advance"?"PENDING":input.stage_status;if(!status)throw new Error("BBC_CHECKPOINT_STATUS_REQUIRED");const payload:{stage:string;status:string;patch?:Record<string,unknown>;checkpoint?:Record<string,unknown>}={stage:input.stage,status,...(input.patch?{patch:input.patch}:{}),...(input.checkpoint?{checkpoint:input.checkpoint}:{})};const result=await checkpointRemote(coordinator,jobId,token,payload);return {content:[{type:"text" as const,text:JSON.stringify(result)}],structuredContent:result};}
+      if(input.action==="checkpoint"||input.action==="advance"){if(!jobId||!token||!input.stage)throw new Error("BBC_COORDINATOR_CHECKPOINT_FIELDS_REQUIRED");if(input.action==="advance"&&input.stage_status!==undefined)throw new Error("BBC_ADVANCE_STATUS_NOT_ALLOWED");const status=input.action==="advance"?"PENDING":input.stage_status;if(!status)throw new Error("BBC_CHECKPOINT_STATUS_REQUIRED");
+        if(input.stage==="DOWNLOAD"&&status==="PENDING"){
+          const remote=await getRemoteJob(coordinator,jobId,token),job=remote.job;
+          if(job.stage!=="DOWNLOAD"||job.status!=="RUNNING"||job.lease_owner!==coordinator.workerId)throw Error("BBC_DOWNLOAD_ACTIVE_JOB_REQUIRED");
+          const saved=job.checkpoint as {hashes?:{media?:string}}|undefined,media=saved?.hashes?.media;
+          if(!media||! /^[a-f0-9]{64}$/.test(media))throw Error("BBC_DOWNLOAD_MEDIA_HASH_REQUIRED");
+          const receipts=(await listQualityReceiptsRemote(coordinator,jobId,token)).receipts;
+          if(!findMediaValidationReceipt(receipts,media)){
+            const validated=await runBbcQualityV3(coordinator,{op:"preflight",jobId,fence:token});
+            if(!validated||typeof validated!=="object"||!("status" in validated)||validated.status!=="READY"||!("media_validation_receipt" in validated)||!validated.media_validation_receipt)throw Error("BBC_DOWNLOAD_MEDIA_VALIDATION_REQUIRED");
+          }
+        }
+        const payload:{stage:string;status:string;patch?:Record<string,unknown>;checkpoint?:Record<string,unknown>}={stage:input.stage,status,...(input.patch?{patch:input.patch}:{}),...(input.checkpoint?{checkpoint:input.checkpoint}:{})};const result=await checkpointRemote(coordinator,jobId,token,payload);return {content:[{type:"text" as const,text:JSON.stringify(result)}],structuredContent:result};}
       throw new Error("BBC_COORDINATOR_ACTION_REQUIRES_ARTIFACT_OR_PUBLICATION_ADAPTER");
     }
     if(input.action==="recovery-claim")throw new Error("BBC_COORDINATOR_REQUIRED");

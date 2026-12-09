@@ -22,6 +22,7 @@ export type BbcPublicationJob = {
 export type BbcPublicationContext = {
   target:BbcFirebaseTarget;
   requireCategory?:boolean;
+  requireCatalogProjection?:boolean;
   publisherIdentity:{service:string;publication_id:string;generation:number};
   credentialProvider:()=>Promise<string>|string;
   artifactProvider:{root:string;resolve:(job:BbcPublicationJob)=>Promise<{media_path:string;subtitle_path:string;learning_content_path:string}>};
@@ -99,8 +100,8 @@ function decodeValue(value: Record<string, any>): unknown {
   if ("doubleValue" in value) return value.doubleValue;
   if ("booleanValue" in value) return value.booleanValue;
   if ("nullValue" in value) return null;
-  if (value.mapValue?.fields) return decodeFields(value.mapValue.fields);
-  if (value.arrayValue?.values) return value.arrayValue.values.map(decodeValue);
+  if ("mapValue" in value) return decodeFields(value.mapValue.fields ?? {});
+  if ("arrayValue" in value) return (value.arrayValue.values ?? []).map(decodeValue);
   throw new Error("BBC_FIREBASE_REMOTE_FIELD_INVALID");
 }
 function decodeFields(fields: Record<string, Record<string, any>>): Record<string, unknown> { return Object.fromEntries(Object.entries(fields).map(([k, v]) => [k, decodeValue(v)])); }
@@ -133,8 +134,10 @@ class FirebaseOwnerClient {
     if (!response.ok) throw new Error(`BBC_FIREBASE_HTTP_${response.status}`);
     return response;
   }
-  async readDoc(path: readonly string[]): Promise<FirestoreDoc | null> {
-    const response = await fetch(this.firestore(path), { headers: { authorization: `Bearer ${this.credentialProvider}` } });
+  async readDoc(path: readonly string[], fieldMask?:readonly string[]): Promise<FirestoreDoc | null> {
+    const url = this.firestore(path);
+    for(const field of fieldMask ?? []) url.searchParams.append("mask.fieldPaths",field);
+    const response = await fetch(url, { headers: { authorization: `Bearer ${this.credentialProvider}` } });
     if (response.status === 404) return null;
     if (!response.ok) throw new Error(`BBC_FIREBASE_HTTP_${response.status}`);
     const value = await response.json() as { fields?: Record<string, Record<string, any>>; updateTime?: string };
@@ -205,6 +208,60 @@ class FirebaseOwnerClient {
     await this.verifyObject(path, digest, size, Object.fromEntries(Object.entries(metadata).filter(([key]) => !["opId", "payloadHash"].includes(key))));
     return "uploaded";
   }
+}
+
+type CatalogExpected = {
+  materialId:string;title:string;assetId:string;mediaHash:string;mediaBytes:number;
+  subtitleHash:string;subtitleBytes:number;learningHash:string;learningBytes:number;
+  documentId:string;folderId:string|null;rootId:string|null;folderName:string|null;
+};
+function record(value:unknown):Record<string,unknown>|null {
+  return value && typeof value==="object" && !Array.isArray(value) ? value as Record<string,unknown> : null;
+}
+export function catalogProjectionEvidence(catalog:Record<string,unknown>|null,state:Record<string,unknown>|null,expected:CatalogExpected):string|null {
+  if(!catalog || !state || state.catalogReady!==true ||
+     !Number.isSafeInteger(catalog.highWater) || catalog.revision!==catalog.highWater ||
+     catalog.epoch!==state.epoch || catalog.highWater!==state.catalogRevision ||
+     !Array.isArray(catalog.materials) || !Array.isArray(catalog.folders)) return null;
+  const matches=catalog.materials.map(record).filter(m=>m?.id===expected.materialId);
+  const item=matches[0];
+  if(matches.length!==1 || !item || item.sha256!==expected.mediaHash ||
+     item.assetId!==expected.assetId || item.byteLength!==expected.mediaBytes ||
+     item.displayName!==expected.title || !Array.isArray(item.folderIds) ||
+     !Array.isArray(item.subtitleTracks)) return null;
+  if(expected.folderId) {
+    const folder=catalog.folders.map(record).find(f=>f?.id===expected.folderId);
+    const root=catalog.folders.map(record).find(f=>f?.id===expected.rootId);
+    if(item.folderIds.length!==1 || item.folderIds[0]!==expected.folderId ||
+       !folder || folder.parentId!==expected.rootId || folder.name!==expected.folderName ||
+       !root || root.parentId!==null) return null;
+  }
+  const tracks=item.subtitleTracks.map(record);
+  for(const language of ["en","zh-TW"]) {
+    const matching=tracks.filter(t=>t?.languageTag===language), track=matching[0];
+    if(matching.length!==1 || !track || track.sha256!==expected.subtitleHash ||
+       track.byteLength!==expected.subtitleBytes || track.cueProjection!=="bilingual") return null;
+  }
+  const learning=record(item.learningManifest);
+  if(!learning || learning.documentId!==expected.documentId ||
+     learning.sha256!==expected.learningHash || learning.byteLength!==expected.learningBytes) return null;
+  return hash(Buffer.from(JSON.stringify(canonical({epoch:catalog.epoch,revision:catalog.highWater,
+    materialId:item.id,sha256:item.sha256,folderIds:item.folderIds,tracks,learning}))));
+}
+
+async function waitForCatalogProjection(client:FirebaseOwnerClient,uid:string,expected:CatalogExpected):Promise<string> {
+  // Cloud Functions are eventually delivered. Bounded polling is server-side
+  // and only for a publication; a timeout must never issue a success receipt.
+  for(const delay of [0,1000,2000,4000,8000,8000,8000,8000]) {
+    if(delay) await new Promise<void>(resolveWait=>setTimeout(resolveWait,delay));
+    const [catalog,state]=await Promise.all([
+      client.readDoc(["users",uid,"snapshots","catalog"],["epoch","revision","highWater","materials","folders"]),
+      client.readDoc(["users",uid,"syncV2","state"],["epoch","catalogRevision","catalogReady"]),
+    ]);
+    const evidence=catalogProjectionEvidence(catalog?.fields??null,state?.fields??null,expected);
+    if(evidence) return evidence;
+  }
+  throw new Error("BBC_FIREBASE_CATALOG_PROJECTION_READBACK_REQUIRED");
 }
 
 export type BbcFirebaseSyncResult = { video_id: string; owner_uid: string; material_id: string; uploaded: string[]; skipped: string[]; readback: Record<string, string>; firebase_sync_status: "VERIFIED" };
@@ -363,6 +420,14 @@ export async function publishBbcArtifacts(job: BbcPublicationJob, context:BbcPub
   }
   const finalHashes = { media: await hashFile(media.path), subtitle: await hashFile(srt.path), learning_content: await hashFile(learning.path) };
   if (finalHashes.media !== mediaHash || finalHashes.subtitle !== subtitleHash || finalHashes.learning_content !== learningHash) throw new Error("BBC_FIREBASE_LOCAL_ARTIFACT_CHANGED_AFTER_SYNC");
+  // The production owner consumes the V2 Catalog, not merely canonical
+  // manifests. Non-production fixtures can opt in without requiring triggers.
+  if(cfg.project===FIREBASE_PROJECT || context.requireCatalogProjection===true) {
+    checks.catalog_projection=await waitForCatalogProjection(client,uid,{
+      materialId,title:job.title,assetId,mediaHash,mediaBytes,subtitleHash,subtitleBytes,
+      learningHash,learningBytes,documentId,folderId,rootId:destination?.rootId??null,folderName:destination?.name??null,
+    });
+  }
   await context.hooks?.afterFirebaseReadback?.();
   return { video_id: job.video_id, owner_uid: uid, material_id: materialId, uploaded, skipped, readback: checks, firebase_sync_status: "VERIFIED" };
 }
