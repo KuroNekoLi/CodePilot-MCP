@@ -785,8 +785,10 @@ test("V3 Publisher assembles a manifest/fence-bound receipt from exact prior sta
       f.db.prepare("UPDATE coordinator_quality_receipts SET stage=? WHERE receipt_id=?").run(stage,r.receipt_id);
       return r.receipt_id;
     };
-    evidence("DOWNLOAD","media_validation",media,{status:"PASS"});
+    evidence("DOWNLOAD","media_validation",media,{status:"PASS",full_decode:false});
     evidence("SUBTITLE_REVIEW","subtitle_review",subtitle,freeze,"bbc-quality-v3");
+    assert.throws(()=>deriveV3PublicationQualityReceipt(f.db,job.job_id,lease,manifest,NOW+2),/EVIDENCE_REQUIRED:media_validation/);
+    evidence("DOWNLOAD","media_validation",media,{full_decode:true,media_sha256:media});
     evidence("LEARNING_CONTENT_GENERATION","learning_review",learning,{kit_validation:"valid",subtitle_sha256:"9".repeat(64)});
     evidence("CONTENT_VALIDATION","content_validation",combined,{ok:true,stale:false});
     evidence("LOCAL_PUBLICATION","local_publication",combined,{status:"READY"});

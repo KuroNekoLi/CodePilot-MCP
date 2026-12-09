@@ -509,7 +509,7 @@ test("V3 prepare HTTP assembles quality receipt from stored evidence and exposes
     const r=submitQualityReceipt(db,job.job_id,lease,{receipt_type:type,receipt_sha256:hashCanonical(payload),dependency_hash:dep,validator_version,payload},now+1);
     db.prepare("UPDATE coordinator_quality_receipts SET stage=? WHERE receipt_id=?").run(stage,r.receipt_id);
   };
-  seed("DOWNLOAD","media_validation",media,{status:"PASS",media_sha256:media});
+  seed("DOWNLOAD","media_validation",media,{full_decode:true,media_sha256:media});
   seed("SUBTITLE_REVIEW","subtitle_review",subtitle,freeze,"bbc-quality-v3");
   seed("LEARNING_CONTENT_GENERATION","learning_review",learning,{kit_validation:"valid",subtitle_sha256:subtitle,learning_content_sha256:learning});
   seed("CONTENT_VALIDATION","content_validation",combined,{ok:true,hashes,stale:false});

@@ -916,7 +916,9 @@ export function deriveV3PublicationQualityReceipt(db:Database.Database,jobId:str
   };
   const passed=(p:Record<string,unknown>)=>p.ok===true||p.status==="PASS"||p.status==="PASSED";
   const matches=(p:Record<string,unknown>)=>Object.entries({media_sha256:h.media,subtitle_sha256:h.subtitle,learning_content_sha256:h.learning_content}).every(([key,sha])=>p[key]===undefined||p[key]===sha);
-  const media=evidence("DOWNLOAD","media_validation",String(h.media),p=>passed(p)&&matches(p));
+  const media=evidence("DOWNLOAD","media_validation",String(h.media),p=>
+    (p.full_decode===true||passed(p))&&p.full_decode!==false&&p.ok!==false&&
+    (p.status===undefined||p.status==="PASS"||p.status==="PASSED")&&matches(p));
   const subtitle=evidence("SUBTITLE_REVIEW","subtitle_review",String(h.subtitle),p=>hashCanonical(p)===hashCanonical(checkpoint.v3_freeze));
   const learning=evidence("LEARNING_CONTENT_GENERATION","learning_review",String(h.learning_content),p=>(p.kit_validation==="valid"||passed(p))&&matches(p));
   const content=evidence("CONTENT_VALIDATION","content_validation",combined,p=>p.ok===true&&p.stale!==true&&matches(p)&&(p.hashes===undefined||hashCanonical(p.hashes)===combined));
