@@ -1,3 +1,5 @@
+import { ADMIN, beginMaintenance, transitionMaintenance } from "./maintenance.js";
+import { emergencyMaintenanceRevoke } from "./store.js";
 import { beginBbcDiscoverySweep,finishBbcDiscoverySweep } from "./store.js";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -160,6 +162,11 @@ test("publication request is idempotent and worker-provided Firebase readback is
     assert.equal(getJob(f.db,job.job_id)?.status,"BLOCKED");
     assert.throws(()=>reportCheckpoint(f.db,job.job_id,{worker_id:"mac",fencing_token:job.fencing_token},{stage:job.stage,status:"PENDING"},NOW+4),/COORDINATOR_LEASE_LOST/);
     const publisher=claimPublication(f.db,"publisher-a",NOW+4)!;assert.equal(publisher.publication_id,one.publication_id);assert.equal(claimPublication(f.db,"publisher-b",NOW+4),null);
+    assert.equal(claimPublication(f.db,"publisher-b",NOW+120_005),null);
+    const maintenance=beginMaintenance(f.db,ADMIN,{scope:{type:"GLOBAL",id:"GLOBAL"},operation_kind:"MANUAL",reason_code:"TEST_RECONCILE"},NOW+120_005);
+    emergencyMaintenanceRevoke(f.db,ADMIN,{session_id:maintenance.session_id,generation:maintenance.generation,expected_state_version:maintenance.state_version,reason:"Publisher stopped and external readback checked",resource:{kind:"PUBLISHER",publication_id:publisher.publication_id,owner:"publisher-a",publication_generation:publisher.publication_generation,execution_attempt:publisher.execution_attempt,prior_process_stopped:true,external_write_quiescent:true,readback_sha256:"a".repeat(64),observed_at_ms:NOW+120_005}},NOW+120_005);
+    const drained=transitionMaintenance(f.db,ADMIN,maintenance.session_id,{generation:maintenance.generation,expected_state_version:maintenance.state_version,action:"observe-drain"},NOW+120_005);
+    transitionMaintenance(f.db,ADMIN,drained.session_id,{generation:drained.generation,expected_state_version:drained.state_version,action:"complete",evidence:{kind:"NO_SIDE_EFFECTS"}},NOW+120_005);
     const recovered=claimPublication(f.db,"publisher-b",NOW+120_005)!;assert.equal(recovered.publisher_owner,"publisher-b");assert.throws(()=>finishPublication(f.db,publisher,"publisher-a",{server_generated:true},NOW+120_006),/COORDINATOR_PUBLISHER_OWNERSHIP_LOST/);
     finishPublication(f.db,recovered,"publisher-b",{server_generated:true},NOW+120_007);assert.equal(getJob(f.db,job.job_id)?.status,"COMPLETED");
   }finally{f.close();}
@@ -190,13 +197,13 @@ test("SQLite online backup reopens with its jobs and checkpoints intact",async()
   }finally{f.close();}
 });
 
-test("existing Coordinator schema upgrade starts in safe drain and keeps the database writable after authorized exit",()=>{
+test("existing Coordinator schema upgrade stays closed until cutover reconciliation",()=>{
   const root=mkdtempSync(join(tmpdir(),"coordinator-safe-upgrade-")),path=join(root,"coordinator.sqlite3");let db=openCoordinatorDatabase(path);try{
     registerWorkflow(db,WORKFLOW,NOW);issueWorker(db,worker("mac",["bbc.pipeline","workflow.other-workflow"]),NOW);createJobs(db,WORKFLOW.workflow_id,[{job_key:"safe-upgrade-job",title:"Upgrade job"}],NOW);
     db.pragma("user_version = 2");db.close();db=openCoordinatorDatabase(path);
     const mode=getCoordinatorMaintenance(db);assert.equal(mode.enabled,true);assert.equal(mode.drained,true);
     assert.throws(()=>claimNextJob(db,"mac",WORKFLOW.workflow_id,30_000,NOW),/COORDINATOR_MAINTENANCE_DRAINING/);
-    setCoordinatorMaintenance(db,false,mode.generation,NOW+1);assert.equal(claimNextJob(db,"mac",WORKFLOW.workflow_id,30_000,NOW+2)?.job_key,"safe-upgrade-job");
+    assert.throws(()=>setCoordinatorMaintenance(db,false,mode.generation,NOW+1),/RECOVERY_REQUIRED|INVALID_TRANSITION/);assert.equal(getCoordinatorMaintenance(db).enabled,true);
   }finally{db.close();rmSync(root,{recursive:true,force:true});}
 });
 
@@ -235,7 +242,7 @@ test("additive schema V3 migration deletes only untouched duplicate aliases and 
     db.close();db=openCoordinatorDatabase(path);
     const replay=JSON.parse((db.prepare("SELECT response_json FROM coordinator_idempotency WHERE scope='jobs-test'").get() as {response_json:string}).response_json);
     assert.equal(replay.jobs[0].job_id,job.job_id);assert.deepEqual(replay.newly_created_job_keys,[]);
-    assert.equal(db.pragma("user_version",{simple:true}),3);
+    assert.equal(db.pragma("user_version",{simple:true}),4);
     assert.equal(getCoordinatorMaintenance(db).drained,true);
     assert.equal(getJob(db,job.job_id)?.status,"COMPLETED");
     assert.deepEqual(getJob(db,job.job_id)?.checkpoint,{verified:true});

@@ -49,8 +49,8 @@ export async function verifyEnrollment(base:string,id:string,credential:string,r
     const cfg=remoteConfig({BBC_WORKFLOW_COORDINATOR_URL:base,BBC_WORKFLOW_WORKER_ID:id,BBC_WORKFLOW_WORKER_TOKEN:credential});
     if(!cfg)return false;
     const ready=await request(cfg.baseUrl+"/readyz",{signal:AbortSignal.timeout(5000),redirect:"error"});
-    const health=await ready.json() as {status?:string;schema_version?:number};
-    if(!ready.ok||health.status!=="ready"||health.schema_version!==3)return false;
+    const health=await ready.json() as {status?:string;schema_version?:number;maintenance_protocol?:number};
+    if(!ready.ok||health.status!=="ready"||health.schema_version!==4||health.maintenance_protocol!==2)return false;
     const res=await request(cfg.baseUrl+"/api/v1/workers/"+encodeURIComponent(id),{headers:{authorization:"Bearer "+credential},signal:AbortSignal.timeout(5000),redirect:"error"});
     const body=await res.json() as {worker_id?:string;capabilities?:string[]};
     return res.ok&&body.worker_id===id&&Array.isArray(body.capabilities)&&(strict?body.capabilities.length===1&&body.capabilities[0]==="bbc.pipeline":body.capabilities.includes("bbc.pipeline"));
@@ -118,7 +118,7 @@ async function autoBootstrapUnlocked(assertTrust:()=>void,env:NodeJS.ProcessEnv=
     if(!existing&&encryptedFile&&existsSync(encryptedFile))return {status:"BLOCKED",changes:[],next_actions:["Existing Worker credential cannot be opened; restore the original Windows user/DPAPI context. No new Worker was registered."]};
     // Never invoke enrollment without a healthy, compatible central service.
     let healthy=false;
-    try{const cfg=remoteConfig({BBC_WORKFLOW_COORDINATOR_URL:base,BBC_WORKFLOW_WORKER_ID:"bootstrap-probe",BBC_WORKFLOW_WORKER_TOKEN:"probe-not-a-credential"});if(cfg){const r=await fetch(cfg.baseUrl+"/readyz",{redirect:"error",signal:AbortSignal.timeout(5000)});const v=await r.json() as {status?:string;schema_version?:number};healthy=r.ok&&v.status==="ready"&&v.schema_version===3;}}catch{}
+    try{const cfg=remoteConfig({BBC_WORKFLOW_COORDINATOR_URL:base,BBC_WORKFLOW_WORKER_ID:"bootstrap-probe",BBC_WORKFLOW_WORKER_TOKEN:"probe-not-a-credential"});if(cfg){const r=await fetch(cfg.baseUrl+"/readyz",{redirect:"error",signal:AbortSignal.timeout(5000)});const v=await r.json() as {status?:string;schema_version?:number;maintenance_protocol?:number};healthy=r.ok&&v.status==="ready"&&v.schema_version===4&&v.maintenance_protocol===2;}}catch{}
     if(healthy){
       // Provider is an explicitly configured local executable. No admin secret is passed or discovered.
       enrollment=await enrollIfNeeded({base,id:effective.BBC_WORKFLOW_WORKER_ID,existing,provider:settings.BBC_WORKER_ENROLLMENT_PROVIDER??(settings.BBC_WORKER_ENROLLMENT_SSH_HOST&&settings.BBC_WORKER_ENROLLMENT_SSH_IDENTITY?"approved-ssh":undefined),issue:(p,i)=>issueProvider(p,i,{...effective,BBC_WORKER_ENROLLMENT_SSH_HOST:settings.BBC_WORKER_ENROLLMENT_SSH_HOST,BBC_WORKER_ENROLLMENT_SSH_IDENTITY:settings.BBC_WORKER_ENROLLMENT_SSH_IDENTITY}),verify:(b,i,c,strict)=>verifyEnrollment(b,i,c,fetch,strict),save:v=>saveNew(v,effective),assertTrust});

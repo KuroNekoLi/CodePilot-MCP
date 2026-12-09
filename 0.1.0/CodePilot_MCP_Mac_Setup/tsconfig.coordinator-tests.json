@@ -6,11 +6,13 @@
     "src/coordinator/backup-db.ts",
     "src/coordinator/verify-backup.ts",
     "src/coordinator/store.test.ts",
+    "src/coordinator/maintenance.test.ts",
     "src/coordinator/server.test.ts",
     "src/coordinator/bbc-client.test.ts",
     "src/coordinator/firebase-service-account.test.ts",
     "src/workflows/bbc-quality.test.ts",
     "src/workflows/bbc-firebase-sync.test.ts",
-    "src/coordinator/claim-child.ts"
+    "src/coordinator/claim-child.ts",
+    "src/coordinator/maintenance-native-admin.ts"
   ]
 }

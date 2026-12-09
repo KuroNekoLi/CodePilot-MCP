@@ -5,10 +5,10 @@ import { tmpdir } from "node:os";
 import { bbcPreflight } from "./bbc-preflight.js";
 const env={BBC_WORKFLOW_COORDINATOR_URL:"http://127.0.0.1:18092",BBC_WORKFLOW_WORKER_ID:"test-worker",BBC_WORKFLOW_WORKER_TOKEN:"dummy-only",BBC_WORKFLOW_ARTIFACT_DIRECTORY:realpathSync(tmpdir())};
 const response=(body:unknown,status=200)=>new Response(JSON.stringify(body),{status});
-const mock=(schema=3,auth=200):typeof fetch=>async (url,init)=>{
+const mock=(schema=4,auth=200,protocol=schema===4?2:1):typeof fetch=>async (url,init)=>{
   const target=String(url);
   assert.equal(init?.redirect,"error");
-  if(target.endsWith("/readyz"))return response({status:"ready",schema_version:schema});
+  if(target.endsWith("/readyz"))return response({status:"ready",schema_version:schema,maintenance_protocol:protocol});
   assert.ok(target.endsWith("/api/v1/workers/test-worker"));
   return response({worker_id:"test-worker",capabilities:["bbc.pipeline"],tool_capabilities:[]},auth);
 };
@@ -20,7 +20,8 @@ test("first use never reaches remote or Legacy without explicit opt-in; local ga
 });
 test("version mismatch, revoked Worker and inaccessible tunnel fail closed",async()=>{
   assert.equal((await bbcPreflight(env,"win32",()=>true,mock(2))).status,"UPDATE_REQUIRED");
-  assert.equal((await bbcPreflight(env,"win32",()=>true,mock(3,401))).status,"BLOCKED");
+  assert.equal((await bbcPreflight(env,"win32",()=>true,mock(4,200,1))).status,"UPDATE_REQUIRED");
+  assert.equal((await bbcPreflight(env,"win32",()=>true,mock(4,401))).status,"BLOCKED");
   assert.equal((await bbcPreflight(env,"win32",()=>true,async()=>{throw Error("network");})).status,"BLOCKED");
 });
 test("ready central Worker reports actual tool gaps; missing core tool prevents claim",async()=>{
@@ -34,7 +35,7 @@ test("ready central Worker reports actual tool gaps; missing core tool prevents 
 });
 test("tool declarations never substitute for the central workflow grant",async()=>{
   const check=async(capabilities:string[],tools:string[])=>bbcPreflight(env,"win32",()=>true,async(url)=>{
-    if(String(url).endsWith("/readyz"))return response({status:"ready",schema_version:3});
+    if(String(url).endsWith("/readyz"))return response({status:"ready",schema_version:4,maintenance_protocol:2});
     return response({worker_id:"test-worker",capabilities,tool_capabilities:tools});
   });
   const denied=await check([],["bbc.pipeline","youtube.download"]);

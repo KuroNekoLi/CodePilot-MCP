@@ -27,5 +27,5 @@ const server=createCoordinatorServer({databasePath:resolve(dataDirectory,"coordi
     if(serviceAccountToken)return serviceAccountToken();
     const token=process.env.COORDINATOR_FIREBASE_ACCESS_TOKEN;if(!token||/\s/.test(token))throw new Error("COORDINATOR_SERVER_PUBLISHER_CREDENTIAL_UNAVAILABLE");return token;
   }}}:{})});
-server.listen(port,"0.0.0.0",()=>console.log(JSON.stringify({event:"coordinator_started",port,schema_version:2})));
+server.listen(port,"0.0.0.0",()=>console.log(JSON.stringify({event:"coordinator_started",port,schema_version:4,maintenance_protocol:2})));
 for(const signal of ["SIGINT","SIGTERM"] as const)process.on(signal,()=>server.close(()=>process.exit(0)));

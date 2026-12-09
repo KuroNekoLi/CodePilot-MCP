@@ -185,7 +185,7 @@ test('owner handoff is private, explicit, one-shot and never launches a process'
   const generation='12345678-1234-1234-1234-123456789abc';
   const request=createOwnerHandoff(configDir,{root:"/Users/owner's release/"+sha,sha,generation,nodePath:'/usr/local/bin/node'});
   assert.equal(request.owner_confirmation_required,true);
-  assert.equal(statSync(request.handoff_path).mode & 0o777,0o700);
+  if(process.platform!=="win32")assert.equal(statSync(request.handoff_path).mode & 0o777,0o700); // POSIX permission semantics only.
   const body=readFileSync(request.handoff_path,'utf8');
   assert.ok(body.includes('Independent owner Terminal required'));
   assert.ok(body.includes('[ "$confirmation" = UPDATE ]'));

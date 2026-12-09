@@ -14,7 +14,7 @@ import {requestProjectRegistration,approveProjectRegistration,getProjectMetadata
 import {centralTrust} from '../trust/manager.js';
 import {LocalOwnerVerifier} from '../trust/owner.js';
 import {gitLog,gitShow,gitCompare,gitFile,gitBlame} from './inspect.js';
-import {gitStatus,previewGitStage,applyGitStage,previewGitCommit,getGitCommitPreview,applyGitCommit} from './workflow.js';
+import {gitStatus,gitSecretReview,previewGitStage,applyGitStage,previewGitCommit,getGitCommitPreview,applyGitCommit} from './workflow.js';
 import {previewGitOperation,applyGitOperation} from './operations.js';
 
 const command=(root:string,...args:string[])=>execFileSync('git',['-C',root,...args],{encoding:'utf8',stdio:['ignore','pipe','pipe']}).trim();
@@ -443,4 +443,42 @@ test('Flutter test fixtures use exact reviewed dummy values without exempting re
   await writeFile(resolve(f.root,path),unknown+'\n');
   await assert.rejects(()=>previewGitStage(f.id,[path]),/GIT_SECRET_REVIEW_BLOCKED/);
  } finally {await f.close();}
+});
+
+test('V2 historical review is read-only, reports scope and never returns credential text',async()=>{
+ const f=await fixture();
+ try{
+  const path='settings.yaml',label=['pass','word'].join(''),sample=['zP8','aB4','rD6','wQ1'].join('');
+  await writeFile(resolve(f.root,path),label+': '+sample+'\n');
+  const head=await commit(f.root,'fixture initial');
+  await writeFile(resolve(f.root,path),'enabled: true\n');
+  const before=command(f.root,'status','--porcelain');
+  const result=await gitSecretReview(f.id,path);
+  assert.equal(result.read_only,true);
+  assert.equal(result.head_sha,head);
+  assert.equal(result.review.scope,'HISTORICAL_ONLY');
+  assert.equal(result.review.authorization_granted,false);
+  assert.equal(result.review.decision,'BLOCKED');
+  assert.equal(JSON.stringify(result).includes(sample),false);
+  assert.equal(command(f.root,'status','--porcelain'),before);
+  assert.equal(command(f.root,'rev-parse','HEAD'),head);
+  await assert.rejects(()=>previewGitStage(f.id,[path]),/GIT_SECRET_REVIEW_BLOCKED/);
+  await writeFile(resolve(f.root,path),label+': '+sample+'\n');
+  assert.equal((await gitSecretReview(f.id,path)).review.scope,'PROPOSED_CONTENT');
+  await assert.rejects(()=>gitSecretReview(f.id,'../outside'),/INVALID_GIT_PATH/);
+  await assert.rejects(()=>gitSecretReview(f.id,'.env'),/SENSITIVE_FILE_DENIED/);
+ }finally{await f.close();}
+});
+
+test('commit preview inspects complete staged changed blob outside the diff context',async()=>{
+ const f=await fixture();
+ try{
+  const path='settings.yaml',label=['pass','word'].join(''),sample=['zB8','rX6','qD2','nP9'].join('');
+  const original=label+': '+sample+'\n'+Array.from({length:25},(_,i)=>'setting_'+i+': false').join('\n')+'\n';
+  await writeFile(resolve(f.root,path),original);await commit(f.root,'fixture initial');
+  await writeFile(resolve(f.root,path),original.replace('setting_24: false','setting_24: true'));
+  command(f.root,'add','--',path);
+  assert.equal(command(f.root,'diff','--cached').includes(sample),false);
+  await assert.rejects(()=>previewGitCommit(f.id,'fix: 驗證完整暫存內容'),/GIT_SECRET_REVIEW_BLOCKED/);
+ }finally{await f.close();}
 });

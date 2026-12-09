@@ -42,7 +42,7 @@ export function decide({event, before, currentFingerprint, previous, receipt}) {
     return {decision:"process", reason:"no_verified_predecessor"};
   if (receipt.fingerprint !== currentFingerprint)
     return {decision:"process", reason:"build_fingerprint_changed"};
-  return {decision:"skip", reason:"verified_image_unchanged", receipt};
+  return {decision:"process", reason:"unchanged_requires_live_host_verification", receipt};
 }
 
 export function makeReceipt({commit, fingerprint, image: imageRef, revision, runId, runAttempt, verifiedRunId, result}) {

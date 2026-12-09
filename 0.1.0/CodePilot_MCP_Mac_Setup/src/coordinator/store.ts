@@ -1,3 +1,5 @@
+import { getSession, type Principal } from "./maintenance.js";
+import { ADMIN, activeSession, assertAdmission, beginMaintenance, drainCounts, effectiveSession, globalMaintenanceProjection, initializeMaintenance, transitionMaintenance } from "./maintenance.js";
 import { isYoutubeDiscoveryInRange, youtubeDateBounds, type YoutubeDateRange, isRecentBbcDiscovery, youtubeDiscoveryPolicy, YOUTUBE_CHANNELS } from "./bbc-retention.js";
 import { BBC_PUBLICATION_MAX_TITLE_LENGTH } from "../workflows/bbc-publication-limits.js";
 import { BBC_WORKER_POOL, poolSlotAvailable, saturatedPoolStages, validateAgentSlot, type LiveAgentLease, type WorkerPoolSnapshot } from "./worker-pool.js";
@@ -48,32 +50,20 @@ export function canUpdateWorkerCapabilities(current: string[], requested: string
     current.includes(BBC_WORKFLOW_AUTHORIZATION)===requested.includes(BBC_WORKFLOW_AUTHORIZATION);
 }
 
-export function getCoordinatorMaintenance(db:Database.Database,now=Date.now()){
-  const row=db.prepare("SELECT enabled,generation,updated_at_ms FROM coordinator_maintenance WHERE id=1").get() as {enabled:number;generation:string;updated_at_ms:number};
-  const running_job_count=Number((db.prepare("SELECT COUNT(*) AS count FROM coordinator_jobs WHERE status='RUNNING' AND lease_until_ms>?").get(now) as {count:number}).count);
-  const expired_job_count=Number((db.prepare("SELECT COUNT(*) AS count FROM coordinator_jobs WHERE status='RUNNING' AND (lease_until_ms IS NULL OR lease_until_ms<=?)").get(now) as {count:number}).count);
-  const publishing_count=Number((db.prepare("SELECT COUNT(*) AS count FROM coordinator_publications WHERE state IN ('PUBLISHING','VERIFYING') AND publisher_lease_until_ms>?").get(now) as {count:number}).count);
-  const discovery_sweep_count=Number((db.prepare("SELECT COUNT(*) AS count FROM coordinator_bbc_batch_state WHERE id=1 AND discovery_sweep_id IS NOT NULL AND discovery_lease_until_ms>?").get(now) as {count:number}).count);
-  const running_count=running_job_count+publishing_count+discovery_sweep_count;
-  return {enabled:row.enabled===1,generation:row.generation,updated_at_ms:row.updated_at_ms,running_count,running_job_count,expired_job_count,publishing_count,discovery_sweep_count,drained:row.enabled===1&&running_count===0};
-}
-
+export const getCoordinatorMaintenance = globalMaintenanceProjection;
+// Internal test/manual bridge only; the HTTP V1 write route is retired.
 export function setCoordinatorMaintenance(db:Database.Database,enabled:boolean,generation?:string,now=Date.now()){
-  return db.transaction(()=>{
-    const current=getCoordinatorMaintenance(db,now);
-    if(enabled){
-      if(current.enabled)return current;
-      const next=randomUUID();db.prepare("UPDATE coordinator_maintenance SET enabled=1,generation=?,updated_at_ms=? WHERE id=1").run(next,now);
-      event(db,{workflow_id:"system",event_type:"COORDINATOR_MAINTENANCE_ENTER",payload:{generation:next},now});
-      return getCoordinatorMaintenance(db,now);
-    }
-    if(!current.enabled)return current;
-    if(generation!==current.generation)throw new Error("COORDINATOR_MAINTENANCE_GENERATION_MISMATCH");
-    if(current.running_count>0)throw new Error("COORDINATOR_MAINTENANCE_NOT_DRAINED");
-    db.prepare("UPDATE coordinator_maintenance SET enabled=0,updated_at_ms=? WHERE id=1").run(now);
-    event(db,{workflow_id:"system",event_type:"COORDINATOR_MAINTENANCE_EXIT",payload:{generation:current.generation},now});
-    return getCoordinatorMaintenance(db,now);
-  }).immediate();
+ return db.transaction(()=>{
+  const current=activeSession(db,{type:"GLOBAL",id:"GLOBAL"});
+  if(enabled){if(!current)beginMaintenance(db,ADMIN,{scope:{type:"GLOBAL",id:"GLOBAL"},operation_kind:"MANUAL",reason_code:"MANUAL"},now);}
+  else if(current){
+   if(generation!==current.generation)throw Error("COORDINATOR_MAINTENANCE_GENERATION_MISMATCH");
+   if(!drainCounts(db,{type:"GLOBAL",id:"GLOBAL"},now).drained)throw Error("COORDINATOR_MAINTENANCE_NOT_DRAINED");
+   const drained=current.state==="DRAINED"?current:transitionMaintenance(db,ADMIN,current.session_id,{generation:current.generation,expected_state_version:current.state_version,action:"observe-drain"},now);
+   transitionMaintenance(db,ADMIN,drained.session_id,{generation:drained.generation,expected_state_version:drained.state_version,action:"complete",evidence:{kind:"NO_SIDE_EFFECTS"}},now);
+  }
+  return getCoordinatorMaintenance(db,now);
+ }).immediate();
 }
 
 export function openCoordinatorDatabase(path: string): Database.Database {
@@ -93,7 +83,7 @@ export function openCoordinatorDatabase(path: string): Database.Database {
   db.pragma("foreign_keys = ON");
   db.pragma("busy_timeout = 5000");
   const schemaVersion = Number(db.pragma("user_version", { simple: true }));
-  if (schemaVersion > 3) { db.close(); throw new Error("COORDINATOR_DATABASE_VERSION_UNSUPPORTED"); }
+  if (schemaVersion > 4) { db.close(); throw new Error("COORDINATOR_DATABASE_VERSION_UNSUPPORTED"); }
   db.exec(`
     CREATE TABLE IF NOT EXISTS coordinator_workflows (
       workflow_id TEXT PRIMARY KEY, version TEXT NOT NULL, stages_json TEXT NOT NULL,
@@ -190,12 +180,12 @@ export function openCoordinatorDatabase(path: string): Database.Database {
       request_hash TEXT NOT NULL CHECK(length(request_hash)=64), response_json TEXT NOT NULL,
       created_at_ms INTEGER NOT NULL, PRIMARY KEY(scope, idempotency_key)
     ) STRICT;
-    CREATE TABLE IF NOT EXISTS coordinator_maintenance (
+  `);
+  if(schemaVersion<4)db.exec(`CREATE TABLE IF NOT EXISTS coordinator_maintenance (
       id INTEGER PRIMARY KEY CHECK(id=1), enabled INTEGER NOT NULL CHECK(enabled IN (0,1)),
       generation TEXT NOT NULL, updated_at_ms INTEGER NOT NULL
     ) STRICT;
-    INSERT OR IGNORE INTO coordinator_maintenance VALUES(1,0,'initial',0);
-  `);
+    INSERT OR IGNORE INTO coordinator_maintenance VALUES(1,0,'initial',0);`);
   if (schemaVersion === 1) migratePublicationV1ToV2(db);
   const workerColumns=db.prepare("PRAGMA table_info(coordinator_workers)").all() as Array<{name:string}>;
   if(!workerColumns.some(column=>column.name==="tool_capabilities_json")){
@@ -219,15 +209,15 @@ export function openCoordinatorDatabase(path: string): Database.Database {
   db.exec(`CREATE INDEX IF NOT EXISTS coordinator_publications_queue ON coordinator_publications(state,publisher_lease_until_ms,created_at_ms);
     CREATE INDEX IF NOT EXISTS coordinator_publications_target ON coordinator_publications(target_key,publication_generation);`);
   const needsBbcIdentityMigration=!db.prepare("SELECT 1 FROM sqlite_master WHERE type='index' AND name='coordinator_bbc_video_identity'").get();
-  if (schemaVersion > 0 && (schemaVersion < 3 || needsBbcIdentityMigration)) {
-    const maintenance = getCoordinatorMaintenance(db);
-    if (!maintenance.enabled) setCoordinatorMaintenance(db, true);
-  }
+  try{
+    if(schemaVersion>0&&schemaVersion<4&&!drainCounts(db,{type:"GLOBAL",id:"GLOBAL"}).drained)throw Error("COORDINATOR_MAINTENANCE_NOT_DRAINED");
+    initializeMaintenance(db,schemaVersion);
+  }catch(error){db.close();throw error;}
   if(needsBbcIdentityMigration){
     try{migrateBbcJobIdentity(db,()=>{if(schemaVersion>0&&!getCoordinatorMaintenance(db).drained)throw new Error("COORDINATOR_MAINTENANCE_NOT_DRAINED");});}
     catch(error){db.close();throw error;}
   }
-  db.pragma("user_version = 3");
+  db.pragma("user_version = 4");
   return db;
 }
 
@@ -406,7 +396,7 @@ export type CreateJobsResult={jobs:CoordinatorJob[];newly_created_job_keys:strin
 export type BbcDiscoverySweep={sweep_id:string;worker_id:string;agent_slot:number};
 const BBC_DISCOVERY_SWEEP_LEASE_MS=5*60_000;
 
-export function createJobs(db: Database.Database, workflowId: string, items: Array<{job_key:string;title:string;stage?:string;priority?:number;max_attempts?:number;checkpoint?:Record<string,unknown>}>, now = Date.now(), discoverySweep?:BbcDiscoverySweep,requireSweepForNewDuringDrain=false,dateRange?:YoutubeDateRange):CreateJobsResult {
+export function createJobs(db: Database.Database, workflowId: string, items: Array<{job_key:string;title:string;stage?:string;priority?:number;max_attempts?:number;checkpoint?:Record<string,unknown>}>, now = Date.now(), discoverySweep?:BbcDiscoverySweep,requireSweepForNewDuringDrain=false,dateRange?:YoutubeDateRange,requestWorkerId?:string):CreateJobsResult {
   if(dateRange){if(workflowId!==BBC_WORKFLOW_ID||!discoverySweep||!requireSweepForNewDuringDrain)throw Error("COORDINATOR_DATE_RANGE_INVALID");youtubeDateBounds(dateRange,now);}
   const eligible=(checkpoint:Record<string,unknown>|undefined)=>dateRange?isYoutubeDiscoveryInRange(checkpoint,now,dateRange):isRecentBbcDiscovery(checkpoint,now);
   const definition = workflow(db,workflowId), stages = new Set(definition.stages.map(x=>x.id));
@@ -415,6 +405,7 @@ export function createJobs(db: Database.Database, workflowId: string, items: Arr
     VALUES(?,?,?,?,?,'PENDING',?,?,?,?,?,?,?) ON CONFLICT(workflow_id,job_key) DO NOTHING`);
   const rows: CoordinatorJob[] = [],newlyCreated:string[]=[];
   const tx = db.transaction(() => {
+    if(requestWorkerId!==undefined&&!discoverySweep)assertAdmission(db,requestWorkerId);
     if(workflowId===BBC_WORKFLOW_ID){
       const state=db.prepare("SELECT phase,discovery_sweep_id,discovery_worker_id,discovery_agent_slot,discovery_lease_until_ms FROM coordinator_bbc_batch_state WHERE id=1").get() as {phase:string;discovery_sweep_id:string|null;discovery_worker_id:string|null;discovery_agent_slot:number|null;discovery_lease_until_ms:number|null};
       if(discoverySweep){
@@ -500,7 +491,7 @@ export function beginBbcDiscoverySweep(db:Database.Database,workerId:string,agen
   validateAgentSlot(agentSlot);
   const discoveryPolicy=youtubeDiscoveryPolicy();
   return db.transaction(()=>{
-    if(Number((db.prepare("SELECT enabled FROM coordinator_maintenance WHERE id=1").get() as {enabled:number}).enabled)===1)throw new Error("COORDINATOR_MAINTENANCE_DRAINING");
+    assertAdmission(db,workerId);
     const row=db.prepare("SELECT phase,discovery_sweep_id,discovery_lease_until_ms FROM coordinator_bbc_batch_state WHERE id=1").get() as {phase:string;discovery_sweep_id:string|null;discovery_lease_until_ms:number|null};
     // BACKLOG is idle state, not a terminal discovery state.
     if(row.discovery_sweep_id&&row.discovery_lease_until_ms&&row.discovery_lease_until_ms>now)return {acquired:false,reason:"DISCOVERY_SWEEP_IN_PROGRESS",phase:row.phase};
@@ -594,7 +585,7 @@ export function claimNextJob(db: Database.Database, workerId: string, workflowId
   const definition = workflow(db,workflowId);
   if (!workerCanAccessWorkflow(db,capabilities,workflowId)) throw new Error("COORDINATOR_WORKFLOW_FORBIDDEN");
   const tx = db.transaction(() => {
-    if(Number((db.prepare("SELECT enabled FROM coordinator_maintenance WHERE id=1").get() as {enabled:number}).enabled)===1)throw new Error("COORDINATOR_MAINTENANCE_DRAINING");
+    assertAdmission(db,workerId);
     recoverExpired(db,now);
     const active=isBbcWorkflow?getBbcWorkerPool(db,workerId,now).active:[];
     if(isBbcWorkflow&&!poolSlotAvailable(active,agentSlot))return null;
@@ -985,8 +976,8 @@ export function preparePublication(db: Database.Database, jobId: string, lease: 
 export type PublicationRow={publication_id:string;job_id:string;manifest_hash:string;state:string;target_key:string;target_json:string;publication_generation:number;quality_receipt_id:string;publisher_owner:string|null;publisher_lease_until_ms:number|null;execution_attempt:number;request_worker_id:string|null;authorized_fencing_token:number|null};
 export function claimPublication(db:Database.Database,owner:string,now=Date.now(),leaseMs=120_000):PublicationRow|null{
   const claim=db.transaction(()=>{
-    if(Number((db.prepare("SELECT enabled FROM coordinator_maintenance WHERE id=1").get() as {enabled:number}).enabled)===1)return null;
-    const row=db.prepare(`SELECT * FROM coordinator_publications WHERE state IN ('REQUESTED','RECONCILE_REQUIRED','RETRYABLE_FAILURE','PUBLISHING','VERIFYING') AND (publisher_lease_until_ms IS NULL OR publisher_lease_until_ms<=?) ORDER BY created_at_ms LIMIT 1`).get(now) as PublicationRow|undefined;
+    if(effectiveSession(db))return null;
+    const row=db.prepare(`SELECT * FROM coordinator_publications WHERE state IN ('REQUESTED','RECONCILE_REQUIRED','RETRYABLE_FAILURE') AND (publisher_lease_until_ms IS NULL OR publisher_lease_until_ms<=?) ORDER BY created_at_ms LIMIT 1`).get(now) as PublicationRow|undefined;
     if(!row)return null;
     const changed=db.prepare("UPDATE coordinator_publications SET state='PUBLISHING',publisher_owner=?,publisher_lease_until_ms=?,execution_attempt=execution_attempt+1,updated_at_ms=? WHERE publication_id=? AND (publisher_lease_until_ms IS NULL OR publisher_lease_until_ms<=?)").run(owner,now+leaseMs,now,row.publication_id,now).changes;
     if(changed!==1)return null;
@@ -1015,6 +1006,48 @@ export function failPublication(db:Database.Database,row:PublicationRow,owner:st
   const changed=db.prepare("UPDATE coordinator_publications SET state=?,publisher_owner=NULL,publisher_lease_until_ms=?,last_error_code=?,updated_at_ms=? WHERE publication_id=? AND publisher_owner=? AND publisher_lease_until_ms>?").run(next,permanent?null:now+5_000,errorCode,now,row.publication_id,owner,now).changes;
   if(changed!==1)throw new Error("COORDINATOR_PUBLISHER_OWNERSHIP_LOST");
   if(permanent)db.prepare("UPDATE coordinator_jobs SET status='FAILED',lease_owner=NULL,lease_until_ms=NULL,updated_at_ms=? WHERE job_id=? AND status='BLOCKED'").run(now,row.job_id);
+}
+
+export type EmergencyResource =
+ | {kind:"JOB";job_id:string;worker_id:string;fencing_token:number}
+ | {kind:"DISCOVERY";sweep_id:string;worker_id:string;agent_slot:number}
+ | {kind:"PUBLISHER";publication_id:string;owner:string;publication_generation:number;execution_attempt:number;prior_process_stopped:true;external_write_quiescent:true;readback_sha256:string;observed_at_ms:number};
+export function emergencyMaintenanceRevoke(db:Database.Database,actor:Principal,input:{session_id:string;generation:string;expected_state_version:number;reason:string;resource:EmergencyResource},now=Date.now()){
+ if(actor.type!=="ADMIN")throw Error("MAINTENANCE_FORBIDDEN");
+ return db.transaction(()=>{
+  const s=getSession(db,input.session_id),r=input.resource;
+  if(s.generation!==input.generation)throw Error("MAINTENANCE_GENERATION_MISMATCH");
+  if(s.state_version!==input.expected_state_version)throw Error("MAINTENANCE_STATE_VERSION_MISMATCH");
+  if(s.owner_type!=="ADMIN"||s.owner_id!==actor.id||!["DRAINING","DRAINED","RECOVERY_REQUIRED"].includes(s.state)||s.state==="RECOVERY_REQUIRED"&&s.last_error_code!=="ADMIN_TAKEOVER")throw Error("MAINTENANCE_TAKEOVER_REQUIRED");
+  if(now-s.heartbeat_at_ms>=120_000||now>=s.deadline_at_ms)throw Error("MAINTENANCE_TAKEOVER_REQUIRED");
+  if(!input.reason.trim()||input.reason.length>500)throw Error("MAINTENANCE_INVALID_REQUEST");
+  const inScope=(workerId:string)=>s.scope_type==="GLOBAL"||!!db.prepare("SELECT 1 FROM coordinator_workers WHERE worker_id=? AND device_id=?").get(workerId,s.scope_id);
+  let disposition:string;
+  if(r.kind==="JOB"){
+   if(!inScope(r.worker_id))throw Error("MAINTENANCE_FORBIDDEN");
+   const job=db.prepare("SELECT job_id,workflow_id,lease_owner,fencing_token,attempt,max_attempts FROM coordinator_jobs WHERE job_id=? AND status='RUNNING' AND lease_owner=? AND fencing_token=?").get(r.job_id,r.worker_id,r.fencing_token) as {job_id:string;workflow_id:string;lease_owner:string;fencing_token:number;attempt:number;max_attempts:number}|undefined;
+   if(!job)throw Error("MAINTENANCE_LEASE_STALE");
+   disposition=recoveryStatus(db,job.job_id,job.fencing_token)??(job.attempt>=job.max_attempts?"FAILED":"RETRYABLE");
+   const backoff=Math.min(60*60_000,1000*2**Math.min(job.attempt,12));
+   db.prepare("UPDATE coordinator_jobs SET status=?,lease_owner=NULL,lease_until_ms=NULL,fencing_token=fencing_token+1,available_at_ms=?,updated_at_ms=? WHERE job_id=? AND status='RUNNING' AND fencing_token=?").run(disposition,now+(disposition==="RETRYABLE"?backoff:0),now,job.job_id,job.fencing_token);
+   clearRecovery(db,job.job_id,job.fencing_token);
+   event(db,{workflow_id:job.workflow_id,job_id:job.job_id,worker_id:r.worker_id,event_type:"EMERGENCY_LEASE_REVOKED",fencing_token:job.fencing_token,payload:{status:disposition,session_id:s.session_id},now});
+  }else if(r.kind==="DISCOVERY"){
+   if(!inScope(r.worker_id))throw Error("MAINTENANCE_FORBIDDEN");
+   const changed=db.prepare("UPDATE coordinator_bbc_batch_state SET discovery_sweep_id=NULL,discovery_worker_id=NULL,discovery_agent_slot=NULL,discovery_lease_until_ms=NULL,discovery_created_count=0,updated_at_ms=? WHERE id=1 AND discovery_sweep_id=? AND discovery_worker_id=? AND discovery_agent_slot=?").run(now,r.sweep_id,r.worker_id,r.agent_slot).changes;
+   if(changed!==1)throw Error("MAINTENANCE_LEASE_STALE");
+   // Preserve batch phase. A revoked sweep must never promote deferred jobs.
+   disposition="DISCOVERY_REVOKED";
+  }else{
+   if(s.scope_type!=="GLOBAL")throw Error("MAINTENANCE_FORBIDDEN");
+   if(r.prior_process_stopped!==true||r.external_write_quiescent!==true||!HASH.test(r.readback_sha256)||!Number.isSafeInteger(r.observed_at_ms)||r.observed_at_ms<now-120_000||r.observed_at_ms>now+30_000)throw Error("MAINTENANCE_EVIDENCE_REQUIRED");
+   const changed=db.prepare("UPDATE coordinator_publications SET state='RECONCILE_REQUIRED',publisher_owner=NULL,publisher_lease_until_ms=NULL,last_error_code='ADMIN_PUBLISHER_RECONCILE_REQUIRED',updated_at_ms=? WHERE publication_id=? AND publisher_owner=? AND publication_generation=? AND execution_attempt=? AND state IN ('PUBLISHING','VERIFYING')").run(now,r.publication_id,r.owner,r.publication_generation,r.execution_attempt).changes;
+   if(changed!==1)throw Error("MAINTENANCE_LEASE_STALE");
+   disposition="RECONCILE_REQUIRED";
+  }
+  db.prepare("INSERT INTO coordinator_events(event_id,workflow_id,event_type,payload_json,occurred_at_ms) VALUES(?,?,?,?,?)").run(randomUUID(),"system","MAINTENANCE_V2_EMERGENCY_REVOKE",JSON.stringify({actor,session_id:s.session_id,generation:s.generation,reason:input.reason,resource:r,disposition}),now);
+  return {session_id:s.session_id,resource_kind:r.kind,disposition,maintenance_released:false};
+ }).immediate();
 }
 
 export function getJob(db: Database.Database, jobId: string) {

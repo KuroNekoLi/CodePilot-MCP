@@ -41,15 +41,19 @@ class StatusTest(unittest.TestCase):
             self.assertIsNone(status.running_registry_digest())
     def test_denied_permissions(self):
         with patch.object(status, "command", return_value=None):
-            self.assertIsNone(status.maintenance())
+            self.assertIsNone(status.maintenance_control())
         with patch.object(status.LOCK.__class__, "stat", side_effect=PermissionError):
             self.assertEqual(status.lock_status(), "unknown")
     def test_maintenance_result(self):
-        with patch.object(status, "command", return_value='{"enabled":true,"generation":"g","running_count":1,"drained":false}'):
-            self.assertEqual(status.maintenance()["running_count"], 1)
+        payload={"maintenance_protocol":2,"authority":"vps-coordinator","global":{"admission":"BLOCKED","active_session":{"generation":"g"}},"central_leases":{"live_count":1,"drained":False}}
+        with patch.object(status, "command", return_value=status.json.dumps(payload)) as command:
+            snapshot=status.maintenance_control()
+            self.assertEqual(status.maintenance(snapshot)["running_count"], 1)
+            self.assertEqual(command.call_count,1)
+        self.assertIsNone(status.maintenance(None))
     def test_bad_payload(self):
         with patch.object(status, "command", return_value="invalid"):
-            self.assertIsNone(status.maintenance())
+            self.assertIsNone(status.maintenance_control())
 
 if __name__ == "__main__":
     unittest.main()

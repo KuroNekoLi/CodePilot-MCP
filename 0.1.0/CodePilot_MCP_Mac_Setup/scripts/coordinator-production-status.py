@@ -67,30 +67,46 @@ def running_registry_digest():
 
 def target_revision():
     try:
-        return revision(STATE.read_text().split()[0])
-    except (OSError, IndexError):
+        raw=STATE.read_text()
+        if raw.lstrip().startswith("{"):return revision(json.loads(raw).get("target_commit"))
+        return revision(raw.split()[0])
+    except (OSError, IndexError, ValueError, TypeError):
         return None
 
-def maintenance():
-    # Reuse the existing deployment script's server-local authenticated GET.
-    # The credential never leaves the service process.
+def maintenance_control():
+    # Read the authoritative V2 snapshot once. Never infer OPEN on error.
     js = """const t=process.env.WORKFLOW_COORDINATOR_ADMIN_TOKEN;
 if(!t)process.exit(1);
-fetch("http://127.0.0.1:8090/api/v1/admin/maintenance",{headers:{"x-coordinator-admin-token":t}})
-.then(async r=>{if(!r.ok)process.exit(1);const x=await r.json();console.log(JSON.stringify({enabled:x.enabled,generation:x.generation,running_count:x.running_count,drained:x.drained}))}).catch(()=>process.exit(1));"""
+fetch("http://127.0.0.1:8090/api/v2/maintenance/status",{headers:{"x-coordinator-admin-token":t}})
+.then(async r=>{if(!r.ok)process.exit(1);console.log(JSON.stringify(await r.json()))}).catch(()=>process.exit(1));"""
     try:
-        return json.loads(command("docker","exec",CONTAINER,"node","-e",js) or "null")
-    except ValueError:
+        result=json.loads(command("docker","exec",CONTAINER,"node","-e",js) or "null")
+        if not isinstance(result,dict) or result.get("maintenance_protocol")!=2:return None
+        if result.get("authority")!="vps-coordinator" or result["global"]["admission"] not in ("OPEN","BLOCKED"):return None
+        return result
+    except (ValueError,KeyError,TypeError):
+        return None
+
+def maintenance(snapshot=None):
+    # Legacy display is a projection, not an independent flag or a second GET.
+    if snapshot is None:return None
+    try:
+        session=snapshot["global"]["active_session"]
+        leases=snapshot["central_leases"]
+        return {"enabled":snapshot["global"]["admission"]=="BLOCKED","generation":session["generation"] if session else "none","running_count":leases["live_count"],"drained":bool(session) and leases["drained"]}
+    except (ValueError,KeyError,TypeError):
         return None
 
 def main():
+    snapshot=maintenance_control()
     print(json.dumps({
         "image_revision": revision(command("docker","inspect","--format", '{{ index .Config.Labels "org.opencontainers.image.revision" }}', CONTAINER)),
         "image_build_fingerprint": build_fingerprint(command("docker","inspect","--format", '{{ index .Config.Labels "io.codepilot.coordinator.build-fingerprint" }}', CONTAINER)),
         "image_digest": running_registry_digest(),
         "deployment_lock": lock_status(),
         "deployment_target_revision": target_revision(),
-        "maintenance": maintenance(),
+        "maintenance": maintenance(snapshot),
+        "maintenance_control": snapshot,
         "health": endpoint("healthz","ok"),
         "readiness": endpoint("readyz","ready"),
     }))

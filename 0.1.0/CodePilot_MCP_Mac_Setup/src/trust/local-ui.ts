@@ -6,6 +6,8 @@ import {
 import { randomBytes, randomInt, timingSafeEqual, createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { LocalOwnerVerifier } from "./owner.js";
+import { HistoricalReviewQueue } from "../git/remediation-review.js";
+import { appendTrustAudit } from "./store.js";
 import { CentralTrustManager, centralTrust } from "./manager.js";
 import { loadRegistry, adapterTrustDigest } from "../mcp-adapters/config.js";
 import {
@@ -59,12 +61,13 @@ export async function startTrustUi(
     owner = options.owner ?? new LocalOwnerVerifier(),
     token = randomBytes(32).toString("hex"),
     nonce = randomBytes(18).toString("base64");
+  const historicalReviews=new HistoricalReviewQueue();
   let origin = "",
     busy = false;
   let verifiedAccounts: Array<{ provider: "postman"; account_id: string }> = [];
   const safeError = (e: unknown) =>
     e instanceof Error &&
-    /^(TRUST|PROJECT|MCP|POSTMAN)_[A-Z0-9_]+$/.test(e.message)
+    /^(TRUST|PROJECT|MCP|POSTMAN|GIT)_[A-Z0-9_]+$/.test(e.message)
       ? e.message
       : "TRUST_LOCAL_UI_FAILED";
   const response = (res: ServerResponse, status: number, value: unknown) => {
@@ -223,6 +226,20 @@ export async function startTrustUi(
       }
       busy = true;
       try {
+        if(url.pathname==="/api/secret-review/preview"){
+          const selection=z.strictObject({project_id:z.string().min(1).max(100),repository_path:z.string().min(1).max(4096),path:z.string().min(1).max(4096)}).parse(input);
+          const revision=manager.assertRunning().revision;
+          const review=await historicalReviews.prepare(selection,revision);
+          response(res,200,{ok:true,...review});return;
+        }
+        if(url.pathname==="/api/secret-review/decide"){
+          const decision=z.strictObject({review_id:z.string().uuid(),disposition:z.enum(["CONFIRMED_TEST_FIXTURE","CONFIRMED_REMOVAL_REQUIRES_SECURITY_REVIEW","REJECTED"])}).parse(input);
+          const receipt=await historicalReviews.decide(decision.review_id,decision.disposition,()=>manager.assertRunning().revision,()=>owner.verify(),data=>{
+            if(res.destroyed)throw Error("GIT_REMEDIATION_SESSION_CLOSED");
+            appendTrustAudit({event:"git_historical_review",domain:"git",operation:"historical_review",decision:decision.disposition,revision:manager.assertRunning().revision,detail:data});
+          });
+          response(res,200,{ok:true,receipt});return;
+        }
         if (url.pathname === "/api/preview") {
           const selected = selection.parse(input),
             scope = await snapshot(selected);

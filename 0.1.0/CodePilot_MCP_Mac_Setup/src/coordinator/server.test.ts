@@ -32,7 +32,7 @@ function seedDiscoveryMetadata(body:unknown):unknown{
   if(!body||typeof body!=="object"||!("jobs" in body)||!Array.isArray(body.jobs))return body;
   return {...body,jobs:body.jobs.map(job=>({...job,checkpoint:{source_channel_id:"UC16niRr50-MSBwiO3YDb3RA",published_at:new Date().toISOString(),...job.checkpoint}}))};
 }
-const worker=(token:string,method:string,body?:unknown,headers:Record<string,string>={})=>({method,headers:{authorization:`Bearer ${token}`,...(body?{"content-type":"application/json"}:{}),...headers},...(body?{body:JSON.stringify(seedDiscoveryMetadata(body))}:{})});
+const worker=(token:string,method:string,body?:unknown,headers:Record<string,string>={})=>({method,headers:{"x-maintenance-protocol":"2",authorization:`Bearer ${token}`,...(body?{"content-type":"application/json"}:{}),...headers},...(body?{body:JSON.stringify(seedDiscoveryMetadata(body))}:{})});
 
 test("publisher resolves a revised artifact from the current Coordinator checkpoint",()=>{
   const old={artifact_type:"bilingual_srt",sha256:"a".repeat(64)},current={artifact_type:"bilingual_srt",sha256:"b".repeat(64)};
@@ -49,10 +49,10 @@ test("artifact upload is content-addressed under concurrency and enforces an iso
     const seeded=await json(f.base,"/api/v1/workflows/bbc-pipeline-v1/jobs",{...worker(token,"POST",{jobs:[{job_key:"storage-video-1",title:"Storage test"}]}),headers:{...worker(token,"POST",{}).headers,"idempotency-key":"storage-seed"}});
     const job=seeded.body.jobs[0];const claim=await json(f.base,"/api/v1/workflows/bbc-pipeline-v1/jobs/claim",{...worker(token,"POST",{lease_ms:30_000}),headers:{...worker(token,"POST",{}).headers,"idempotency-key":"storage-claim"}});const lease=claim.body.job;
     const bytes=Buffer.from("same content upload"),sha=createHash("sha256").update(bytes).digest("hex"),url=`${f.base}/api/v1/jobs/${job.job_id}/artifacts/${sha}/content`;
-    const put=()=>fetch(url,{method:"PUT",headers:{authorization:`Bearer ${token}`,"x-fencing-token":String(lease.fencing_token)},body:bytes});
+    const put=()=>fetch(url,{method:"PUT",headers:{"x-maintenance-protocol":"2",authorization:`Bearer ${token}`,"x-fencing-token":String(lease.fencing_token)},body:bytes});
     const duplicate=await Promise.all([put(),put()]);assert.deepEqual(duplicate.map(x=>x.status),[201,201]);
     const different=Buffer.from("different content"),otherSha=createHash("sha256").update(different).digest("hex");
-    const overflow=await fetch(`${f.base}/api/v1/jobs/${job.job_id}/artifacts/${otherSha}/content`,{method:"PUT",headers:{authorization:`Bearer ${token}`,"x-fencing-token":String(lease.fencing_token)},body:different});assert.equal(overflow.status,413);
+    const overflow=await fetch(`${f.base}/api/v1/jobs/${job.job_id}/artifacts/${otherSha}/content`,{method:"PUT",headers:{"x-maintenance-protocol":"2",authorization:`Bearer ${token}`,"x-fencing-token":String(lease.fencing_token)},body:different});assert.equal(overflow.status,413);
     const stats=await json(f.base,"/api/v1/admin/stats",admin("GET"));assert.equal(stats.body.artifact_disk_bytes,bytes.length);
   }finally{await f.close();}
 });
@@ -64,10 +64,10 @@ test("historical migration token streams and registers artifacts without a worke
     const created=await json(f.base,"/api/v1/admin/workers",{...admin("POST",identity),headers:{...admin("POST",identity).headers,"idempotency-key":"migration-seed-worker"}});const token=created.body.token as string;
     const seeded=await json(f.base,"/api/v1/workflows/bbc-pipeline-v1/jobs",{...worker(token,"POST",{jobs:[{job_key:"bbc-historical-migration",title:"Historical item",checkpoint:{reconciliation_required:true,migration_provenance:{legacy_video_id:"historical-migration",reconciliation_required:true}}}]}),headers:{...worker(token,"POST",{}).headers,"idempotency-key":"migration-seed-job"}});const job=seeded.body.jobs[0];
     const bytes=Buffer.alloc(4*1024*1024,17),sha=createHash("sha256").update(bytes).digest("hex"),path=`/api/v1/migration/historical-jobs/${job.job_id}/artifacts/${sha}/content?artifact_type=media&stage=DISCOVERY`;
-    assert.equal((await fetch(`${f.base}${path}`,{method:"PUT",headers:{"x-coordinator-migration-token":MIGRATION,"content-length":String(bytes.length)},body:bytes})).status,201);
-    const denied=await fetch(`${f.base}${path}`,{method:"PUT",headers:{authorization:`Bearer ${token}`,"content-length":String(bytes.length)},body:bytes});assert.equal(denied.status,401);
+    assert.equal((await fetch(`${f.base}${path}`,{method:"PUT",headers:{"x-maintenance-protocol":"2","x-coordinator-migration-token":MIGRATION,"content-length":String(bytes.length)},body:bytes})).status,201);
+    const denied=await fetch(`${f.base}${path}`,{method:"PUT",headers:{"x-maintenance-protocol":"2",authorization:`Bearer ${token}`,"content-length":String(bytes.length)},body:bytes});assert.equal(denied.status,401);
     const isolated=await json(f.base,"/api/v1/workers/coordinator-historical-migration",worker(MIGRATION,"GET"));assert.equal(isolated.response.status,401);
-    const duplicate=await fetch(`${f.base}${path}`,{method:"PUT",headers:{"x-coordinator-migration-token":MIGRATION,"content-length":String(bytes.length)},body:bytes});assert.equal(duplicate.status,201);const duplicateBody=await duplicate.json() as any;assert.equal(duplicateBody.created,false);assert.equal(duplicateBody.sha256,sha);assert.equal(duplicateBody.readback_sha256,sha);
+    const duplicate=await fetch(`${f.base}${path}`,{method:"PUT",headers:{"x-maintenance-protocol":"2","x-coordinator-migration-token":MIGRATION,"content-length":String(bytes.length)},body:bytes});assert.equal(duplicate.status,201);const duplicateBody=await duplicate.json() as any;assert.equal(duplicateBody.created,false);assert.equal(duplicateBody.sha256,sha);assert.equal(duplicateBody.readback_sha256,sha);
     const imported=await json(f.base,`/api/v1/migration/historical-jobs/${job.job_id}/checkpoint`,{method:"POST",headers:{"x-coordinator-migration-token":MIGRATION,"content-type":"application/json"},body:JSON.stringify({checkpoint:{source_media_identity:"legacy-media"},artifact_refs:[{sha256:sha,artifact_type:"media",stage:"DISCOVERY",source_path:"/legacy/mac/audio.m4a"}]})});
     assert.equal(imported.response.status,200);assert.equal(imported.body.state_unchanged,true);assert.equal(imported.body.reconciliation_required,true);
     const listed=await json(f.base,"/api/v1/admin/jobs?workflow_id=bbc-pipeline-v1",admin("GET"));assert.equal(listed.body.jobs[0].checkpoint.migration_provenance.reconciliation_required,true);assert.equal(listed.body.jobs[0].checkpoint.historical_backfill.artifacts[0].reference,`coordinator://artifacts/sha256/${sha}`);
@@ -76,7 +76,7 @@ test("historical migration token streams and registers artifacts without a worke
     const blockedWorker=await json(f.base,"/api/v1/workflows/bbc-pipeline-v1/jobs/claim",{...worker(token,"POST",{job_key:"bbc-historical-migration"}),headers:{...worker(token,"POST",{}).headers,"idempotency-key":"migration-claim"}});assert.equal(blockedWorker.body.job.job_id,job.job_id);
     const stats=await json(f.base,"/api/v1/admin/stats",admin("GET"));assert.equal(stats.body.artifact_disk_bytes,bytes.length);
     const revoked=await json(f.base,"/api/v1/migration/credential/revoke",{method:"POST",headers:{"x-coordinator-migration-token":MIGRATION}});assert.equal(revoked.body.revoked,true);
-    const afterRevoke=await fetch(`${f.base}${path}`,{method:"PUT",headers:{"x-coordinator-migration-token":MIGRATION,"content-length":String(bytes.length)},body:bytes});assert.equal(afterRevoke.status,401);
+    const afterRevoke=await fetch(`${f.base}${path}`,{method:"PUT",headers:{"x-maintenance-protocol":"2","x-coordinator-migration-token":MIGRATION,"content-length":String(bytes.length)},body:bytes});assert.equal(afterRevoke.status,401);
   }finally{await f.close();}
 });
 
@@ -89,9 +89,9 @@ test("artifact quota admits a write at exactly one GiB and rejects the next byte
     const created=await json(f.base,"/api/v1/admin/workers",{...admin("POST",identity),headers:{...admin("POST",identity).headers,"idempotency-key":"provision-quota-1g"}});const token=created.body.token as string;
     const seeded=await json(f.base,"/api/v1/workflows/bbc-pipeline-v1/jobs",{...worker(token,"POST",{jobs:[{job_key:"quota-1g-video",title:"Quota boundary"}]}),headers:{...worker(token,"POST",{}).headers,"idempotency-key":"quota-1g-seed"}});const job=seeded.body.jobs[0];
     const claim=await json(f.base,"/api/v1/workflows/bbc-pipeline-v1/jobs/claim",{...worker(token,"POST",{lease_ms:30_000}),headers:{...worker(token,"POST",{}).headers,"idempotency-key":"quota-1g-claim"}});const lease=claim.body.job;
-    const sha=createHash("sha256").update(uploadBytes).digest("hex"),put=await fetch(`${f.base}/api/v1/jobs/${job.job_id}/artifacts/${sha}/content`,{method:"PUT",headers:{authorization:`Bearer ${token}`,"x-fencing-token":String(lease.fencing_token)},body:uploadBytes});assert.equal(put.status,201);
+    const sha=createHash("sha256").update(uploadBytes).digest("hex"),put=await fetch(`${f.base}/api/v1/jobs/${job.job_id}/artifacts/${sha}/content`,{method:"PUT",headers:{"x-maintenance-protocol":"2",authorization:`Bearer ${token}`,"x-fencing-token":String(lease.fencing_token)},body:uploadBytes});assert.equal(put.status,201);
     const stats=await json(f.base,"/api/v1/admin/stats",admin("GET"));assert.equal(stats.body.artifact_disk_bytes,quota);
-    const next=Buffer.from("x"),nextHash=createHash("sha256").update(next).digest("hex"),overflow=await fetch(`${f.base}/api/v1/jobs/${job.job_id}/artifacts/${nextHash}/content`,{method:"PUT",headers:{authorization:`Bearer ${token}`,"x-fencing-token":String(lease.fencing_token)},body:next});assert.equal(overflow.status,413);
+    const next=Buffer.from("x"),nextHash=createHash("sha256").update(next).digest("hex"),overflow=await fetch(`${f.base}/api/v1/jobs/${job.job_id}/artifacts/${nextHash}/content`,{method:"PUT",headers:{"x-maintenance-protocol":"2",authorization:`Bearer ${token}`,"x-fencing-token":String(lease.fencing_token)},body:next});assert.equal(overflow.status,413);
   }finally{await f.close();}
 });
 
@@ -108,7 +108,7 @@ test("artifact garbage collection deletes only old unregistered blobs and is ide
     const seeded=await json(f.base,"/api/v1/workflows/bbc-pipeline-v1/jobs",{...worker(token,"POST",{jobs:[{job_key:"gc-video-1",title:"GC test"}]}),headers:{...worker(token,"POST",{}).headers,"idempotency-key":"gc-seed"}});const job=seeded.body.jobs[0];
     const claim=await json(f.base,"/api/v1/workflows/bbc-pipeline-v1/jobs/claim",{...worker(token,"POST",{lease_ms:30_000}),headers:{...worker(token,"POST",{}).headers,"idempotency-key":"gc-claim"}});const lease=claim.body.job;
     const referenced=Buffer.from("referenced artifact"),refHash=createHash("sha256").update(referenced).digest("hex");
-    const put=await fetch(`${f.base}/api/v1/jobs/${job.job_id}/artifacts/${refHash}/content`,{method:"PUT",headers:{authorization:`Bearer ${token}`,"x-fencing-token":String(lease.fencing_token)},body:referenced});assert.equal(put.status,201);
+    const put=await fetch(`${f.base}/api/v1/jobs/${job.job_id}/artifacts/${refHash}/content`,{method:"PUT",headers:{"x-maintenance-protocol":"2",authorization:`Bearer ${token}`,"x-fencing-token":String(lease.fencing_token)},body:referenced});assert.equal(put.status,201);
     assert.equal((await json(f.base,`/api/v1/jobs/${job.job_id}/artifacts`,worker(token,"POST",{fencing_token:lease.fencing_token,sha256:refHash,size_bytes:referenced.length,artifact_type:"test_artifact"}))).response.status,201);
     const orphan=Buffer.from("orphan blob"),orphanHash=createHash("sha256").update(orphan).digest("hex"),orphanDir=join(f.root,"artifacts",orphanHash.slice(0,2));mkdirSync(orphanDir,{recursive:true});const orphanPath=join(orphanDir,orphanHash);writeFileSync(orphanPath,orphan);const old=new Date(Date.now()-4*24*60*60_000);utimesSync(orphanPath,old,old);
     const gc=await json(f.base,"/api/v1/admin/artifacts/gc",admin("POST",{older_than_hours:72}));assert.equal(gc.response.status,200);assert.equal(gc.body.removed_count,1);assert.deepEqual(gc.body.artifacts.map((item:any)=>item.sha256),[orphanHash]);
@@ -128,7 +128,7 @@ test("HTTP API provisions identities, enforces lease fencing, hashes artifacts a
     const privateJob=await json(f.base,`/api/v1/jobs/${job.job_id}`,worker(token,"GET",undefined,{"x-fencing-token":String(job.fencing_token)}));assert.equal(privateJob.response.status,200);
     const noFence=await json(f.base,`/api/v1/jobs/${job.job_id}`,worker(token,"GET"));assert.equal(noFence.response.status,400);
     const bytes=Buffer.from("bilingual subtitle artifact"),sha=createHash("sha256").update(bytes).digest("hex");
-    const uploaded=await fetch(`${f.base}/api/v1/jobs/${job.job_id}/artifacts/${sha}/content`,{method:"PUT",headers:{authorization:`Bearer ${token}`,"x-fencing-token":String(job.fencing_token)},body:bytes});assert.equal(uploaded.status,201);
+    const uploaded=await fetch(`${f.base}/api/v1/jobs/${job.job_id}/artifacts/${sha}/content`,{method:"PUT",headers:{"x-maintenance-protocol":"2",authorization:`Bearer ${token}`,"x-fencing-token":String(job.fencing_token)},body:bytes});assert.equal(uploaded.status,201);
     const registered=await json(f.base,`/api/v1/jobs/${job.job_id}/artifacts`,worker(token,"POST",{fencing_token:job.fencing_token,sha256:sha,size_bytes:bytes.length,artifact_type:"bilingual_srt"}));assert.equal(registered.response.status,201);
     const downloaded=await fetch(`${f.base}/api/v1/jobs/${job.job_id}/artifacts/${sha}/content`,{headers:{authorization:`Bearer ${token}`,"x-fencing-token":String(job.fencing_token)}});assert.equal(downloaded.status,200);assert.equal(createHash("sha256").update(Buffer.from(await downloaded.arrayBuffer())).digest("hex"),sha);
     const denied=await json(f.base,`/api/v1/jobs/${job.job_id}/checkpoint`,worker(token,"PUT",{fencing_token:job.fencing_token,stage:"DISCOVERY",status:"PENDING"}));assert.equal(denied.response.status,409);assert.equal(denied.body.error.code,"COORDINATOR_STAGE_GATES_INCOMPLETE");
@@ -176,13 +176,25 @@ test("Coordinator maintenance durably drains claims and requires a fenced exit",
     const identity={worker_id:"worker-drain",device_id:"device-drain",runtime_id:"codepilot",session_id:"session-drain",instance_id:"instance-drain",platform:"darwin",capabilities:["bbc.pipeline"]};
     const created=await json(f.base,"/api/v1/admin/workers",{...admin("POST",identity),headers:{...admin("POST",identity).headers,"idempotency-key":"worker-drain"}}),token=created.body.token as string;
     await json(f.base,"/api/v1/workflows/bbc-pipeline-v1/jobs",{...worker(token,"POST",{jobs:[{job_key:"drain-video-1",title:"Drain test"}]}),headers:{...worker(token,"POST",{}).headers,"idempotency-key":"drain-job"}});
-    const entered=await json(f.base,"/api/v1/admin/maintenance",admin("POST",{enabled:true}));assert.equal(entered.response.status,200);assert.equal(entered.body.drained,true);
-    const blocked=await json(f.base,"/api/v1/workflows/bbc-pipeline-v1/jobs/claim",{...worker(token,"POST",{}),headers:{...worker(token,"POST",{}).headers,"idempotency-key":"drain-blocked-claim"}});assert.equal(blocked.response.status,503);
-    const wrongExit=await json(f.base,"/api/v1/admin/maintenance",admin("POST",{enabled:false,generation:"wrong"}));assert.equal(wrongExit.response.status,409);
-    const exited=await json(f.base,"/api/v1/admin/maintenance",admin("POST",{enabled:false,generation:entered.body.generation}));assert.equal(exited.response.status,200);assert.equal(exited.body.enabled,false);
+    const old=await json(f.base,"/api/v1/admin/maintenance",admin("POST",{enabled:true}));assert.equal(old.response.status,426);
+    const incompatible=await json(f.base,"/api/v1/workflows/bbc-pipeline-v1/jobs/claim",worker(token,"POST",{},{"x-maintenance-protocol":"1","idempotency-key":"old-worker-claim"}));
+    assert.equal(incompatible.response.status,426);assert.equal(incompatible.body.error.code,"UPDATE_REQUIRED");
+    const missing=worker(token,"POST",{},{"idempotency-key":"missing-protocol"});const missingHeaders=new Headers(missing.headers);missingHeaders.delete("x-maintenance-protocol");
+    assert.equal((await json(f.base,"/api/v1/workflows/bbc-pipeline-v1/jobs/claim",{...missing,headers:missingHeaders})).response.status,426);
+    const forbidden=await json(f.base,"/api/v2/maintenance/sessions",worker(token,"POST",{scope:{type:"GLOBAL",id:"GLOBAL"},operation_kind:"MANUAL",reason_code:"TEST"},{"idempotency-key":"forbidden-global"}));assert.equal(forbidden.response.status,403);
+    const begin={scope:{type:"GLOBAL",id:"GLOBAL"},operation_kind:"MANUAL",reason_code:"TEST"};
+    const op=(path:string,body:unknown,key:string)=>json(f.base,"/api/v2/maintenance/"+path,{...admin("POST",body),headers:{...admin("POST",body).headers,"idempotency-key":key}});
+    const entered=await op("sessions",begin,"maintenance-enter");assert.equal(entered.response.status,201);
+    const drained=await op("sessions/"+entered.body.session_id+"/transition",{generation:entered.body.generation,expected_state_version:1,action:"observe-drain"},"maintenance-drain");assert.equal(drained.body.state,"DRAINED");
+    const blocked=await json(f.base,"/api/v1/workflows/bbc-pipeline-v1/jobs/claim",{...worker(token,"POST",{}),headers:{...worker(token,"POST",{}).headers,"idempotency-key":"drain-blocked-claim"}});assert.equal(blocked.response.status,409);
+    const wrongExit=await op("sessions/"+entered.body.session_id+"/transition",{generation:"00000000-0000-4000-8000-000000000000",expected_state_version:2,action:"complete",evidence:{kind:"NO_SIDE_EFFECTS"}},"wrong-exit");assert.equal(wrongExit.response.status,409);
+    const exited=await op("sessions/"+entered.body.session_id+"/transition",{generation:entered.body.generation,expected_state_version:2,action:"complete",evidence:{kind:"NO_SIDE_EFFECTS"}},"correct-exit");assert.equal(exited.response.status,200);assert.equal(exited.body.state,"COMPLETED");
     const claim=await json(f.base,"/api/v1/workflows/bbc-pipeline-v1/jobs/claim",{...worker(token,"POST",{}),headers:{...worker(token,"POST",{}).headers,"idempotency-key":"drain-claim"}});assert.equal(claim.response.status,200);assert.equal(claim.body.job.lease_owner,"worker-drain");
-    const draining=await json(f.base,"/api/v1/admin/maintenance",admin("POST",{enabled:true}));assert.equal(draining.body.running_count,1);assert.equal(draining.body.drained,false);
-    const earlyExit=await json(f.base,"/api/v1/admin/maintenance",admin("POST",{enabled:false,generation:draining.body.generation}));assert.equal(earlyExit.response.status,409);
+    const draining=await op("sessions",begin,"second-enter");assert.equal(draining.response.status,201);const snapshot=await json(f.base,"/api/v2/maintenance/status",admin("GET"));assert.equal(snapshot.body.central_leases.live_jobs,1);assert.equal(snapshot.body.central_leases.drained,false);
+    const earlyExit=await op("sessions/"+draining.body.session_id+"/transition",{generation:draining.body.generation,expected_state_version:1,action:"observe-drain"},"early-exit");assert.equal(earlyExit.response.status,409);
+    const replayWhileLive=await json(f.base,"/api/v1/workflows/bbc-pipeline-v1/jobs/claim",worker(token,"POST",{},{"idempotency-key":"drain-claim"}));assert.equal(replayWhileLive.response.status,200);assert.equal(replayWhileLive.body.job.job_id,claim.body.job.job_id);
+    const released=await json(f.base,"/api/v1/jobs/"+claim.body.job.job_id+"/lease/release",worker(token,"POST",{fencing_token:claim.body.job.fencing_token}));assert.equal(released.response.status,200);
+    const staleReplay=await json(f.base,"/api/v1/workflows/bbc-pipeline-v1/jobs/claim",worker(token,"POST",{},{"idempotency-key":"drain-claim"}));assert.equal(staleReplay.response.status,409);assert.equal(staleReplay.body.error.code,"COORDINATOR_LEASE_LOST");
   }finally{await f.close();}
 });
 
@@ -244,7 +256,7 @@ test("large worker artifact streams through real Coordinator with hash verificat
     assert.equal(created.response.status,201);const token=created.body.token as string;
     const seeded=await json(f.base,"/api/v1/workflows/bbc-pipeline-v1/jobs",{...worker(token,"POST",{jobs:[{job_key:"stream-video",title:"Streaming test"}]}),headers:{...worker(token,"POST",{}).headers,"idempotency-key":"stream-seed"}});
     const job=seeded.body.jobs[0],claim=await json(f.base,"/api/v1/workflows/bbc-pipeline-v1/jobs/claim",{...worker(token,"POST",{lease_ms:300_000}),headers:{...worker(token,"POST",{}).headers,"idempotency-key":"stream-claim"}});
-    const lease=claim.body.job,headers={authorization:"Bearer "+token,"x-fencing-token":String(lease.fencing_token)};
+    const lease=claim.body.job,headers={"x-maintenance-protocol":"2",authorization:"Bearer "+token,"x-fencing-token":String(lease.fencing_token)};
     const pathFor=(sha:string)=>f.base+"/api/v1/jobs/"+job.job_id+"/artifacts/"+sha+"/content";
     const first=Buffer.alloc(128,7),firstSha=createHash("sha256").update(first).digest("hex");
     stalled=request(pathFor(firstSha),{method:"PUT",headers:{...headers,"content-length":String(first.length)}});
@@ -371,7 +383,7 @@ test("Publisher reuses the configured artifact ceiling instead of the old 20 MiB
     const rows:Array<{artifact_type:string;sha256:string;size_bytes:number;stage:string;dependency_hash:null}>=[];
     for(const [type,bytes] of [["media",Buffer.alloc(21*1024*1024,7)],["bilingual_srt",Buffer.alloc(0)],["learning_content",Buffer.from("{}")]] as const){
       const sha=createHash("sha256").update(bytes).digest("hex");
-      const put=await fetch(base+"/api/v1/jobs/"+job.job_id+"/artifacts/"+sha+"/content",{method:"PUT",headers:{authorization:"Bearer "+token,"x-fencing-token":String(job.fencing_token)},body:bytes});
+      const put=await fetch(base+"/api/v1/jobs/"+job.job_id+"/artifacts/"+sha+"/content",{method:"PUT",headers:{"x-maintenance-protocol":"2",authorization:"Bearer "+token,"x-fencing-token":String(job.fencing_token)},body:bytes});
       assert.equal(put.status,201,type);
       const reg=await json(base,"/api/v1/jobs/"+job.job_id+"/artifacts",worker(token,"POST",{fencing_token:job.fencing_token,sha256:sha,size_bytes:bytes.length,artifact_type:type}));assert.equal(reg.response.status,201,type);
       rows.push({artifact_type:type,sha256:sha,size_bytes:bytes.length,stage:job.stage,dependency_hash:null});

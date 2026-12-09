@@ -26,7 +26,7 @@ test('configuration accepts scoped adapter settings and rejects secret fields or
     { ...config, alias: 'bad alias' },
     { ...config, env: { POSTMAN_API_KEY: 'fake' } },
     { ...config, env: { CODEPILOT_GRAPH_ARGS_JSON: '{}' } },
-    { ...config, env: { CODEPILOT_GRAPH_ARGS_JSON: '["--api-key=example"]' } },
+    { ...config, env: { CODEPILOT_GRAPH_ARGS_JSON: JSON.stringify(['--api-key']) } },
     { ...config, env: { CODEPILOT_JETBRAINS_URL: 'https://example.com/mcp' } },
   ]) assert.throws(() => validateConfig(invalid));
   validateConfig({ ...config, env: { CODEPILOT_JETBRAINS_URL: 'http://127.0.0.1:64342/stream', CODEPILOT_GRAPH_ARGS_JSON: '["--ui=false"]' } });
@@ -89,7 +89,7 @@ function fixture(t, behavior = {}) {
     if (args.includes('build') && behavior.buildFails) throw new Error('build failed');
     if (args[1] === 'status') {
       statusCalls++;
-      return JSON.stringify({ process_running: true, healthy: true, ready: behavior.notReady && statusCalls > 1 ? false : true, tunnel_id: behavior.otherTunnel || tunnelId });
+      return JSON.stringify({ process_running: !(behavior.initiallyStopped && statusCalls<=2), healthy: true, ready: behavior.notReady && statusCalls > 1 ? false : true, tunnel_id: behavior.otherTunnel || tunnelId });
     }
     return '';
   };
@@ -128,7 +128,7 @@ test('reconnect builds before stopping, keeps secrets out of args/builds, and re
 });
 
 test('BBC Worker OS credential is passed only to the runtime and excluded from build environment', t => {
-  const f = fixture(t);
+  const f = fixture(t,{initiallyStopped:true});
   connectRuntime(config, {
     ...f,
     tunnel: 'mock-tunnel',

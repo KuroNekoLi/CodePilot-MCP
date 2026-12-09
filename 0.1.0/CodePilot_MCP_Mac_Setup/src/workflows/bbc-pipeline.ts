@@ -486,6 +486,13 @@ export function registerBbcPipeline(server: McpServer) {
   }, async input => {
     await requireProjectWriteAccess(input.project_id);
     if (input.action === "maintenance-enter" || input.action === "maintenance-exit" || input.action === "drain-status") {
+      const remote=remoteConfig();
+      if(remote){
+        if(input.action!=="drain-status")throw Error("UPDATE_REQUIRED_USE_CENTRAL_MAINTENANCE_V2");
+        const result=(await listRemote(remote,1)).maintenance_control;
+        if(result?.maintenance_protocol!==2)throw Error("BBC_COORDINATOR_MAINTENANCE_UNKNOWN");
+        return {content:[{type:"text" as const,text:JSON.stringify(result)}],structuredContent:result};
+      }
       const result = input.action === "drain-status" ? bbcDrainStatus() : setBbcMaintenance(input.action === "maintenance-enter", input.maintenance_generation);
       return { content: [{ type: "text" as const, text: JSON.stringify(result) }], structuredContent: result };
     }
@@ -536,8 +543,8 @@ export function registerBbcPipeline(server: McpServer) {
       }else{
         if(input.execution_eligible_jobs===undefined)throw Error("BBC_AGENT_EXECUTION_ELIGIBLE_JOBS_REQUIRED");
         const snapshot=await listRemote(coordinator,1);
-        if(!snapshot.coordinator_maintenance)throw Error("BBC_AGENT_EXECUTION_MAINTENANCE_UNKNOWN");
-        result=planParentExecution({pool:snapshot.worker_pool,maintenance:snapshot.coordinator_maintenance.enabled||bbcDrainStatus().enabled,eligibleJobs:input.execution_eligible_jobs,availableAgentLaunches:input.available_agent_launches,controllerCanExecute:input.controller_can_execute??false});
+        if(snapshot.maintenance_control?.maintenance_protocol!==2||snapshot.maintenance_control.workers.length!==1)throw Error("BBC_AGENT_EXECUTION_MAINTENANCE_UNKNOWN");
+        result=planParentExecution({pool:snapshot.worker_pool,maintenance:snapshot.maintenance_control.workers[0]!.effective_admission!=="OPEN",eligibleJobs:input.execution_eligible_jobs,availableAgentLaunches:input.available_agent_launches,controllerCanExecute:input.controller_can_execute??false});
       }
       return {content:[{type:"text" as const,text:JSON.stringify(result)}],structuredContent:result};
     }
@@ -546,13 +553,12 @@ export function registerBbcPipeline(server: McpServer) {
       const result=await listCategoriesRemote(coordinator);
       return {content:[{type:"text" as const,text:JSON.stringify(result)}],structuredContent:result};
     }
-    if (coordinator && bbcDrainStatus().enabled && ["run", "claim", "recovery-claim", "discover"].includes(input.action)) throw new Error("BBC_MAINTENANCE_DRAINING");
     if(coordinator){
       const jobId=input.coordinator_job_id,token=input.fencing_token;
       if(input.action==="configure-owner")throw new Error("BBC_COORDINATOR_PUBLISHER_OWNS_FIREBASE_CONFIGURATION");
       if(input.action==="run"){const result=await runRemote(coordinator,Math.min(input.limit,200),input.video_id,undefined,true,input.source_channel_id);const skillUrl=new URL("../../skills/bbc-news-pipeline/SKILL.md",import.meta.url);const {readFile}=await import("node:fs/promises");const skill=await readFile(skillUrl,"utf8");return {content:[{type:"text" as const,text:`${JSON.stringify(result)}\n\n${skill}`}],structuredContent:{...result,skill,agent_execution_policy:BBC_AGENT_EXECUTION_POLICY}};}
-      if(input.action==="discover"){if(bbcDrainStatus().enabled)throw new Error("BBC_MAINTENANCE_DRAINING");const result=await discoverRemote(coordinator,Math.min(input.limit,200),undefined,input.source_channel_id,dateRange);return {content:[{type:"text" as const,text:JSON.stringify(result)}],structuredContent:result};}
-      if(input.action==="status"){const result={...(await listRemote(coordinator,input.limit,input.offset)),maintenance:bbcDrainStatus(),agent_execution_policy:BBC_AGENT_EXECUTION_POLICY};return {content:[{type:"text" as const,text:JSON.stringify(result)}],structuredContent:result};}
+      if(input.action==="discover"){const result=await discoverRemote(coordinator,Math.min(input.limit,200),undefined,input.source_channel_id,dateRange);return {content:[{type:"text" as const,text:JSON.stringify(result)}],structuredContent:result};}
+      if(input.action==="status"){const result={...(await listRemote(coordinator,input.limit,input.offset)),agent_execution_policy:BBC_AGENT_EXECUTION_POLICY};return {content:[{type:"text" as const,text:JSON.stringify(result)}],structuredContent:result};}
       if(input.action==="recovery-claim"){if(!jobId||!input.recovery_expected_status)throw new Error("BBC_RECOVERY_TARGET_REQUIRED");const result=await claimRecoveryRemote(coordinator,jobId,input.recovery_expected_status);return {content:[{type:"text" as const,text:JSON.stringify(result)}],structuredContent:result};}
       if(input.action==="recover"){const result=await recoverRemote(coordinator);return {content:[{type:"text" as const,text:JSON.stringify(result)}],structuredContent:result};}
       if(input.action==="capabilities"){const result=input.capabilities?await capabilityRemote(coordinator,input.capabilities):await workerAuthorizationRemote(coordinator);return {content:[{type:"text" as const,text:JSON.stringify(result)}],structuredContent:result};}

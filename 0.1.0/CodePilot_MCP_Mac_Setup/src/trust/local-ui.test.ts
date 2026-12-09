@@ -1,7 +1,8 @@
+import { execFileSync } from "node:child_process";
 import { request as httpRequest } from "node:http";
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { mkdtemp, mkdir, rm } from "node:fs/promises";
+import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { startTrustUi } from "./local-ui.js";
@@ -302,4 +303,28 @@ test("global scope preview and one native owner authentication are required befo
   assert.equal(centralTrust.decision({project:p,domain,operation:"fixture",effect:"observe",...(domain==="postman"?{account_id:"987"}:{}),...(domain==="adapter"?{adapter:{id:"new",digest:"a".repeat(64)}}:{}),...(domain==="oracle"?{oracle:{profile_digest:"b".repeat(64),requires_database:true}}:{})}).decision,"allow");
  await send("revoke",{});
  assert.equal(centralTrust.query().grant,null);
+}));
+
+test("historical review uses local authenticated UI, redacted result, native owner and single-use decision",()=>fixture(async(ui,p,calls)=>{
+ const root=p.canonical_root,path="settings.yaml",field=["pass","word"].join(""),value=["gA9","vJ4","mQ6","pF3"].join("");
+ const git=(...args:string[])=>execFileSync("git",["-C",root,...args],{encoding:"utf8",stdio:["ignore","pipe","pipe"]}).trim();
+ git("init","-b","main");git("config","user.name","Fixture");git("config","user.email","fixture@example.test");
+ await writeFile(join(root,path),field+": "+value+"\n");git("add","--",path);git("commit","-m","fixture");
+ await writeFile(join(root,path),"enabled: true\n");
+ const before=git("status","--porcelain"),head=git("rev-parse","HEAD");
+ const post=async(route:string,input:unknown,authorized=true)=>fetch(ui.origin+"/api/secret-review/"+route,{method:"POST",headers:authorized?headers(ui):{"Content-Type":"application/json",Origin:ui.origin},body:JSON.stringify(input)});
+ const selection={project_id:p.project_id,repository_path:".",path};
+ assert.equal((await post("preview",selection,false)).status,403);
+ const preview=await post("preview",selection);assert.equal(preview.status,200);
+ const raw=await preview.text();assert.equal(raw.includes(value),false);
+ const review=JSON.parse(raw);assert.equal(review.review.review.scope,"HISTORICAL_ONLY");assert.equal(review.write_authorized,false);
+ const decision={review_id:review.review_id,disposition:"CONFIRMED_TEST_FIXTURE"};
+ const response=await post("decide",decision);assert.equal(response.status,200);
+ const receipt=await response.json() as any;assert.equal(receipt.receipt.owner_authenticated,true);assert.equal(receipt.receipt.write_authorized,false);
+ assert.equal(calls(),1);assert.equal((await post("decide",decision)).status,400);
+ assert.equal(git("status","--porcelain"),before);assert.equal(git("rev-parse","HEAD"),head);
+ const next=await (await post("preview",selection)).json() as any;
+ await writeFile(join(root,path),"enabled: false\n");
+ const changed=await post("decide",{...decision,review_id:next.review_id});
+ assert.equal(changed.status,400);assert.match(await changed.text(),/GIT_REMEDIATION_CONTENT_CHANGED/);assert.equal(calls(),1);
 }));

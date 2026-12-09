@@ -107,6 +107,18 @@
     >
   </section>
   <p id="message" role="status"></p>
+  <section>
+    <h2>Git 歷史內容安全覆核</h2>
+    <p>僅核對歷史命中；不顯示憑證原文、不授權提交。確認前請在本機檢查檔案及歷史資料。</p>
+    <label>Project ID <input id="historical-project" type="text" autocomplete="off"></label>
+    <label>Repository path <input id="historical-repo" type="text" value="." autocomplete="off"></label>
+    <label>File path <input id="historical-path" type="text" autocomplete="off"></label>
+    <button id="historical-preview">檢視遮罩診斷</button>
+    <pre id="historical-result">尚未建立覆核</pre>
+    <button id="historical-fixture" disabled>本機驗證並記錄：已確認為測試資料</button>
+    <button id="historical-security" disabled>本機驗證並記錄：需安全處置</button>
+    <button id="historical-deny" disabled>拒絕覆核</button>
+  </section>
   <script nonce="__NONCE__">
     const token =
       new URLSearchParams(location.search).get("session") ||
@@ -254,6 +266,7 @@
           .querySelectorAll("input")
           .forEach((i) => (i.disabled = i.dataset.unavailable === "true"));
         updateEnableButtons();
+        historicalButtons();
       }
     }
     $("refresh").onclick = () => act(refresh);
@@ -289,6 +302,28 @@
         });
     $("terminal").onchange = invalidate;
     $("global").onchange = invalidate;
-    void act(refresh);
+    let historicalId = "";
+    function historicalButtons(){
+      for(const id of ["historical-fixture","historical-security","historical-deny"])$(id).disabled=busy||!historicalId;
+    }
+    function invalidateHistorical(){historicalId="";historicalButtons();}
+    for(const id of ["historical-project","historical-repo","historical-path"])$(id).addEventListener("input",invalidateHistorical);
+    $("historical-preview").onclick=()=>act(async()=>{
+      invalidateHistorical();
+      const result=await api("secret-review/preview",{project_id:$("historical-project").value.trim(),repository_path:$("historical-repo").value.trim(),path:$("historical-path").value.trim()});
+      historicalId=result.review_id;
+      $("historical-result").textContent=JSON.stringify(result.review,null,2);
+      return "請核對檔案、風險和變更範圍。覆核紀錄不會解除提交限制。";
+    }).finally(historicalButtons);
+    for(const [id,disposition] of [["historical-fixture","CONFIRMED_TEST_FIXTURE"],["historical-security","CONFIRMED_REMOVAL_REQUIRES_SECURITY_REVIEW"],["historical-deny","REJECTED"]]){
+      $(id).onclick=()=>act(async()=>{
+        if(!historicalId)return;
+        const reviewId=historicalId;invalidateHistorical();
+        const result=await api("secret-review/decide",{review_id:reviewId,disposition});
+        $("historical-result").textContent=JSON.stringify(result.receipt,null,2);
+        return "覆核結果已記錄；現行 Git 寫入門檻不變。";
+      }).finally(historicalButtons);
+    }
+    void act(refresh).finally(historicalButtons);
   </script>
 </html>

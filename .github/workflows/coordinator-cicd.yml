@@ -2,7 +2,7 @@ name: Coordinator CI/CD
 on:
   pull_request:
   push:
-    branches: [main]
+    branches: [main, feat/maintenance-v2-release-candidate]
   workflow_dispatch:
     inputs:
       deploy:
@@ -60,7 +60,8 @@ jobs:
           bash scripts/coordinator-deployment-state.test.sh
           node --check scripts/deploy-coordinator-production.mjs
           npx --no-install tsc -p tsconfig.coordinator-tests.json
-          node --test --test-concurrency=1 dist/coordinator/store.test.js dist/coordinator/server.test.js dist/coordinator/bbc-client.test.js dist/coordinator/firebase-service-account.test.js dist/workflows/bbc-quality.test.js dist/workflows/bbc-firebase-sync.test.js
+          node --test --test-concurrency=1 dist/coordinator/maintenance.test.js dist/coordinator/store.test.js dist/coordinator/server.test.js dist/coordinator/bbc-client.test.js dist/coordinator/firebase-service-account.test.js dist/workflows/bbc-quality.test.js dist/workflows/bbc-firebase-sync.test.js
+          node --test scripts/maintenance-supervisor.test.mjs scripts/maintenance-recovery.test.mjs scripts/maintenance-failure-injection.test.mjs scripts/runtime-auto-update.test.mjs
           npx --no-install tsc -p tsconfig.coordinator.json
       - name: Determine whether production inputs changed
         id: plan
@@ -76,9 +77,35 @@ jobs:
           path: ${{ runner.temp }}/coordinator-deployment-receipt.json
           if-no-files-found: error
 
+  verify-runtime:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: 0.1.0/CodePilot_MCP_Mac_Setup/package-lock.json
+      - name: Verify native runtime build, launcher and automatic-update contract
+        run: |
+          npm ci
+          npm run build
+          npm run test:launcher
+          node --test --test-concurrency=1 dist/git/git.test.js dist/git/governance.test.js dist/git/authentication.test.js scripts/secret-review-precision.test.mjs dist/trust/local-ui.test.js
+          node --test scripts/runtime-auto-update.test.mjs scripts/maintenance-supervisor.test.mjs scripts/maintenance-recovery.test.mjs scripts/maintenance-failure-injection.test.mjs
+
   publish:
-    needs: verify
-    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && needs.verify.outputs.decision != 'skip'
+    needs: [verify, verify-runtime]
+    if: (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/feat/maintenance-v2-release-candidate') && github.event_name != 'pull_request' && needs.verify.outputs.decision != 'skip'
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     permissions:
@@ -106,16 +133,30 @@ jobs:
           printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
           unset GHCR_TOKEN
           bash scripts/coordinator-image-release.sh
+      - name: Record immutable release candidate
+        env:
+          CANDIDATE_IMAGE: ${{ steps.release.outputs.image }}
+          CANDIDATE_REVISION: ${{ steps.release.outputs.revision }}
+          CANDIDATE_FINGERPRINT: ${{ steps.release.outputs.fingerprint }}
+        run: |
+          node -e 'const fs=require("node:fs");const e=process.env;fs.writeFileSync(e.RUNNER_TEMP+"/coordinator-release-candidate.json",JSON.stringify({schema:1,commit:e.GITHUB_SHA,image:e.CANDIDATE_IMAGE,image_revision:e.CANDIDATE_REVISION,fingerprint:e.CANDIDATE_FINGERPRINT,run_id:e.GITHUB_RUN_ID,run_attempt:e.GITHUB_RUN_ATTEMPT,production_approved:false},null,2)+"\n")'
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: coordinator-release-candidate-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/coordinator-release-candidate.json
+          if-no-files-found: error
       - name: Clean registry session
         if: always()
         run: docker logout ghcr.io
 
   deploy:
     needs: [verify, publish]
-    if: needs.verify.outputs.decision != 'skip' && github.ref == 'refs/heads/main' && ((github.event_name == 'push' && vars.COORDINATOR_AUTO_DEPLOY == 'true') || (github.event_name == 'workflow_dispatch' && inputs.deploy))
+    if: vars.COORDINATOR_MAINTENANCE_V2_CUTOVER_COMPLETE == 'true' && needs.verify.outputs.decision != 'skip' && github.ref == 'refs/heads/main' && ((github.event_name == 'push' && vars.COORDINATOR_AUTO_DEPLOY == 'true') || (github.event_name == 'workflow_dispatch' && inputs.deploy))
     runs-on: ubuntu-24.04
     timeout-minutes: 55
     environment: coordinator-production
+    outputs:
+      verified: ${{ steps.deploy.outputs.verified }}
     concurrency:
       group: coordinator-production-deployment
       cancel-in-progress: false
@@ -166,3 +207,21 @@ jobs:
           name: coordinator-deployment-receipt-${{ github.run_attempt }}
           path: ${{ runner.temp }}/coordinator-deployment-receipt.json
           if-no-files-found: error
+
+
+  approve-runtime:
+    needs: [verify, publish, deploy]
+    if: github.ref == 'refs/heads/main' && needs.deploy.outputs.verified == 'true' && vars.CODEPILOT_RUNTIME_AUTO_UPDATE_ENABLED == 'true'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+      - name: Advance verified runtime approval ref (never force)
+        run: |
+          set -euo pipefail
+          git fetch origin main
+          [[ "$(git rev-parse origin/main)" == "$GITHUB_SHA" ]] || { echo 'Obsolete approval skipped.'; exit 0; }
+          git push origin "$GITHUB_SHA:refs/heads/runtime-approved-v2"

@@ -4,7 +4,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends python3 make g+
 COPY package.json package-lock.json ./
 RUN npm ci --ignore-scripts && npm rebuild better-sqlite3
 COPY tsconfig.json tsconfig.coordinator.json ./
-COPY src/coordinator/main.ts src/coordinator/server.ts src/coordinator/store.ts src/coordinator/bbc-retention.ts src/coordinator/bbc-job-dedup.ts src/coordinator/worker-pool.ts src/coordinator/job-key.ts src/coordinator/firebase-service-account.ts src/coordinator/backup-db.ts src/coordinator/verify-backup.ts ./src/coordinator/
+COPY src/coordinator/main.ts src/coordinator/server.ts src/coordinator/store.ts src/coordinator/maintenance.ts src/coordinator/maintenance-api.ts src/coordinator/maintenance-native-admin.ts src/coordinator/bbc-retention.ts src/coordinator/bbc-job-dedup.ts src/coordinator/worker-pool.ts src/coordinator/job-key.ts src/coordinator/firebase-service-account.ts src/coordinator/backup-db.ts src/coordinator/verify-backup.ts ./src/coordinator/
 COPY src/workflows/bbc-firebase-sync.ts src/workflows/bbc-quality.ts src/workflows/bbc-publication-limits.ts ./src/workflows/
 COPY src/storage.ts ./src/
 COPY skills/learning-content/chatgpt-learning-kit ./skills/learning-content/chatgpt-learning-kit

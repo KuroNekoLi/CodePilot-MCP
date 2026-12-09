@@ -14,7 +14,7 @@ export async function bbcPreflight(env:NodeJS.ProcessEnv=process.env, platform=p
   const checks:Check[]=[];
   const add=(name:string,ok:boolean,remediation:string,optional=false)=>checks.push({name,ok,remediation,optional});
   const guide=platform==="win32"?setupGuide:macGuide;
-  const result=(status:"READY"|"SETUP_REQUIRED"|"UPDATE_REQUIRED"|"BLOCKED",extra:Record<string,unknown>={})=>({status,platform,authority:"vps-coordinator",runtime_protocol:3,runtime_root:fileURLToPath(new URL("../../",import.meta.url)),guide,checks,next_actions:checks.filter(x=>!x.ok).map(x=>x.remediation),...extra});
+  const result=(status:"READY"|"SETUP_REQUIRED"|"UPDATE_REQUIRED"|"BLOCKED",extra:Record<string,unknown>={})=>({status,platform,authority:"vps-coordinator",runtime_protocol:4,maintenance_protocol:2,runtime_root:fileURLToPath(new URL("../../",import.meta.url)),guide,checks,next_actions:checks.filter(x=>!x.ok).map(x=>x.remediation),...extra});
   if(legacy(env))return {...result("READY"),authority:"legacy-explicit"};
   if(Number(process.versions.node.split(".")[0])<22){add("node",false,"Update Node.js to 22+ using the official installer.");return result("UPDATE_REQUIRED");}
   if(!["darwin","win32","linux"].includes(platform)){add("platform",false,"Use a supported Mac or Windows Runtime.");return result("BLOCKED");}
@@ -45,12 +45,13 @@ export async function bbcPreflight(env:NodeJS.ProcessEnv=process.env, platform=p
   try{
     const response=await request(config.baseUrl+"/readyz",{signal:AbortSignal.timeout(4000),redirect:"error"});
     if(!response.ok)throw Error();
-    const ready=await response.json() as {status?:string;schema_version?:number};
+    const ready=await response.json() as {status?:string;schema_version?:number;maintenance_protocol?:number};
     if(ready.status!=="ready"||!Number.isInteger(ready.schema_version))throw Error();
     schema=ready.schema_version!;
+    if(ready.maintenance_protocol!==2){add("schema_compatibility",false,"Update Coordinator and Worker through coordinated V2 cutover.");return result("UPDATE_REQUIRED",{schema_version:schema});}
   }catch{add("coordinator_readiness",false,"Restore the approved SSH tunnel using "+guide+"; do not fall back to Legacy.");return result("BLOCKED");}
   add("coordinator_readiness",true,"");
-  if(schema!==3){add("schema_compatibility",false,"Verify supported Coordinator schema and update the older component through the approved release process.");return result("UPDATE_REQUIRED",{schema_version:schema});}
+  if(schema!==4){add("schema_compatibility",false,"Verify supported Coordinator schema and update the older component through the approved release process.");return result("UPDATE_REQUIRED",{schema_version:schema});}
   try{
     const response=await request(config.baseUrl+"/api/v1/workers/"+encodeURIComponent(config.workerId),{headers:{authorization:"Bearer "+config.token},signal:AbortSignal.timeout(4000),redirect:"error"});
     if(!response.ok)throw Error();

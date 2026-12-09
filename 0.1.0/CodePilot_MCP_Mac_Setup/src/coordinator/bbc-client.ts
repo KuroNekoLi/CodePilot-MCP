@@ -47,7 +47,7 @@ export async function coordinatorRequest<T>(config: RemoteConfig, path: string, 
   try {
     const response = await fetch(`${config.baseUrl}/api/v1${path}`, {
       ...init, redirect: "error", signal: controller.signal,
-      headers: { authorization: `Bearer ${config.token}`, ...(config.agentSlot!==undefined?{"x-bbc-agent-slot":String(config.agentSlot)}:{}), accept: "application/json", ...(init.body ? { "content-type": "application/json" } : {}), ...(init.headers as Record<string,string> | undefined) },
+      headers: { "x-maintenance-protocol":"2", authorization: `Bearer ${config.token}`, ...(config.agentSlot!==undefined?{"x-bbc-agent-slot":String(config.agentSlot)}:{}), accept: "application/json", ...(init.body ? { "content-type": "application/json" } : {}), ...(init.headers as Record<string,string> | undefined) },
     });
     const body = await response.text();
     if (!response.ok) {
@@ -192,10 +192,10 @@ export async function listRemote(config:RemoteConfig,limit:number,offset=0) {
   if(!Number.isSafeInteger(offset)||offset<0)throw Error("BBC_COORDINATOR_OFFSET_INVALID");
   const result=await coordinatorRequest<{jobs:Array<Record<string,unknown>>;next_offset?:number|null;
     summary?:{total_count:number;matching_count:number;status_counts:Record<string,number>;pending_or_retryable:number;not_completed_or_cancelled_count:number};
-    worker_pool?:WorkerPoolSnapshot;coordinator_maintenance?:{enabled:boolean;generation:string};bbc_batch?:Record<string,unknown>;discovery_policy?:{version:number;retention_days:number;date_range_version?:number};youtube_pipeline_version?:number;source_counts?:Array<{channel_id:string|null;status:string;count:number}>}>(config,`/workflows/${WORKFLOW_ID}/jobs?limit=${pageSize}&offset=${offset}`);
+    worker_pool?:WorkerPoolSnapshot;maintenance_control?:{maintenance_protocol:number;global:{admission:string};workers:Array<{device_id:string;effective_admission:string}>};coordinator_maintenance?:{enabled:boolean;generation:string};bbc_batch?:Record<string,unknown>;discovery_policy?:{version:number;retention_days:number;date_range_version?:number};youtube_pipeline_version?:number;source_counts?:Array<{channel_id:string|null;status:string;count:number}>}>(config,`/workflows/${WORKFLOW_ID}/jobs?limit=${pageSize}&offset=${offset}`);
   return {jobs:result.jobs,offset,limit:pageSize,next_offset:result.next_offset!==undefined?result.next_offset:result.jobs.length===pageSize?offset+pageSize:null,
     summary:result.summary??null,summary_authority:result.summary?"coordinator-snapshot":"unavailable",
-    worker_pool:result.worker_pool??null,coordinator_maintenance:result.coordinator_maintenance??null,bbc_batch:result.bbc_batch??null,discovery_policy:result.discovery_policy??null,youtube_pipeline_version:result.youtube_pipeline_version??null,source_counts:result.source_counts??null,channels:YOUTUBE_CHANNELS,authority:"vps-coordinator"};
+    worker_pool:result.worker_pool??null,maintenance_control:result.maintenance_control??null,coordinator_maintenance:result.coordinator_maintenance??null,bbc_batch:result.bbc_batch??null,discovery_policy:result.discovery_policy??null,youtube_pipeline_version:result.youtube_pipeline_version??null,source_counts:result.source_counts??null,channels:YOUTUBE_CHANNELS,authority:"vps-coordinator"};
 }
 export async function getRemoteJob(config:RemoteConfig,jobId:string,fencingToken:number) {
   return coordinatorRequest<{job:Record<string,unknown>;publication_limits?:{artifact_bytes:number;media_bytes:number;small_bytes:number;title_chars:number;publisher_configured:boolean}}>(config,`/jobs/${encodeURIComponent(jobId)}`,{headers:{"x-fencing-token":String(fencingToken)}});
@@ -267,7 +267,7 @@ export async function uploadArtifactRemote(config:RemoteConfig,input:{jobId:stri
   if(size!==stat.size)throw new Error("BBC_COORDINATOR_ARTIFACT_FILE_CHANGED");
   const sha256=hash.digest("hex");
   if(input.expectedSha256!==undefined&&input.expectedSha256!==sha256)throw Error("BBC_COORDINATOR_ARTIFACT_HASH_MISMATCH");
-  const response=await fetch(`${config.baseUrl}/api/v1/jobs/${encodeURIComponent(input.jobId)}/artifacts/${sha256}/content`,{method:"PUT",headers:{authorization:`Bearer ${config.token}`,...(config.agentSlot!==undefined?{"x-bbc-agent-slot":String(config.agentSlot)}:{}),"x-fencing-token":String(input.fencingToken),"content-type":"application/octet-stream","content-length":String(size)},body:Readable.toWeb(createReadStream(realTarget)),duplex:"half",signal:AbortSignal.timeout(300_000),redirect:"error"} as RequestInit);
+  const response=await fetch(`${config.baseUrl}/api/v1/jobs/${encodeURIComponent(input.jobId)}/artifacts/${sha256}/content`,{method:"PUT",headers:{"x-maintenance-protocol":"2",authorization:`Bearer ${config.token}`,...(config.agentSlot!==undefined?{"x-bbc-agent-slot":String(config.agentSlot)}:{}),"x-fencing-token":String(input.fencingToken),"content-type":"application/octet-stream","content-length":String(size)},body:Readable.toWeb(createReadStream(realTarget)),duplex:"half",signal:AbortSignal.timeout(300_000),redirect:"error"} as RequestInit);
   if(!response.ok)throw new Error(`BBC_COORDINATOR_ARTIFACT_UPLOAD_${response.status}`);
   return coordinatorRequest(config,`/jobs/${encodeURIComponent(input.jobId)}/artifacts`,{method:"POST",body:JSON.stringify({fencing_token:input.fencingToken,sha256,size_bytes:size,artifact_type:input.artifactType,...(input.schemaVersion?{schema_version:input.schemaVersion}:{}),...(input.validatorVersion?{validator_version:input.validatorVersion}:{}),...(input.dependencyHash?{dependency_hash:input.dependencyHash}:{})})});
 }
@@ -275,7 +275,7 @@ export async function downloadArtifactRemote(config:RemoteConfig,jobId:string,fe
   if(!/^[a-f0-9]{64}$/.test(sha256))throw new Error("BBC_COORDINATOR_ARTIFACT_HASH_INVALID");
   const root=resolveBbcArtifactRoot(),folder=join(root,sha256.slice(0,2)),target=join(folder,sha256);
   mkdirSync(folder,{recursive:true,mode:0o700});
-  const response=await fetch(`${config.baseUrl}/api/v1/jobs/${encodeURIComponent(jobId)}/artifacts/${sha256}/content`,{headers:{authorization:`Bearer ${config.token}`,...(config.agentSlot!==undefined?{"x-bbc-agent-slot":String(config.agentSlot)}:{}),"x-fencing-token":String(fencingToken)}});
+  const response=await fetch(`${config.baseUrl}/api/v1/jobs/${encodeURIComponent(jobId)}/artifacts/${sha256}/content`,{headers:{"x-maintenance-protocol":"2",authorization:`Bearer ${config.token}`,...(config.agentSlot!==undefined?{"x-bbc-agent-slot":String(config.agentSlot)}:{}),"x-fencing-token":String(fencingToken)}});
   if(!response.ok)throw new Error(`BBC_COORDINATOR_ARTIFACT_DOWNLOAD_${response.status}`);
   if(!response.body)throw new Error("BBC_COORDINATOR_ARTIFACT_DOWNLOAD_BODY_MISSING");
   const temporary=`${target}.${process.pid}.tmp`,hash=createHash("sha256");let size=0;

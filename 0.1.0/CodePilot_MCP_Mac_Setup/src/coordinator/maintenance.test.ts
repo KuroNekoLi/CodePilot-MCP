@@ -1,0 +1,111 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import {mkdtempSync,rmSync} from "node:fs";
+import {tmpdir} from "node:os";
+import {join} from "node:path";
+import {ADMIN,beginMaintenance,drainCounts,effectiveSession,maintenanceHeartbeat,maintenanceStatus,transitionMaintenance,type Principal,type Session} from "./maintenance.js";
+import {maintenanceRoute} from "./maintenance-api.js";
+import {beginBbcDiscoverySweep,claimNextJob,claimPublication,createJobs,finishBbcDiscoverySweep,issueWorker,openCoordinatorDatabase,registerWorkflow,releaseLease,renewLease} from "./store.js";
+import {BBC_COORDINATOR_WORKFLOW} from "./bbc-client.js";
+const N=Date.now();
+const worker=(id:string):Principal=>({type:"WORKER",id});
+const manual=(id="GLOBAL")=>({scope:{type:id==="GLOBAL"?"GLOBAL" as const:"WORKER" as const,id},operation_kind:"MANUAL" as const,reason_code:"TEST"});
+const flow="other-workflow";
+function fixture(){
+ const root=mkdtempSync(join(tmpdir(),"maintenance-v2-")),path=join(root,"db.sqlite3"),db=openCoordinatorDatabase(path);
+ registerWorkflow(db,{workflow_id:flow,version:"1",stages:[{id:"DISCOVERY"}]},N);
+ registerWorkflow(db,BBC_COORDINATOR_WORKFLOW,N);
+ for(const [worker_id,device_id] of [["mac","device-a"],["alias","device-a"],["win","device-b"]] as const)issueWorker(db,{worker_id,device_id,runtime_id:"runtime",session_id:"session",instance_id:worker_id,platform:worker_id==="win"?"win32":"darwin",capabilities:["bbc.pipeline","workflow.other-workflow"]},N);
+ return {db,path,close(){if(db.open)db.close();rmSync(root,{recursive:true,force:true});}};
+}
+function step(db:ReturnType<typeof openCoordinatorDatabase>,actor:Principal,s:Session,action:Parameters<typeof transitionMaintenance>[3]["action"],now=N+1){
+ return transitionMaintenance(db,actor,s.session_id,{generation:s.generation,expected_state_version:s.state_version,action,...(action==="complete"||action==="cancel"?{evidence:{kind:"NO_SIDE_EFFECTS" as const}}:{})},now);
+}
+test("device scope drains all aliases but not another device or server publisher",()=>{
+ const f=fixture();try{
+ const a=worker("mac"),b=worker("win");
+ createJobs(f.db,flow,[{job_key:"job-1",title:"first"},{job_key:"job-2",title:"second"}],N);
+ const job=claimNextJob(f.db,"alias",flow,30_000,N,"job-1")!;
+ const s=beginMaintenance(f.db,a,manual("device-a"),N+1);
+ assert.equal(effectiveSession(f.db,"alias")?.session_id,s.session_id);
+ assert.equal(effectiveSession(f.db),undefined);
+ assert.throws(()=>claimNextJob(f.db,"mac",flow,30_000,N+2),/MAINTENANCE_DRAINING/);
+ assert.throws(()=>claimNextJob(f.db,"alias",flow,30_000,N+2),/MAINTENANCE_DRAINING/);
+ assert.throws(()=>beginBbcDiscoverySweep(f.db,"alias",1,N+2),/MAINTENANCE_DRAINING/);
+ assert.throws(()=>createJobs(f.db,flow,[{job_key:"bare",title:"bare"}],N+2,undefined,true,undefined,"alias"),/MAINTENANCE_DRAINING/);
+ assert.equal(claimNextJob(f.db,"win",flow,30_000,N+2,"job-2")?.job_key,"job-2");
+ assert.equal(drainCounts(f.db,s.scope_type==="WORKER"?{type:"WORKER",id:s.scope_id}:{type:"GLOBAL",id:"GLOBAL"},N+2).live_jobs,1);
+ assert.throws(()=>step(f.db,a,s,"observe-drain",N+2),/NOT_DRAINED/);
+ renewLease(f.db,job.job_id,{worker_id:"alias",fencing_token:job.fencing_token},30_000,N+3);
+ releaseLease(f.db,job.job_id,{worker_id:"alias",fencing_token:job.fencing_token},N+4);
+ const drained=step(f.db,a,s,"observe-drain",N+5);
+ assert.equal(step(f.db,a,drained,"complete",N+6).state,"COMPLETED");
+ assert.equal(maintenanceStatus(f.db,b,N+7).workers.length,1);
+ assert.equal(effectiveSession(f.db,"alias"),undefined);
+ }finally{f.close();}
+});
+test("global gate drains discovery and permits only preexisting valid sweep",()=>{
+ const f=fixture();try{
+ const sweep=beginBbcDiscoverySweep(f.db,"mac",1,N);assert.ok(sweep.acquired&&sweep.sweep_id);
+ const s=beginMaintenance(f.db,ADMIN,manual(),N+1);
+ assert.equal(claimPublication(f.db,"publisher",N+2),null);
+ assert.throws(()=>beginBbcDiscoverySweep(f.db,"win",1,N+2),/MAINTENANCE_DRAINING/);
+ assert.throws(()=>step(f.db,ADMIN,s,"observe-drain",N+2),/NOT_DRAINED/);
+ const owner={sweep_id:sweep.sweep_id!,worker_id:"mac",agent_slot:1};
+ createJobs(f.db,BBC_COORDINATOR_WORKFLOW.workflow_id,[{job_key:"abcdefghijk",title:"verified sweep",checkpoint:{published_at:new Date(N).toISOString()}}],N+3,owner,true,undefined,"mac");
+ finishBbcDiscoverySweep(f.db,"mac",1,sweep.sweep_id!,false,N+4);
+ const d=step(f.db,ADMIN,s,"observe-drain",N+5);
+ assert.equal(step(f.db,ADMIN,d,"complete",N+6).state,"COMPLETED");
+ }finally{f.close();}
+});
+test("scope conflicts, principals, state versions and idempotency are fenced",()=>{
+ const f=fixture();try{
+ const a=worker("mac"),b=worker("win");
+ assert.throws(()=>beginMaintenance(f.db,a,manual(),N),/FORBIDDEN/);
+ assert.throws(()=>beginMaintenance(f.db,a,manual("device-b"),N),/FORBIDDEN/);
+ const prefix="/api/v2/maintenance/sessions",payload=manual("device-a");
+ const r=maintenanceRoute(f.db,a,"POST",prefix,payload,"once",N).body as Session;
+ assert.equal((maintenanceRoute(f.db,a,"POST",prefix,payload,"once",N+1).body as Session).session_id,r.session_id);
+ assert.throws(()=>maintenanceRoute(f.db,a,"POST",prefix,{...payload,reason_code:"OTHER"},"once",N+2),/IDEMPOTENCY_CONFLICT/);
+ assert.throws(()=>beginMaintenance(f.db,worker("alias"),payload,N+2),/SCOPE_CONFLICT/);
+ const other=beginMaintenance(f.db,b,manual("device-b"),N+2);
+ assert.throws(()=>beginMaintenance(f.db,ADMIN,manual(),N+3),/SCOPE_CONFLICT/);
+ assert.throws(()=>step(f.db,worker("alias"),r,"cancel",N+3),/OWNER_MISMATCH/);
+ assert.throws(()=>step(f.db,b,r,"cancel",N+3),/FORBIDDEN/);
+ assert.throws(()=>transitionMaintenance(f.db,a,r.session_id,{generation:"wrong",expected_state_version:1,action:"observe-drain"},N+3),/GENERATION_MISMATCH/);
+ const d=step(f.db,a,r,"observe-drain",N+4);
+ assert.throws(()=>step(f.db,a,r,"complete",N+5),/STATE_VERSION_MISMATCH/);
+ assert.equal(step(f.db,a,d,"complete",N+5).state,"COMPLETED");
+ assert.equal(effectiveSession(f.db,"win")?.session_id,other.session_id);
+ assert.throws(()=>maintenanceRoute(f.db,a,"POST",prefix+"/"+other.session_id+"/takeover",{},"takeover",N+6),/FORBIDDEN/);
+ }finally{f.close();}
+});
+test("expired jobs do not block drain; stale owner and unverified deployment cannot unlock",()=>{
+ const f=fixture();try{
+ createJobs(f.db,flow,[{job_key:"old",title:"old"}],N);
+ claimNextJob(f.db,"mac",flow,30_000,N,"old");
+ const s=beginMaintenance(f.db,ADMIN,{...manual(),operation_kind:"DEPLOY",deployment_id:"deploy-1",target_revision:"a".repeat(40),previous_revision:"b".repeat(40)},N+31_000);
+ const c=drainCounts(f.db,{type:"GLOBAL",id:"GLOBAL"},N+31_001);assert.equal(c.expired_jobs,1);assert.equal(c.live_jobs,0);
+ const d=step(f.db,ADMIN,s,"observe-drain",N+31_002);
+ assert.throws(()=>step(f.db,ADMIN,d,"complete",N+31_003),/EVIDENCE_UNAVAILABLE/);
+ assert.throws(()=>step(f.db,ADMIN,d,"begin-deploy",N+31_003),/EVIDENCE_REQUIRED/);
+ assert.throws(()=>maintenanceHeartbeat(f.db,ADMIN,d.session_id,d.generation,d.state_version,N+152_000),/RECOVERY_REQUIRED/);
+ assert.equal(effectiveSession(f.db)?.session_id,s.session_id);
+ }finally{f.close();}
+});
+test("v3 migration preserves jobs and imports closed admission; reopen is idempotent",()=>{
+ const f=fixture();try{
+ const created=createJobs(f.db,flow,[{job_key:"preserve",title:"preserve",checkpoint:{saved:true}}],N).jobs[0]!;
+ f.db.exec("DROP TABLE maintenance_sessions; CREATE TABLE coordinator_maintenance(id INTEGER PRIMARY KEY,enabled INTEGER,generation TEXT,updated_at_ms INTEGER); INSERT INTO coordinator_maintenance VALUES(1,1,'legacy-generation',1)");
+ f.db.pragma("user_version=3");f.db.close();
+ const migrated=openCoordinatorDatabase(f.path);try{
+ assert.equal(migrated.pragma("user_version",{simple:true}),4);
+ const s=effectiveSession(migrated)!;assert.equal(s.state,"RECOVERY_REQUIRED");assert.match(s.evidence_json??"",/legacy-generation/);
+ assert.equal((migrated.prepare("SELECT checkpoint_json FROM coordinator_jobs WHERE job_id=?").get(created.job_id) as {checkpoint_json:string}).checkpoint_json,JSON.stringify({saved:true}));
+ assert.equal(migrated.prepare("SELECT 1 FROM sqlite_master WHERE name='coordinator_maintenance'").get(),undefined);
+ assert.equal(migrated.pragma("integrity_check",{simple:true}),"ok");
+ assert.throws(()=>claimNextJob(migrated,"mac",flow,30_000,N),/MAINTENANCE_DRAINING/);
+ const second=openCoordinatorDatabase(f.path);try{assert.equal(effectiveSession(second)?.session_id,s.session_id);}finally{second.close();}
+ }finally{migrated.close();}
+ }finally{f.close();}
+});

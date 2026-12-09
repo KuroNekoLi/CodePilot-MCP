@@ -1,4 +1,6 @@
+import { verifyAutoInvocation, saveAutoPin } from "./runtime-auto-update.mjs";
 import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { readWorkerJournal, superviseWorkerRelease, runInstaller, updateWindowsPin, superviseCutoverWorker, ownerAdminRequest } from './worker-native-deployment.mjs';
 import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, resolve, win32, posix } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -175,7 +177,7 @@ export function mcpCommand(nodePath = process.execPath, scriptPath = fileURLToPa
   return `${quote(nodePath)} ${quote(scriptPath)} start`;
 }
 
-export function connectRuntime(config, { tunnel, npm, root = projectRoot, env = process.env, execute = run, getKey = loadKey, getWorkerKey = () => keyAction('load', config, 'bbc-worker'), bbcDrainGeneration, releaseLifecycle, initialMacConnect = false } = {}) {
+export function connectRuntime(config, { tunnel, npm, root = projectRoot, env = process.env, execute = run, getKey = loadKey, getWorkerKey = () => keyAction('load', config, 'bbc-worker'), bbcDrainGeneration, releaseLifecycle, v2Lifecycle, initialMacConnect = false } = {}) {
   validateConfig(config);
   if (releaseLifecycle && !bbcDrainGeneration) throw new Error('RELEASE_REQUIRES_BBC_DRAIN');
   let key = getKey(config);
@@ -196,6 +198,9 @@ export function connectRuntime(config, { tunnel, npm, root = projectRoot, env = 
       if (supportsAppServer(join(bundledDir, 'codex'))) childEnv.PATH = `${bundledDir}:${childEnv.PATH || ''}`;
     }
   }
+  const centralConfigured = Boolean(childEnv.BBC_WORKFLOW_COORDINATOR_URL || childEnv.BBC_WORKFLOW_REQUIRE_COORDINATOR === '1');
+  if (centralConfigured && (releaseLifecycle || bbcDrainGeneration)) throw Error('UPDATE_REQUIRED_USE_NATIVE_V2');
+  const guardedInitial = initialMacConnect || centralConfigured && !v2Lifecycle;
   const buildEnv = { ...childEnv };
   delete buildEnv.POSTMAN_API_KEY;
   delete buildEnv.BBC_WORKFLOW_WORKER_TOKEN;
@@ -209,10 +214,10 @@ export function connectRuntime(config, { tunnel, npm, root = projectRoot, env = 
   };
   try {
     let status;
-    if (releaseLifecycle || initialMacConnect) { status = readStatus(); assertKnownStatus(status); }
-    if (initialMacConnect && status.process_running) {
+    if (releaseLifecycle || v2Lifecycle || guardedInitial) { status = readStatus(); assertKnownStatus(status); }
+    if (guardedInitial && status.process_running) {
       if (releaseTargetMatches(status, config.tunnelId, alias, target)) { console.log(JSON.stringify({release_cutover:'already_current'})); return; }
-      throw new Error('MAC_CONNECT_REQUIRES_GUARDED_UPDATE: a runtime is already running.');
+      throw new Error('CONNECT_REQUIRES_GUARDED_UPDATE: a runtime is already running.');
     }
     const sameRunningTarget = releaseLifecycle && status.process_running && status.process?.target_kind === 'command' && status.process.target_value === target;
     if (!sameRunningTarget) {
@@ -230,13 +235,24 @@ export function connectRuntime(config, { tunnel, npm, root = projectRoot, env = 
     // Oracle is optional; configured hosts must pass dependency preflight before any stop/reservation.
     execute(process.execPath, [join(root, 'scripts', 'setup-oracle.mjs'), '--if-configured'], { cwd: root, env: buildEnv });
     try { status = readStatus(); } catch { status = null; }
-    if (initialMacConnect) {
+    if (guardedInitial) {
       assertKnownStatus(status);
-      if (status.process_running) throw new Error('MAC_CONNECT_REQUIRES_GUARDED_UPDATE: a runtime is already running.');
+      if (status.process_running) throw new Error('CONNECT_REQUIRES_GUARDED_UPDATE: a runtime is already running.');
     }
     if (status?.process_running === true && status.tunnel_id && status.tunnel_id !== config.tunnelId) throw new Error('The alias is connected to another Tunnel. Choose a separate alias in config.json.');
     const coordinatorEnv = {...childEnv};
     delete coordinatorEnv.POSTMAN_API_KEY;
+    if (v2Lifecycle) {
+      assertKnownStatus(status);
+      if (v2Lifecycle.cutoverStopped ? status.process_running!==false : !releaseTargetMatches(status, config.tunnelId, alias, v2Lifecycle.previousTarget)) throw Error('NATIVE_DEPLOYMENT_PREVIOUS_TARGET_UNVERIFIED');
+      v2Lifecycle.assertBeforeSwitch(coordinatorEnv);
+      if(process.platform==='darwin'){
+        cleanupLegacyReleaseJobs({home:homedir(),uid:process.getuid()});
+        status=readStatus();
+        if(v2Lifecycle.cutoverStopped ? status.process_running!==false : !releaseTargetMatches(status,config.tunnelId,alias,v2Lifecycle.previousTarget))throw Error('NATIVE_DEPLOYMENT_PREVIOUS_TARGET_UNVERIFIED');
+        v2Lifecycle.assertBeforeSwitch(coordinatorEnv);
+      }
+    }
     if (releaseLifecycle) execute(process.execPath,[join(root,'scripts','bbc-release-drain-check.mjs')],{env:coordinatorEnv});
     let reservation;
     if (bbcDrainGeneration) {
@@ -267,7 +283,7 @@ export function connectRuntime(config, { tunnel, npm, root = projectRoot, env = 
     const ready = JSON.parse(raw);
     console.log(raw);
     if (![ready.process_running, ready.healthy, ready.ready].every(v => v === true)) throw new Error('Runtime started but is not ready. Inspect tunnel-client status before connecting ChatGPT.');
-    if (releaseLifecycle && !releaseTargetMatches(ready, config.tunnelId, alias, target)) throw new Error('RELEASE_TARGET_UNVERIFIED: retaining BBC deployment reservation.');
+    if ((releaseLifecycle || v2Lifecycle) && !releaseTargetMatches(ready, config.tunnelId, alias, target)) throw new Error('RELEASE_TARGET_UNVERIFIED: retaining BBC deployment reservation.');
     if (reservation) execute(process.execPath,[join(root,'scripts','bbc-drain-control.mjs'),'release',bbcDrainGeneration,reservation.deployment_id],{env:buildEnv});
   } finally {
     delete childEnv.CONTROL_PLANE_API_KEY;
@@ -313,10 +329,73 @@ export async function main(args = process.argv.slice(2)) {
   const [action = 'help', ...rest] = args;
   if (action === 'setup') return setup(paths, rest);
   if (['help', '--help', '-h'].includes(action)) {
-    console.log('CodePilot Windows/macOS launcher\nsetup [--tunnel-id ID] | key [postman|bbc-worker] | connect | update [--bbc-drain-generation UUID] | update-status | update-handoff --bbc-drain-generation UUID | status | stop | doctor | start | cli [...args]\nSecrets are accepted only through local hidden prompts or process environment.');
+    console.log('CodePilot Windows/macOS launcher\nsetup [--tunnel-id ID] | key [postman|bbc-worker] | connect | update-v2 --previous-root ABSOLUTE_PATH | cutover-v2-install --previous-root ABSOLUTE_PATH --session UUID --generation UUID | update-status | status | stop | doctor | start | cli [...args]\nSecrets are accepted only through local hidden prompts or process environment.');
+    return;
+  }
+  if(action==='cutover-v2-install'){
+    if(!['darwin','win32'].includes(process.platform)||!process.stdin.isTTY||!process.stdout.isTTY||rest.length!==6||rest[0]!=='--previous-root'||!isAbsolute(rest[1])||rest[2]!=='--session'||rest[4]!=='--generation'||![rest[3],rest[5]].every(v=>/^[a-f0-9-]{36}$/.test(v)))throw Error('Usage (independent owner terminal): cutover-v2-install --previous-root ABSOLUTE_PATH --session UUID --generation UUID');
+    const config=loadConfig(paths),root=realpathSync(projectRoot),previousRoot=realpathSync(rest[1]);
+    const gitSha=directory=>assertImmutableRelease(directory,args=>run('git',args,{cwd:directory,capture:true}));
+    const targetRevision=gitSha(root),previousRevision=gitSha(previousRoot),sessionId=rest[3],generation=rest[5];
+    const tunnel=findTunnel(config),npm=findNpm(),alias=config.alias||paths.alias,guard=join(root,'scripts','worker-deployment-guard.mjs');
+    const target=mcpCommand(process.execPath,join(root,'scripts','codepilot.mjs'));
+    const workerEnv=runtimeEnvironment(config);
+    if(!workerEnv.BBC_WORKFLOW_WORKER_TOKEN)workerEnv.BBC_WORKFLOW_WORKER_TOKEN=keyAction('load',config,'bbc-worker');
+    if(!existsSync(join(root,'dist','index.js')))throw Error('NATIVE_DEPLOYMENT_STAGE_BUILD_FIRST');
+    const readCentral=()=>JSON.parse(run(process.execPath,[guard,'status'],{capture:true,timeout:25000,env:workerEnv}));
+    const request=ownerAdminRequest();
+    const status=()=>JSON.parse(run(tunnel,['runtimes','status',alias,'--json'],{capture:true,timeout:15000}));
+    const evidence=await superviseCutoverWorker({configDir:paths.configDir,sessionId,generation,targetRevision,previousRevision,readCentral,
+      readAdmin:()=>request({method:'GET',path:'/api/v2/maintenance/status'}),
+      observeStopped:()=>status().process_running===false,
+      install:({deviceId})=>connectRuntime(config,{tunnel,npm,root,v2Lifecycle:{cutoverStopped:true,assertBeforeSwitch:workerEnv=>run(process.execPath,[guard,'cutover',sessionId,generation,deviceId],{capture:true,timeout:25000,env:workerEnv})}}),
+      observeTarget:()=>({revision:releaseTargetMatches(status(),config.tunnelId,alias,target)&&gitSha(root)===targetRevision?targetRevision:null,health_ready:true}),
+      savePin:()=>{if(process.platform==='win32')updateWindowsPin(paths.configDir,root,previousRevision,targetRevision);saveAutoPin(paths.configDir,previousRevision,targetRevision);}
+    });
+    console.log(JSON.stringify({global_maintenance_released:false,evidence}));
+    return;
+  }
+  if (action === 'update-v2' || action === 'update-v2-install' || action === 'update-v2-auto') {
+    if (!['darwin','win32'].includes(process.platform) || rest.length!==2 || rest[0]!=='--previous-root' || !isAbsolute(rest[1])) throw Error('Usage: update-v2 --previous-root ABSOLUTE_IMMUTABLE_RELEASE_PATH');
+    const config=loadConfig(paths), root=realpathSync(projectRoot), previousRoot=realpathSync(rest[1]);
+    const gitSha=directory=>assertImmutableRelease(directory,a=>run('git',a,{cwd:directory,capture:true}));
+    const targetRevision=gitSha(root), previousRevision=gitSha(previousRoot);
+    if (targetRevision===previousRevision) throw Error('NATIVE_DEPLOYMENT_SAME_REVISION');
+    const tunnel=findTunnel(config), npm=findNpm(), alias=config.alias||paths.alias;
+    const previousTarget=mcpCommand(process.execPath,join(previousRoot,'scripts','codepilot.mjs'));
+    const target=mcpCommand(process.execPath,join(root,'scripts','codepilot.mjs'));
+    const guard=join(root,'scripts','worker-deployment-guard.mjs');
+    const status=()=>JSON.parse(run(tunnel,['runtimes','status',alias,'--json'],{capture:true,timeout:15000}));
+    if(action==='update-v2-install'){
+      const j=readWorkerJournal(paths.configDir);
+      if(j.session.target_revision!==targetRevision||j.session.previous_revision!==previousRevision)throw Error('NATIVE_DEPLOYMENT_TARGET_UNVERIFIED');
+      // Exclusive, durable one-shot installer claim. A failed attempt requires recovery.
+      writeFileSync(join(paths.configDir,'install-'+j.session.deployment_id+'.receipt'),JSON.stringify({session_id:j.session.session_id,generation:j.session.generation,revision:targetRevision}),{flag:'wx',mode:0o600});
+      return connectRuntime(config,{tunnel,npm,root,v2Lifecycle:{previousTarget,assertBeforeSwitch:workerEnv=>run(process.execPath,[guard,'verify',paths.configDir,targetRevision],{capture:true,timeout:25000,env:workerEnv})}});
+    }
+    if(action==='update-v2-auto'){
+      const approved=verifyAutoInvocation(paths.configDir,root,previousRoot,targetRevision,previousRevision);
+      if(process.env.CODEPILOT_RELEASE_DRAIN_SSH_TARGET!==approved.ssh_target||process.env.CODEPILOT_RELEASE_DRAIN_SSH_IDENTITY!==approved.ssh_identity)throw Error('AUTO_UPDATE_OWNER_CONFIG_MISMATCH');
+    }else if(!process.stdin.isTTY||!process.stdout.isTTY)throw Error('NATIVE_DEPLOYMENT_REQUIRES_INDEPENDENT_OWNER_TERMINAL');
+    const workerEnv=runtimeEnvironment(config);
+    if(!workerEnv.BBC_WORKFLOW_WORKER_TOKEN)workerEnv.BBC_WORKFLOW_WORKER_TOKEN=keyAction('load',config,'bbc-worker');
+    if(!existsSync(join(root,'dist','index.js')))throw Error('NATIVE_DEPLOYMENT_STAGE_BUILD_FIRST');
+    const readCentral=()=>JSON.parse(run(process.execPath,[guard,'status'],{capture:true,timeout:25000,env:workerEnv}));
+    const installEnv={...process.env};
+    delete installEnv.CODEPILOT_RELEASE_DRAIN_SSH_TARGET;
+    delete installEnv.CODEPILOT_RELEASE_DRAIN_SSH_IDENTITY;
+    const s=await superviseWorkerRelease({configDir:paths.configDir,root,previousRevision,targetRevision,readCentral,
+      observePrevious:()=>({revision:releaseTargetMatches(status(),config.tunnelId,alias,previousTarget)&&gitSha(previousRoot)===previousRevision?previousRevision:null,lock_held:true}),
+      install:()=>runInstaller(join(root,'scripts','codepilot.mjs'),previousRoot,installEnv),
+      observeTarget:()=>({revision:releaseTargetMatches(status(),config.tunnelId,alias,target)&&gitSha(root)===targetRevision?targetRevision:null,lock_held:true,health_ready:true}),
+      savePin:()=>{if(process.platform==='win32')updateWindowsPin(paths.configDir,root,previousRevision,targetRevision);saveAutoPin(paths.configDir,previousRevision,targetRevision);}
+    });
+    console.log(JSON.stringify({state:s.state,session_id:s.session_id,target_revision:s.target_revision}));
     return;
   }
   if (action === 'update-handoff') {
+    const oldConfig=runtimeEnvironment(loadConfig(paths,false));
+    if(oldConfig.BBC_WORKFLOW_COORDINATOR_URL||oldConfig.BBC_WORKFLOW_REQUIRE_COORDINATOR==='1')throw Error('UPDATE_REQUIRED_USE_NATIVE_V2');
     if (process.platform !== 'darwin' || rest.length !== 2 || rest[0] !== '--bbc-drain-generation')
       throw Error('Usage (macOS): update-handoff --bbc-drain-generation UUID');
     const root = realpathSync(projectRoot);
@@ -325,8 +404,10 @@ export async function main(args = process.argv.slice(2)) {
     return;
   }
   if (action === 'update-status') {
-    if (process.platform !== 'darwin' || rest.length) throw new Error('Usage (macOS): update-status');
-    console.log(JSON.stringify(readReleaseReceipt(paths.configDir), null, 2));
+    if (rest.length) throw new Error('Usage: update-status');
+    const journalPath=join(paths.configDir,'maintenance-deployment-v2.json');
+    const journal=existsSync(journalPath)?JSON.parse(readFileSync(journalPath,'utf8')):null;
+    console.log(JSON.stringify({authority:'native-host-observation',journal,lock_present:existsSync(join(paths.configDir,'release-cutover.lock')),legacy_receipt:journal?null:readReleaseReceipt(paths.configDir)},null,2));
     return;
   }
   if (!['key', 'connect', 'update', 'status', 'stop', 'doctor', 'start', 'cli'].includes(action)) throw new Error('Unknown command. Use --help.');
@@ -358,6 +439,7 @@ export async function main(args = process.argv.slice(2)) {
   }
   const tunnel = findTunnel(config);
   if (action === 'status' || action === 'stop') return run(tunnel, ['runtimes', action, config.alias || paths.alias, ...(action === 'status' ? ['--json'] : [])]);
+  if (action === 'update' && (env.BBC_WORKFLOW_COORDINATOR_URL || env.BBC_WORKFLOW_REQUIRE_COORDINATOR === '1')) throw Error('UPDATE_REQUIRED_USE_NATIVE_V2');
   if (process.platform === 'darwin' && action === 'update') {
     if (!bbcDrainGeneration) throw new Error('Mac release update requires --bbc-drain-generation UUID and an immutable SHA checkout.');
     return withReleaseLock(paths.configDir, () => {
@@ -369,7 +451,7 @@ export async function main(args = process.argv.slice(2)) {
         }}));
     });
   }
-  if (process.platform === 'darwin' && action === 'connect') return withReleaseLock(paths.configDir, () => connectRuntime(config,{tunnel,npm:findNpm(),initialMacConnect:true}));
+  if (action === 'connect') return withReleaseLock(paths.configDir, () => connectRuntime(config,{tunnel,npm:findNpm(),initialMacConnect:true}));
   return connectRuntime(config, { tunnel, npm: findNpm(), bbcDrainGeneration });
 }
 

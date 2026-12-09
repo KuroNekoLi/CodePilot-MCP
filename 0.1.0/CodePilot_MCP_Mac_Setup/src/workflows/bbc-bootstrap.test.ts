@@ -36,7 +36,7 @@ test("rejected or different Worker, denied verification, and revoked local trust
 test("verification uses real Worker endpoint, rejects extra grants for new enrollment",async()=>{
  const fetchMock=(capabilities:string[],status=200):typeof fetch=>async(url,init)=>{
    assert.equal(init?.redirect,"error");
-   if(String(url).endsWith("/readyz"))return new Response(JSON.stringify({status:"ready",schema_version:3}));
+   if(String(url).endsWith("/readyz"))return new Response(JSON.stringify({status:"ready",schema_version:4,maintenance_protocol:2}));
    assert.equal(String(url),base+"/api/v1/workers/"+id);
    assert.equal((init?.headers as Record<string,string>).authorization,"Bearer "+fakeCredential);
    return new Response(JSON.stringify({worker_id:id,capabilities}),{status});

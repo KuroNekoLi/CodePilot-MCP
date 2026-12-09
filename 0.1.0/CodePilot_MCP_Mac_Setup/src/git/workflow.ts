@@ -1,4 +1,4 @@
-import {hasSecretText,hasSecretDiff} from './secret-scanner.js';
+import {hasSecretText,inspectSecretText,inspectSecretDiff,classifySecretReview} from './secret-scanner.js';
 import sharp from "sharp";
 import { validateCommitSubject } from "./commit-policy.js";
 import { verifyCommitGovernance } from "./governance.js";
@@ -53,11 +53,13 @@ function gitEnvironment(): NodeJS.ProcessEnv {
 }
 export function checkDiff(diff: string, sourcePath = ""): void {
   if (Buffer.byteLength(diff, "utf8") > MAX_DIFF_BYTES) throw new Error("GIT_DIFF_TOO_LARGE");
-  if (hasSecretDiff(diff, sourcePath)) throw new Error("GIT_SECRET_REVIEW_BLOCKED");
+  const review = inspectSecretDiff(diff, sourcePath);
+  if (review.blocked) throw new Error("GIT_SECRET_REVIEW_BLOCKED", { cause: review });
 }
 export function checkSource(text:string,sourcePath:string):void {
   if (Buffer.byteLength(text, "utf8") > MAX_DIFF_BYTES) throw new Error("GIT_DIFF_TOO_LARGE");
-  if (hasSecretText(text,sourcePath)) throw new Error("GIT_SECRET_REVIEW_BLOCKED");
+  const review = inspectSecretText(text,sourcePath);
+  if (review.blocked) throw new Error("GIT_SECRET_REVIEW_BLOCKED", { cause: review });
 }
 function assertFresh(item: GitProposal): void { if (Date.now() - Date.parse(item.created_at) > TTL_MS) throw new Error("GIT_PROPOSAL_EXPIRED"); }
 
@@ -287,6 +289,15 @@ async function stagedReview(root: string): Promise<{ diff: string; paths: string
     paths.push(path);
     const [, oldMode, newMode, oldSha, newSha] = match;
     if (!imageFormat(path) && !binaries.has(path)) {
+      if(path!==normalizeGitPath(path)||![oldMode,newMode].every(mode=>mode==="000000"||mode==="100644"||mode==="100755"))throw new Error("GIT_BINARY_REVIEW_BLOCKED");
+      // Scan the complete staged blob, not merely hunk context or working-tree bytes.
+      if(newMode!=="000000"){
+        const size=Number(git(root,["cat-file","-s",newSha!]).toString("utf8").trim());
+        if(!Number.isSafeInteger(size)||size<0||size>MAX_DIFF_BYTES)throw new Error("GIT_DIFF_TOO_LARGE");
+        const bytes=git(root,["cat-file","blob",newSha!]);
+        if(bytes.length!==size||bytes.includes(0)||bytes.toString("utf8").includes("\uFFFD"))throw new Error("GIT_BINARY_REVIEW_BLOCKED");
+        checkSource(bytes.toString("utf8"),path);
+      }
       textPaths.push(path);
       continue;
     }
@@ -302,6 +313,61 @@ async function stagedReview(root: string): Promise<{ diff: string; paths: string
   const diff = [text, ...images].filter(Boolean).join("\n");
   if (Buffer.byteLength(diff, "utf8") > MAX_DIFF_BYTES) throw new Error("GIT_DIFF_TOO_LARGE");
   return { diff, paths };
+}
+
+/** Read-only whole-file comparison. No raw diff, matching value or approval token
+ * leaves this function. It cannot stage, commit, or grant an exception. */
+export async function localSecretReviewSnapshot(projectId:string|null,path:string,repositoryPath="."){
+ const root=await projectRoot(projectId,repositoryPath);
+ if(isAbsolute(repositoryPath)&&isBareRepository(root))throw new Error("GIT_WORKTREE_REQUIRED");
+ const normalized=normalizeGitPath(path);
+ if(hasSecretText(normalized)||imageFormat(normalized))throw new Error("GIT_SECRET_REVIEW_PATH_UNSUPPORTED");
+ const head=currentHead(root),indexHash=currentIndexHash(root);
+ stagedPathMode(root,normalized);
+ let walked=root;
+ for(const part of normalized.split("/")){
+  walked=resolve(walked,part);
+  try{if((await lstat(walked)).isSymbolicLink())throw new Error("SYMLINK_WRITE_DENIED");}
+  catch(e){if((e as NodeJS.ErrnoException).code==="ENOENT")break;throw e;}
+ }
+ let previous:Buffer|undefined,proposed:Buffer|undefined;
+ if(head!=="(unborn)"){
+  const entry=git(root,["ls-tree","-z",head,"--",normalized]).toString("utf8");
+  if(entry){
+   if(!/^100(?:644|755) blob [a-f0-9]+\t/.test(entry))throw new Error("GIT_SECRET_REVIEW_PATH_UNSUPPORTED");
+   const object=head+":"+normalized;
+   const size=Number(git(root,["cat-file","-s",object]).toString("utf8").trim());
+   if(!Number.isSafeInteger(size)||size<0||size>MAX_DIFF_BYTES)throw new Error("GIT_DIFF_TOO_LARGE");
+   previous=git(root,["cat-file","blob",object]);
+  }
+ }
+ const target=resolve(root,normalized);
+ try{
+  const stat=await lstat(target);
+  if(!stat.isFile()||stat.isSymbolicLink())throw new Error("SYMLINK_WRITE_DENIED");
+  if(stat.size>MAX_DIFF_BYTES)throw new Error("GIT_DIFF_TOO_LARGE");
+  const real=await realpath(target);
+  if(!within(root,real))throw new Error("PATH_ESCAPE_DENIED");
+  proposed=await readFile(real);
+ }catch(e){if((e as NodeJS.ErrnoException).code!=="ENOENT")throw e;}
+ if(!previous&&!proposed)throw new Error("GIT_PATH_NOT_TRACKED");
+ for(const bytes of [previous,proposed]){
+  if(!bytes)continue;
+  if(bytes.length>MAX_DIFF_BYTES)throw new Error("GIT_DIFF_TOO_LARGE");
+  if(bytes.includes(0)||bytes.toString("utf8").includes("\uFFFD"))throw new Error("BINARY_FILE_DENIED");
+ }
+ const before=previous?.toString("utf8")??"",after=proposed?.toString("utf8")??"";
+ const diff=createPatch(normalized,before,after,"HEAD","working tree",{context:3});
+ if(Buffer.byteLength(diff,"utf8")>MAX_DIFF_BYTES)throw new Error("GIT_DIFF_TOO_LARGE");
+ if(currentHead(root)!==head||currentIndexHash(root)!==indexHash)throw new Error("GIT_STATE_CHANGED");
+ const review={path:normalized,source:"HEAD_TO_WORKTREE",head_sha:head,read_only:true,
+  review:classifySecretReview(before,after,diff,normalized)};
+ const gitDir=realpathSync(git(root,["rev-parse","--absolute-git-dir"]).toString("utf8").replace(/\r?\n$/,""));
+ const binding=sha256(JSON.stringify({root,gitDir,head,indexHash,path:normalized,previous:previous?sha256(previous):null,proposed:proposed?sha256(proposed):null,diff:sha256(diff)}));
+ return {review,binding};
+}
+export async function gitSecretReview(projectId:string|null,path:string,repositoryPath="."){
+ return (await localSecretReviewSnapshot(projectId,path,repositoryPath)).review;
 }
 
 async function stageFilePreview(root: string, path: string): Promise<{ file: StageFile; diff: string }> {

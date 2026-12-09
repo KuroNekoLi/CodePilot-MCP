@@ -1,0 +1,10 @@
+# Secret Review V2.1 - Local Owner Review & Staged Source Validation
+
+Implemented in the isolated maintenance release candidate. This is not an active-runtime policy change.
+
+- Native Local Trust UI has a dedicated historical review section. Loopback-only, authenticated origin checks and native OS owner verification reuse the existing controller. No new MCP mutation action.
+- A historical-only generic finding with clear proposed source and no known-format finding is eligible for a local review record. Pending review is memory-only, valid for five minutes, and consumed once. Repository root, Git directory, HEAD, Index digest, normalized path, before/after bytes and raw diff are bound internally. Recheck before and after native authentication, and require unchanged trust revision. Denial, expired/replayed requests and snapshot changes fail closed.
+- UI returns only redacted risk and disposition. Audit records the snapshot binding; no raw diff or matching value. Owner may record confirmed test fixture, needs security review, or rejection. An attestation is NOT a scanner exception, stage permission, commit permission or push permission.
+- Existing staged review now scans every complete changed text blob read from Git object storage, not only the hunk or worktree. Reject unsupported modes, binary/invalid encoding, oversized files and sensitive paths. Unchanged historical repository content is not globally rescanned by this operation; existing image and diff checks remain.
+- Initial combined Git and local UI suite 45/45 passed, no failures or skips. Real loopback HTTP fixture used mocked native owner authentication only; actual OS authentication remains unverified. No candidate code was used to override the active runtime.
+- Existing release candidate scripts/codepilot.test.mjs remains historical-only and blocked. Owner review record is not a write authorization. A trusted, explicitly authorized remediation write path / release process is still needed. No staging, commit, push, gateway replacement, scheduler installation or production cutover was performed.

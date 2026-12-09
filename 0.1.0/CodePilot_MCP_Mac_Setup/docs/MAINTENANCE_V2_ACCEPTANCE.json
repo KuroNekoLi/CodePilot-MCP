@@ -1,0 +1,204 @@
+{
+  "schema": 1,
+  "baseline": "4be300223f8be73a889ab88f29a3931967207430",
+  "status": "phase5_isolated_verified_native_acceptance_pending",
+  "cases": [
+    {
+      "id": "P0-01",
+      "area": "WORKER_SCOPE",
+      "scenario": "Device A maintenance across aliases/slots; claims on A/B and publisher",
+      "expected": "A denied new work, B/publisher allowed",
+      "phase": 5,
+      "status": "PASS_ISOLATED",
+      "evidence": "maintenance.test.ts: device aliases and independent device admission; maintenance-supervisor.test.mjs: scoped supervisor and central publisher admission remains open"
+    },
+    {
+      "id": "P0-02",
+      "area": "GLOBAL_SCOPE",
+      "scenario": "Global begin with active job/publisher/discovery",
+      "expected": "All new claims denied, valid existing operations allowed, drain waits",
+      "phase": 5,
+      "status": "PASS_ISOLATED",
+      "evidence": "maintenance.test.ts, store.test.ts, server.test.ts: global gates, existing leases and discovery drain, publisher drain"
+    },
+    {
+      "id": "P0-03",
+      "area": "RACE",
+      "scenario": "Concurrent begin and claim independent DB connections",
+      "expected": "Serialized outcomes, no post-begin admission",
+      "phase": 5,
+      "status": "PASS_ISOLATED",
+      "evidence": "maintenance-failure-injection.test.mjs: 12 rounds, actual independent OS processes and SQLite connections"
+    },
+    {
+      "id": "P0-04",
+      "area": "STALE",
+      "scenario": "Expired RUNNING, stale fences and claim replay",
+      "expected": "Expired separate, stale mutations/replay denied",
+      "phase": 5,
+      "status": "PASS_ISOLATED",
+      "evidence": "store.test.ts expired leases and server.test.ts live claim replay then stale replay after release; no stale writes"
+    },
+    {
+      "id": "P0-05",
+      "area": "CONFLICT",
+      "scenario": "Concurrent same device, separate devices, global/device",
+      "expected": "One same-scope owner, separate coexist, global conflict 409",
+      "phase": 5,
+      "status": "PASS_ISOLATED",
+      "evidence": "maintenance.test.ts scope conflict and separate devices; failure-injection actual two-process competing global begin"
+    },
+    {
+      "id": "P0-06",
+      "area": "OWNERSHIP",
+      "scenario": "Wrong actor/generation/version, duplicate requests",
+      "expected": "No invalid side effects, same retry idempotent",
+      "phase": 5,
+      "status": "PASS_ISOLATED",
+      "evidence": "maintenance.test.ts and recovery.test.mjs: owner, generation, version and idempotency guards"
+    },
+    {
+      "id": "P0-07",
+      "area": "AUTH",
+      "scenario": "Worker attempts other/global/takeover/revoke; CI arbitrary admin",
+      "expected": "Denied; authorized admin retains access",
+      "phase": 5,
+      "status": "PASS_ISOLATED",
+      "evidence": "server.test.ts and recovery.test.mjs authorization; Git Bash deploy-coordinator-ci-command.test.sh restricted forced command"
+    },
+    {
+      "id": "P0-08",
+      "area": "RECOVERY",
+      "scenario": "Kill supervisor before switch, restart DB, expire heartbeat",
+      "expected": "RECOVERY_REQUIRED; no auto unlock; proven cancel possible",
+      "phase": 5,
+      "status": "PARTIAL_NATIVE_PENDING",
+      "evidence": "failure-injection.test.mjs kills real test owner process, reopens SQLite, advances clock, persists recovery and cancels; actual independent native supervisor kill not exercised"
+    },
+    {
+      "id": "P0-09",
+      "area": "RECOVERY",
+      "scenario": "Kill during switch/after verification before release",
+      "expected": "Actual evidence permits resume/rollback only",
+      "phase": 5,
+      "status": "PARTIAL_NATIVE_PENDING",
+      "evidence": "maintenance-supervisor.test.mjs injected install failure and lost begin response; recovery.test.mjs lost completion response; actual mid-switch host kill not exercised"
+    },
+    {
+      "id": "P0-10",
+      "area": "TAKEOVER",
+      "scenario": "Admin rotates generation; old owner heartbeat/complete",
+      "expected": "Old requests rejected; native process exclusive before side effects",
+      "phase": 5,
+      "status": "PARTIAL_NATIVE_PENDING",
+      "evidence": "recovery.test.mjs actual SQLite takeover and stale generation rejection; native exclusivity observation simulated"
+    },
+    {
+      "id": "P0-11",
+      "area": "PUBLISHER",
+      "scenario": "Global drain queued and active publisher, lost ownership mid-write",
+      "expected": "Queue retained; external reconciliation before resume",
+      "phase": 5,
+      "status": "PARTIAL_NATIVE_PENDING",
+      "evidence": "store.test.ts and recovery.test.mjs expired publisher quarantine, queued work retained, admin proof required; actual Firebase external-write reconciliation not performed"
+    },
+    {
+      "id": "P0-12",
+      "area": "DISCOVERY",
+      "scenario": "Scoped in-flight discovery then expired late result",
+      "expected": "Valid completion allowed, stale result rejected",
+      "phase": 5,
+      "status": "PASS_ISOLATED",
+      "evidence": "maintenance.test.ts valid prior sweep completion and recovery.test.mjs late revoked sweep rejection; store discovery regression"
+    },
+    {
+      "id": "P0-13",
+      "area": "FAIL_CLOSED",
+      "scenario": "Coordinator unavailable/unknown device/malformed evidence",
+      "expected": "No admission/fallback; explicit blocker",
+      "phase": 5,
+      "status": "PASS_ISOLATED",
+      "evidence": "bbc-preflight.test.ts network/authorization/version failures, maintenance supervisor and recovery tests malformed evidence rejection and unknown offline admission"
+    },
+    {
+      "id": "P0-14",
+      "area": "MIGRATION",
+      "scenario": "V3 ON/OFF fixtures with jobs/artifacts/receipts/aliases",
+      "expected": "Preserved counts/hash; enabled migrated closed",
+      "phase": 5,
+      "status": "PASS_ISOLATED",
+      "evidence": "failure-injection.test.mjs V3 ON/OFF fixture migration, six table hashes, file SHA256, integrity/foreign keys, device inventory; no production data involved"
+    },
+    {
+      "id": "P0-15",
+      "area": "PROTOCOL",
+      "scenario": "Old/missing V1 then V2 requests",
+      "expected": "Old mutation 426; compatible V2 works; admin diagnosis retained",
+      "phase": 5,
+      "status": "PASS_ISOLATED",
+      "evidence": "server.test.ts HTTP 426 for old and absent protocol, V2 claim accepted, old maintenance writes rejected; preflight protocol regression"
+    },
+    {
+      "id": "P0-16",
+      "area": "CUTOVER",
+      "scenario": "Global staged devices, old worker, interrupted install",
+      "expected": "Closed until proof; no old claim; explicit offline deferral",
+      "phase": 5,
+      "status": "PARTIAL_NATIVE_PENDING",
+      "evidence": "failure-injection.test.mjs subordinate cutover guard, success/interruption, retained GLOBAL and recovery journal; actual VPS/Mac/Windows migration cutover pending"
+    },
+    {
+      "id": "P0-17",
+      "area": "ROLLBACK",
+      "scenario": "Fail before/after new mutations",
+      "expected": "Verified compatible rollback; no old DB restore after new writes",
+      "phase": 5,
+      "status": "PARTIAL_NATIVE_PENDING",
+      "evidence": "recovery.test.mjs verified compatible rollback state machine; backup-coordinator-incremental-test.py; no actual host rollback or post-write restore rehearsal"
+    },
+    {
+      "id": "P0-18",
+      "area": "HOST_LOCK",
+      "scenario": "Concurrent native deploy, stale PID, cancelled CI",
+      "expected": "One side-effect owner; no blind lock removal",
+      "phase": 5,
+      "status": "PARTIAL_NATIVE_PENDING",
+      "evidence": "failure-injection.test.mjs existing native mutex blocks duplicate supervisor; actual Linux flock and interrupted real CI/native process pending"
+    },
+    {
+      "id": "P0-19",
+      "area": "NOOP_CI",
+      "scenario": "Same/different fingerprint, actual target mismatch, foreign session",
+      "expected": "Verified no-op only; no foreign unlock",
+      "phase": 5,
+      "status": "PARTIAL_NATIVE_PENDING",
+      "evidence": "coordinator-deployment-plan.test.mjs rejects historical-only no-op; coordinator-image-release.test.sh mock cache/registry; actual current image digest/no-op on Linux host pending"
+    },
+    {
+      "id": "P0-20",
+      "area": "READBACK",
+      "scenario": "Verified device/global deployment and API/MCP/host status",
+      "expected": "Single authority, audit, no residual owned barrier",
+      "phase": 5,
+      "status": "PARTIAL_NATIVE_PENDING",
+      "evidence": "HTTP and native simulated deployment tests, V2 host status parser + Python test; actual unified live API/MCP/host readback after native deployments pending"
+    },
+    {
+      "id": "P0-21",
+      "area": "PRODUCTION",
+      "scenario": "Authorized real new material publish and CSV",
+      "expected": "catalog_projection receipt, Firebase readback and COMPLETED CSV; no duplicate",
+      "phase": 6,
+      "status": "NOT_RUN",
+      "evidence": "Phase 6 only: real newly published material and catalog projection receipt"
+    }
+  ],
+  "phase5_summary": {
+    "node_tests_passed": 174,
+    "node_tests_failed": 0,
+    "python_status_tests_passed": 8,
+    "python_backup_tests_passed": 1,
+    "race_rounds": 12,
+    "note": "No actual Docker image build or production runtime switch. Final HTTP suite rerun 24/24 after added assertions. PASS_ISOLATED is not production attestation."
+  }
+}

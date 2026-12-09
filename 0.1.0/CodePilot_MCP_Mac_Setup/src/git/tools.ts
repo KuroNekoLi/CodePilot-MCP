@@ -13,6 +13,7 @@ import { z } from "zod";
 import {
   gitStatus,
   gitDiff,
+  gitSecretReview,
   previewGitStage,
   getGitStagePreview,
   previewGitCommit,
@@ -156,13 +157,14 @@ export function registerGitTools(
     {
       title: "Read Git history, compare commits and manage changes",
       description:
-        "READ: status, diff, log (paginated), show (full message/author/dates/parents + files + paginated full binary diff), commit_files, file_diff (path required), compare (base_ref to ref), file_show, blame, branches, tags, remotes (names only), reflog, stash_list. Merge show defaults to parent=1; root commits compare to the empty tree. Follow next_offset until null; output over 2 MiB is rejected explicitly, never silently truncated. WRITE: stage_preview/stage_apply, commit_preview/commit_apply; operation_preview/operation_apply for unstage, branch_create/switch/delete, tag_create/delete, stash_push/apply/drop, fetch, pull_ff, push. With global Full Trust, pass an absolute repository root as repository_path and omit project_id; no project registration is needed. Use the same target for preview and apply. With a registered project, repository_path can be relative to its root. Full Trust authorizes scoped writes without approval cards. Restricted writes require effective project write access plus the Git MCP App Allow/Deny card; reopen a pending card with git_approval_show. Use explicit remote and branch name for remote operations. No force push, hard reset, rebase, arbitrary commands or automatic conflict resolution. Hooks/signing disabled; restore operations with custom filters require local review. Read-only calls do not change repository state. " + COMMIT_MESSAGE_INSTRUCTIONS,
+        "READ: status, diff, secret_review (path required; redacted risk classification only, cannot authorize writes), log (paginated), show (full message/author/dates/parents + files + paginated full binary diff), commit_files, file_diff (path required), compare (base_ref to ref), file_show, blame, branches, tags, remotes (names only), reflog, stash_list. Merge show defaults to parent=1; root commits compare to the empty tree. Follow next_offset until null; output over 2 MiB is rejected explicitly, never silently truncated. WRITE: stage_preview/stage_apply, commit_preview/commit_apply; operation_preview/operation_apply for unstage, branch_create/switch/delete, tag_create/delete, stash_push/apply/drop, fetch, pull_ff, push. With global Full Trust, pass an absolute repository root as repository_path and omit project_id; no project registration is needed. Use the same target for preview and apply. With a registered project, repository_path can be relative to its root. Full Trust authorizes scoped writes without approval cards. Restricted writes require effective project write access plus the Git MCP App Allow/Deny card; reopen a pending card with git_approval_show. Use explicit remote and branch name for remote operations. No force push, hard reset, rebase, arbitrary commands or automatic conflict resolution. Hooks/signing disabled; restore operations with custom filters require local review. Read-only calls do not change repository state. " + COMMIT_MESSAGE_INSTRUCTIONS,
       inputSchema: {
         project_id: z.string().min(1).max(100).optional().describe("Approved project ID. Omit it when using an absolute repository path with global Full Trust."),
         repository_path: z.string().min(1).max(4096).optional().describe("Absolute repository root with global Full Trust, or path relative to the approved project. Defaults to the project root when project_id is provided."),
         action: z.enum([
           "status",
           "diff",
+          "secret_review",
           "log",
           "show",
           "commit_files",
@@ -228,6 +230,10 @@ export function registerGitTools(
             break;
           case "diff":
             data = await gitDiff(project, repositoryPath);
+            break;
+          case "secret_review":
+            if (!input.path) throw new Error("GIT_PATH_REQUIRED");
+            data = await gitSecretReview(project, input.path, repositoryPath);
             break;
           case "log":
             data = await gitLog(project, {

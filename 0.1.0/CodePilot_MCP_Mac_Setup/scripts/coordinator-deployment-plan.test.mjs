@@ -9,8 +9,9 @@ const previous={id:100,run_attempt:1,head_sha:before,head_branch:"main",event:"p
 const run={id:101,head_sha:current,head_branch:"main",event:"push",status:"in_progress"};
 const receipt=makeReceipt({commit:before,fingerprint:hash,image:"ghcr.io/kuronekoli/codepilot-coordinator@sha256:"+"d".repeat(64),revision:before,runId:"100",runAttempt:"1",verifiedRunId:"100",result:"deployed"});
 const input={event:"push",before,currentFingerprint:hash,previous,receipt};
-test("unrelated changes skip only with verified predecessor image",()=>{
-  assert.equal(decide(input).decision,"skip");
+test("unrelated changes require live host verification even with historical receipt",()=>{
+  assert.equal(decide(input).decision,"process");
+  assert.equal(decide(input).reason,"unchanged_requires_live_host_verification");
   assert.equal(decide({...input,currentFingerprint:"e".repeat(64)}).reason,"build_fingerprint_changed");
   assert.equal(decide({...input,event:"workflow_dispatch"}).decision,"process");
   assert.equal(decide({...input,event:"pull_request"}).decision,"process");
@@ -41,7 +42,7 @@ test("receipt can propagate verified origin across unrelated commits and reruns 
   assert.equal(artifactName(2),"coordinator-deployment-receipt-2");
 });
 
-test("plan emits valid chained receipt and GitHub outputs; unavailable artifact falls back safely",()=>{
+test("plan does not issue historical no-op receipt; unavailable artifact falls back safely",()=>{
   const dir=mkdtempSync(join(tmpdir(),"coordinator-plan-test-"));
   try{
     const env={GITHUB_SHA:current,GITHUB_EVENT_NAME:"push",GITHUB_REF:"refs/heads/main",GITHUB_RUN_ID:"101",GITHUB_RUN_ATTEMPT:"1",GITHUB_REPOSITORY:"owner/repo",GITHUB_EVENT_PATH:join(dir,"event.json"),GITHUB_OUTPUT:join(dir,"output"),GITHUB_STEP_SUMMARY:join(dir,"summary"),RUNNER_TEMP:dir,COORDINATOR_BUILD_EPOCH:"test-epoch"};
@@ -58,13 +59,9 @@ test("plan emits valid chained receipt and GitHub outputs; unavailable artifact 
     const computeFingerprint=opts=>{assert.deepEqual(opts,{ref:current,epoch:"test-epoch"});return hash;};
     plan(env,{query,computeFingerprint});
     assert.equal(calls.length,2);
-    assert.match(readFileSync(env.GITHUB_OUTPUT,"utf8"),/decision=skip\nreason=verified_image_unchanged/);
-    const propagated=JSON.parse(readFileSync(join(dir,"coordinator-deployment-receipt.json"),"utf8"));
-    assert.equal(propagated.commit,current);
-    assert.equal(propagated.verified_run_id,"100");
-    assert.equal(propagated.result,"unchanged");
+    assert.match(readFileSync(env.GITHUB_OUTPUT,"utf8"),/decision=process\nreason=unchanged_requires_live_host_verification/);
+    assert.throws(()=>readFileSync(join(dir,"coordinator-deployment-receipt.json")),/ENOENT/);
     writeFileSync(env.GITHUB_OUTPUT,"");
-    rmSync(join(dir,"coordinator-deployment-receipt.json"));
     plan(env,{query:()=>{throw Error("receipt expired");},computeFingerprint});
     assert.match(readFileSync(env.GITHUB_OUTPUT,"utf8"),/decision=process\nreason=receipt_unavailable/);
     assert.throws(()=>readFileSync(join(dir,"coordinator-deployment-receipt.json")),/ENOENT/);
