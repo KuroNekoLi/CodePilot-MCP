@@ -93,9 +93,7 @@ test("Storage uploads enforce create-only generation preconditions and reject co
         if(url.searchParams.get("alt")==="media"){res.writeHead(200).end(obj.bytes);return;}
         send(200,{name:path,size:String(obj.bytes.length),metadata:obj.metadata});return;
       }
-      if(req.method==="GET"&&url.pathname.endsWith("/libraryChanges")){
-        send(200,{documents:[...db.values()].filter(d=>d.name.includes("/libraryChanges/"))});return;
-      }
+
       if(req.method==="GET"&&url.pathname.startsWith("/v1/projects/")){
         const doc=db.get(decodeURIComponent(url.pathname.slice(4)));
         send(doc?200:404,doc??{});return;
@@ -125,8 +123,20 @@ test("Storage uploads enforce create-only generation preconditions and reject co
       },updateTime:"2026-01-01T00:00:00Z"}));
       return;
     }
-    if (req.method === "GET" && req.url?.includes("/libraryChanges?")) {
-      res.writeHead(200, {"content-type":"application/json"}).end(JSON.stringify({documents:categoryDocs}));
+    if (req.method === "POST" && req.url?.endsWith("/users/adapter-test-owner:runQuery")) {
+      const chunks:Buffer[]=[];
+      req.on("data",chunk=>chunks.push(Buffer.from(chunk)));
+      req.on("end",()=>{
+        const query=JSON.parse(Buffer.concat(chunks).toString("utf8")).structuredQuery;
+        assert.deepEqual(query.from,[{collectionId:"libraryChanges"}]);
+        assert.equal(query.where.fieldFilter.field.fieldPath,"field");
+        assert.equal(query.where.fieldFilter.op,"IN");
+        const fields=query.where.fieldFilter.value.arrayValue.values.map((v:{stringValue:string})=>v.stringValue);
+        assert.deepEqual(fields,["folderName","folderParent","folderDeleted"]);
+        const candidates=fullPublication?[...db.values()].filter(d=>d.name.includes("/libraryChanges/")):categoryDocs;
+        const rows=candidates.filter(d=>fields.includes((d.fields.field as {stringValue:string})?.stringValue));
+        res.writeHead(200,{"content-type":"application/json"}).end(JSON.stringify(rows.map(document=>({document}))));
+      });
       return;
     }
     if (req.method === "POST" && req.url?.startsWith("/upload/storage/v1/")) {

@@ -158,6 +158,41 @@ class FirebaseOwnerClient {
     } while (pageToken);
     return result;
   }
+  // Taxonomy depends only on folder records, not on every material placement
+  // or title. Query the canonical source directly so concurrent edits remain visible.
+  async listCategoryDocs(collectionPath: readonly string[]): Promise<Array<{ id: string; document: FirestoreDoc }>> {
+    if (collectionPath.length !== 3 || collectionPath[0] !== "users" ||
+        collectionPath[1] !== this.cfg.uid || collectionPath[2] !== "libraryChanges") {
+      throw new Error("BBC_FIREBASE_CATEGORY_QUERY_SCOPE_INVALID");
+    }
+    const url = this.firestore(collectionPath.slice(0, -1));
+    url.pathname += ":runQuery";
+    const body = { structuredQuery: {
+      from: [{ collectionId: "libraryChanges" }],
+      where: { fieldFilter: { field: { fieldPath: "field" }, op: "IN",
+        value: encodeValue(["folderName", "folderParent", "folderDeleted"]) } },
+      limit: 10_001,
+    } };
+    const response = await this.request(url, { method: "POST",
+      headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+    const rows = await response.json() as Array<{ document?: { name: string; fields?: Record<string, Record<string, any>>; updateTime?: string } }>;
+    if (!Array.isArray(rows)) throw new Error("BBC_FIREBASE_CATEGORY_QUERY_INVALID");
+    const result: Array<{ id: string; document: FirestoreDoc }> = [];
+    for (const row of rows) {
+      if (!row.document) continue;
+      const { name, fields, updateTime } = row.document;
+      const prefix = "projects/" + this.cfg.project + "/databases/(default)/documents/" + collectionPath.join("/") + "/";
+      if (typeof name !== "string" || !name.startsWith(prefix) || name.slice(prefix.length).includes("/") || !name.slice(prefix.length)) {
+        throw new Error("BBC_FIREBASE_CATEGORY_QUERY_INVALID");
+      }
+      const decoded = decodeFields(fields ?? {});
+      if (!["folderName", "folderParent", "folderDeleted"].includes(String(decoded.field)) ||
+          decoded.ownerId !== this.cfg.uid) throw new Error("BBC_FIREBASE_CATEGORY_QUERY_INVALID");
+      result.push({ id: name.slice(prefix.length), document: { fields: decoded, ...(updateTime ? { updateTime } : {}) } });
+      if (result.length > 10_000) throw new Error("BBC_FIREBASE_INDEX_SCAN_LIMIT");
+    }
+    return result;
+  }
   async commitDocuments(writes:Array<{path:readonly string[];fields:Record<string,unknown>;previous:FirestoreDoc|null}>):Promise<void> {
     const url=new URL(`${this.cfg.firestoreBase??"https://firestore.googleapis.com"}/v1/projects/${this.cfg.project}/databases/(default)/documents:commit`);
     const body={writes:writes.map(({path,fields,previous})=>({update:{name:`projects/${this.cfg.project}/databases/(default)/documents/${path.map(encodeURIComponent).join("/")}`,fields:Object.fromEntries(Object.entries(fields).map(([k,v])=>[k,encodeValue(v)]))},currentDocument:previous?.updateTime?{updateTime:previous.updateTime}:{exists:false}}))};
@@ -414,7 +449,7 @@ export async function publishBbcArtifacts(job: BbcPublicationJob, context:BbcPub
   }
   if (folderId) {
     const current = await client.readDoc([...libraryChanges, `folderName_${folderId}`]);
-    const resolved = resolveBbcCategoryFolder(await client.listDocs(libraryChanges),uid,job.category);
+    const resolved = resolveBbcCategoryFolder(await client.listCategoryDocs(libraryChanges),uid,job.category);
     if (!current || current.fields.value !== destination?.name || resolved.id !== folderId || resolved.rootId !== destination?.rootId) throw new Error("BBC_FIREBASE_CATEGORY_READBACK_MISMATCH");
     checks.category = hash(Buffer.from(JSON.stringify(current.fields)));
   }
@@ -469,7 +504,7 @@ export function bbcCategoryTaxonomy(docs:CategoryDoc[],uid:string){
 }
 export async function listBbcCategoryTaxonomy(target:BbcFirebaseTarget,credentialProvider:()=>Promise<string>|string){
   const client=new FirebaseOwnerClient(target,await credentialProvider());
-  return bbcCategoryTaxonomy(await client.listDocs(["users",target.uid,"libraryChanges"]),target.uid);
+  return bbcCategoryTaxonomy(await client.listCategoryDocs(["users",target.uid,"libraryChanges"]),target.uid);
 }
 function exactCategory(folders:CategoryFolder[],name:string){
   const exact=folders.filter(x=>categoryKey(x.name)===categoryKey(name));
@@ -500,7 +535,7 @@ export function planBbcCategoryFolder(docs:CategoryDoc[],uid:string,rawCategory:
 async function planCategory(client:FirebaseOwnerClient,collection:string[],uid:string,rawCategory:string|null,decision:unknown){
   // Keep category-less legacy publications compatible; classified jobs use a real folder.
   if(!rawCategory?.trim())return null;
-  return planBbcCategoryFolder(await client.listDocs(collection),uid,rawCategory,decision);
+  return planBbcCategoryFolder(await client.listCategoryDocs(collection),uid,rawCategory,decision);
 }
 
 async function planLibraryChange(client: FirebaseOwnerClient, writes:Array<{path:readonly string[];fields:Record<string,unknown>;previous:FirestoreDoc|null}>, collection: string[], uid: string, field: string, id: string, value: string): Promise<void> {
