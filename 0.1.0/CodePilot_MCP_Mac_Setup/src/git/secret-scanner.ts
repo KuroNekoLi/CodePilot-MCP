@@ -96,6 +96,13 @@ function scanContent(raw:string,path:string){
    const matched=m[0];
    if(!quoted&&/:[ \t]*\r?\n[ \t]+$/.test(matched)&&/^[\w.-]+\s*:(?:[ \t]|$)/.test(rest))continue;
    if(quoted){
+    // Firebase Emulator's documented owner credential is a public emulator-only
+    // sentinel. Recognize only an exact literal HTTP header at its owning test.
+    // Strong signatures, appended values and all other assignments still scan.
+    if(pattern===assignment&&value==='Bearer owner'&&
+       /(?:^|\/)src\/coordinator\/firebase-emulator\.test\.ts$/.test(path.replaceAll('\\','/'))&&
+       /(?:^|[,{])\s*authorization\s*:\s*$/i.test(text.slice(text.lastIndexOf('\n',m.index!)+1,at))&&
+       /^["']Bearer owner["']\s*(?=[,}])/.test(rest))continue;
     // A Dart interpolated Firebase authorization header is a runtime reference.
     // Match the reviewed source location and complete expression, not escaped
     // dollar signs, concatenation, arbitrary literals or other header schemes.
