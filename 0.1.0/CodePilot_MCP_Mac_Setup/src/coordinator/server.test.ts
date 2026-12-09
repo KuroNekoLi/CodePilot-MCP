@@ -470,9 +470,18 @@ test("Category taxonomy API is authenticated, scoped and read-only",async()=>{
   const row=(field:string,id:string,value:string,owner=uid)=>({name:"projects/test/databases/(default)/documents/users/"+owner+"/libraryChanges/"+field+"_"+id,fields:{ownerId:{stringValue:owner},field:{stringValue:field},entityId:{stringValue:id},value:{stringValue:value}}});
   let reads=0,writes=0;
   const firestore=createServer((req,res)=>{
-    if(req.method!=="GET"){writes++;res.writeHead(405).end();return;}
-    reads++;
-    res.writeHead(200,{"content-type":"application/json"}).end(JSON.stringify({documents:[row("folderName","root","英文學習"),row("folderName","cat","科技與人工智慧"),row("folderParent","cat","root"),row("folderName","hidden","不應回傳","other")]}));
+    if(req.method!=="POST" || !req.url?.endsWith("/users/"+uid+":runQuery")){writes++;res.writeHead(405).end();return;}
+    const chunks:Buffer[]=[];
+    req.on("data",chunk=>chunks.push(Buffer.from(chunk)));
+    req.on("end",()=>{
+      const query=JSON.parse(Buffer.concat(chunks).toString("utf8")).structuredQuery;
+      assert.equal(query.where.fieldFilter.op,"IN");
+      assert.deepEqual(query.where.fieldFilter.value.arrayValue.values.map((v:{stringValue:string})=>v.stringValue),["folderName","folderParent","folderDeleted"]);
+      reads++;
+      const candidates=[row("folderName","root","英文學習"),row("folderName","cat","科技與人工智慧"),row("folderParent","cat","root"),row("folderName","hidden","不應回傳","other")];
+      const documents=candidates.filter(d=>d.fields.ownerId.stringValue===uid).map(d=>({...d,name:d.name.replace("projects/test/","projects/taxonomy-test/")}));
+      res.writeHead(200,{"content-type":"application/json"}).end(JSON.stringify(documents.map(document=>({document}))));
+    });
   });
   await new Promise<void>(resolve=>firestore.listen(0,"127.0.0.1",resolve));
   const address=firestore.address();assert.ok(address&&typeof address!=="string");
