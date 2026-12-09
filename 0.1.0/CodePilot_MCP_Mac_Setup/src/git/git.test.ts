@@ -482,3 +482,16 @@ test('commit preview inspects complete staged changed blob outside the diff cont
   await assert.rejects(()=>previewGitCommit(f.id,'fix: 驗證完整暫存內容'),/GIT_SECRET_REVIEW_BLOCKED/);
  }finally{await f.close();}
 });
+
+
+test('configured repository filter still requires local review in isolated CI',async()=>{
+ const f=await fixture();
+ try{
+  await writeFile(resolve(f.root,'fixture.txt'),'initial\n');await commit(f.root,'fixture');
+  command(f.root,'branch','fixture-other');
+  command(f.root,'config','filter.fixture.required','true');
+  const plan=await previewGitOperation(f.id,{operation:'branch_switch',name:'fixture-other'});
+  await assert.rejects(()=>applyGitOperation(plan.proposal_id,f.id),/GIT_FILTERS_REQUIRE_LOCAL_REVIEW/);
+  assert.equal(command(f.root,'branch','--show-current'),'main');
+ }finally{await f.close();}
+});

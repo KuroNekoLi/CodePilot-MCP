@@ -81,7 +81,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, windows-latest]
+        os: [macos-latest, windows-2022]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 25
     permissions:
@@ -95,13 +95,32 @@ jobs:
           node-version: '22'
           cache: npm
           cache-dependency-path: 0.1.0/CodePilot_MCP_Mac_Setup/package-lock.json
+      # Windows 2022 retains VS 2022 for the locked native addon toolchain.
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        if: runner.os == 'Windows'
+        with:
+          python-version: '3.12'
+      - name: Select Windows native addon toolchain
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $python = (Get-Command python.exe).Source
+          "NODE_GYP_FORCE_PYTHON=$python" >> $env:GITHUB_ENV
+          "npm_config_msvs_version=2022" >> $env:GITHUB_ENV
       - name: Verify native runtime build, launcher and automatic-update contract
         run: |
           npm ci
           npm run build
           npm run test:launcher
-          node --test --test-concurrency=1 dist/git/git.test.js dist/git/governance.test.js dist/git/authentication.test.js scripts/secret-review-precision.test.mjs dist/trust/local-ui.test.js
           node --test scripts/runtime-auto-update.test.mjs scripts/maintenance-supervisor.test.mjs scripts/maintenance-recovery.test.mjs scripts/maintenance-failure-injection.test.mjs
+      - name: Verify Git governance in isolated synthetic repositories
+        # The runner's global/system LFS filters are unrelated to temporary test repos.
+        # Production runtime remains fail-closed; the tests also exercise explicit local filters.
+        env:
+          GIT_CONFIG_NOSYSTEM: '1'
+          GIT_CONFIG_GLOBAL: ${{ runner.temp }}/codepilot-fixture-global.gitconfig
+        run: |
+          node --test --test-concurrency=1 dist/git/git.test.js dist/git/governance.test.js dist/git/authentication.test.js scripts/secret-review-precision.test.mjs dist/trust/local-ui.test.js
 
   publish:
     needs: [verify, verify-runtime]
