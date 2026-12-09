@@ -887,11 +887,56 @@ export function registerArtifact(db: Database.Database, jobId: string, lease: Le
   return {sha256:input.sha256,size_bytes:input.size_bytes,artifact_type:input.artifact_type,stage:row.stage,created:!!result.changes};
 }
 
+// One contract at receipt admission, request preparation and Publisher execution.
+export function assertPublicationQualityPayload(payload:Record<string,unknown>) {
+  const gate=v3Object(payload.quality_gate);
+  if(payload.quality_review_status!=="PASSED" ||
+    ["subtitle_reviewed","learning_reviewed","content_validation"].some(key=>gate[key]!==true))
+    throw new Error("COORDINATOR_PUBLICATION_QUALITY_RECEIPT_INVALID");
+}
+
+// V3 automatic receipt assembly relies on prior exact-hash, stage-scoped evidence,
+// not caller-supplied booleans. Older jobs keep the explicit receipt protocol.
+export function deriveV3PublicationQualityReceipt(db:Database.Database,jobId:string,lease:Lease,manifestHash:string,now=Date.now()){
+  const row=assertLease(db,jobId,lease,now);
+  const checkpoint=getJob(db,jobId)!.checkpoint;
+  if(row.workflow_id!==BBC_WORKFLOW_ID||row.stage!=="FIREBASE_SYNCHRONIZATION"||checkpoint.quality_pipeline_version!==3)
+    throw new Error("COORDINATOR_PUBLICATION_QUALITY_RECEIPT_REQUIRED");
+  assertRecoveryEvidence(db,jobId,lease);
+  assertV3Freeze(db,jobId,checkpoint);assertV3Learning(db,jobId,checkpoint);assertV3FinalPreflight(db,jobId,checkpoint);
+  const h=v3Object(checkpoint.hashes);
+  const combined=hashCanonical({media:h.media,subtitle:h.subtitle,learning_content:h.learning_content});
+  const evidence=(stage:string,type:string,dependency:string,accept:(p:Record<string,unknown>)=>boolean)=>{
+    const rows=db.prepare("SELECT receipt_id,receipt_sha256,payload_json FROM coordinator_quality_receipts WHERE job_id=? AND stage=? AND receipt_type=? AND dependency_hash=? ORDER BY created_at_ms DESC,receipt_id ASC").all(jobId,stage,type,dependency) as Array<{receipt_id:string;receipt_sha256:string;payload_json:string}>;
+    for(const receipt of rows){
+      const p=v3Object(JSON.parse(receipt.payload_json));
+      if(hashCanonical(p)===receipt.receipt_sha256&&accept(p))return receipt.receipt_id;
+    }
+    throw new Error("COORDINATOR_PUBLICATION_QUALITY_EVIDENCE_REQUIRED:"+type);
+  };
+  const passed=(p:Record<string,unknown>)=>p.ok===true||p.status==="PASS"||p.status==="PASSED";
+  const matches=(p:Record<string,unknown>)=>Object.entries({media_sha256:h.media,subtitle_sha256:h.subtitle,learning_content_sha256:h.learning_content}).every(([key,sha])=>p[key]===undefined||p[key]===sha);
+  const media=evidence("DOWNLOAD","media_validation",String(h.media),p=>passed(p)&&matches(p));
+  const subtitle=evidence("SUBTITLE_REVIEW","subtitle_review",String(h.subtitle),p=>hashCanonical(p)===hashCanonical(checkpoint.v3_freeze));
+  const learning=evidence("LEARNING_CONTENT_GENERATION","learning_review",String(h.learning_content),p=>(p.kit_validation==="valid"||passed(p))&&matches(p));
+  const content=evidence("CONTENT_VALIDATION","content_validation",combined,p=>p.ok===true&&p.stale!==true&&matches(p)&&(p.hashes===undefined||hashCanonical(p.hashes)===combined));
+  const native=evidence("NATIVE_VALIDATION","native_validation",combined,p=>passed(p)&&matches(p));
+  const local=evidence("LOCAL_PUBLICATION","local_publication",combined,p=>(p.status==="READY"||passed(p))&&matches(p));
+  const payload={schema_version:1,source:"coordinator-derived-v3",quality_review_status:"PASSED",
+    quality_gate:{media_decoded:true,subtitle_reviewed:true,learning_reviewed:true,content_validation:true,native_validation:true,local_publication:true},
+    manifest_hash:manifestHash,media_sha256:h.media,subtitle_sha256:h.subtitle,learning_content_sha256:h.learning_content,
+    media_validation_receipt_id:media,subtitle_review_receipt_id:subtitle,learning_review_receipt_id:learning,
+    content_validation_receipt_id:content,native_validation_receipt_id:native,local_publication_receipt_id:local,
+    final_preflight_sha256:v3Object(checkpoint.v3_final_preflight).sha256,fencing_token:lease.fencing_token};
+  return submitQualityReceipt(db,jobId,lease,{receipt_type:"firebase_publication_quality",receipt_sha256:hashCanonical(payload),dependency_hash:manifestHash,validator_version:"bbc-publication-contract-v1",payload},now);
+}
+
 export function submitQualityReceipt(db: Database.Database, jobId: string, lease: Lease, input: {receipt_type:string;receipt_sha256:string;dependency_hash:string;validator_version:string;payload:Record<string,unknown>}, now = Date.now()) {
   if (!capabilityPattern.test(input.receipt_type) || !HASH.test(input.receipt_sha256) || !HASH.test(input.dependency_hash) || !input.validator_version || input.validator_version.length>100 || JSON.stringify(input.payload).length>32_000)
     throw new Error("COORDINATOR_QUALITY_RECEIPT_INVALID");
   if(hashCanonical(input.payload)!==input.receipt_sha256)throw new Error("COORDINATOR_QUALITY_RECEIPT_HASH_MISMATCH");
   const row = assertLease(db,jobId,lease,now), receiptId = randomUUID();
+  if(input.receipt_type==="firebase_publication_quality")assertPublicationQualityPayload(input.payload);
   db.prepare(`INSERT INTO coordinator_quality_receipts(receipt_id,job_id,stage,receipt_type,receipt_sha256,dependency_hash,validator_version,payload_json,producer_worker_id,fencing_token,created_at_ms)
     VALUES(?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(job_id,stage,receipt_type,receipt_sha256) DO NOTHING`).run(receiptId,jobId,row.stage,input.receipt_type,input.receipt_sha256,input.dependency_hash,input.validator_version,JSON.stringify(input.payload),lease.worker_id,lease.fencing_token,now);
   const saved = db.prepare("SELECT receipt_id FROM coordinator_quality_receipts WHERE job_id=? AND stage=? AND receipt_type=? AND receipt_sha256=?").get(jobId,row.stage,input.receipt_type,input.receipt_sha256) as {receipt_id:string};
@@ -913,8 +958,11 @@ export function preparePublication(db: Database.Database, jobId: string, lease: 
     if(row.stage!=="FIREBASE_SYNCHRONIZATION")throw new Error("COORDINATOR_PUBLICATION_STAGE_INVALID");
     const checkpoint=getJob(db,jobId)!.checkpoint;
     if(checkpoint.quality_pipeline_version===3){assertV3Freeze(db,jobId,checkpoint);assertV3Learning(db,jobId,checkpoint);assertV3FinalPreflight(db,jobId,checkpoint);}
-    const quality=db.prepare("SELECT dependency_hash,stage,producer_worker_id,fencing_token FROM coordinator_quality_receipts WHERE receipt_id=? AND job_id=? AND receipt_type='firebase_publication_quality'").get(input.quality_receipt_id,jobId) as {dependency_hash:string;stage:string;producer_worker_id:string;fencing_token:number}|undefined;
+    const quality=db.prepare("SELECT dependency_hash,stage,producer_worker_id,fencing_token,receipt_sha256,payload_json FROM coordinator_quality_receipts WHERE receipt_id=? AND job_id=? AND receipt_type='firebase_publication_quality'").get(input.quality_receipt_id,jobId) as {dependency_hash:string;stage:string;producer_worker_id:string;fencing_token:number;receipt_sha256:string;payload_json:string}|undefined;
     if(!quality||quality.dependency_hash!==input.manifest_hash||quality.stage!==row.stage||quality.producer_worker_id!==lease.worker_id||quality.fencing_token!==lease.fencing_token)throw new Error("COORDINATOR_PUBLICATION_QUALITY_RECEIPT_REQUIRED");
+    const qualityPayload=v3Object(JSON.parse(quality.payload_json));
+    if(hashCanonical(qualityPayload)!==quality.receipt_sha256)throw new Error("COORDINATOR_PUBLICATION_QUALITY_RECEIPT_INVALID");
+    assertPublicationQualityPayload(qualityPayload);
     const generationRow=db.prepare("SELECT MAX(publication_generation) AS generation FROM coordinator_publications WHERE target_key=?").get(targetKey) as {generation:number|null};
     const generation=(generationRow.generation??0)+1,publicationId=randomUUID();
     db.prepare(`INSERT INTO coordinator_publications(publication_id,job_id,idempotency_key,manifest_hash,state,request_hash,receipt_json,target_key,target_json,

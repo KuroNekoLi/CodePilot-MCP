@@ -9,8 +9,8 @@ import { join } from "node:path";
 import test from "node:test";
 import { createCoordinatorServer, selectPublicationArtifactByRole } from "./server.js";
 import { coordinatorPublicationManifestHash } from "./server.js";
-import { hashCanonical } from "./store.js";
-import { uploadArtifactRemote, downloadArtifactRemote } from "./bbc-client.js";
+import { hashCanonical, openCoordinatorDatabase, registerWorkflow, issueWorker, createJobs, claimNextJob, registerArtifact, submitQualityReceipt, listJobArtifacts } from "./store.js";
+import { uploadArtifactRemote, downloadArtifactRemote, BBC_COORDINATOR_WORKFLOW } from "./bbc-client.js";
 
 const ADMIN="a".repeat(48);
 const DASHBOARD="d".repeat(48);
@@ -377,6 +377,10 @@ test("Publisher reuses the configured artifact ceiling instead of the old 20 MiB
       rows.push({artifact_type:type,sha256:sha,size_bytes:bytes.length,stage:job.stage,dependency_hash:null});
     }
     const manifest=coordinatorPublicationManifestHash({job_id:job.job_id,job_key:jobKey,title,checkpoint:{}},rows);
+    const malformed={status:"READY"};
+    const rejected=await json(base,"/api/v1/jobs/"+job.job_id+"/quality-receipts",worker(token,"POST",{fencing_token:job.fencing_token,receipt_type:"firebase_publication_quality",receipt_sha256:hashCanonical(malformed),dependency_hash:manifest,validator_version:"synthetic-size-test",payload:malformed}));
+    assert.equal(rejected.response.status,400);
+    assert.equal(rejected.body.error.code,"COORDINATOR_PUBLICATION_QUALITY_RECEIPT_INVALID");
     const quality={quality_review_status:"PASSED",quality_gate:{subtitle_reviewed:true,learning_reviewed:true,content_validation:true}};
     const receipt=await json(base,"/api/v1/jobs/"+job.job_id+"/quality-receipts",worker(token,"POST",{fencing_token:job.fencing_token,receipt_type:"firebase_publication_quality",receipt_sha256:hashCanonical(quality),dependency_hash:manifest,validator_version:"synthetic-size-test",payload:quality}));assert.equal(receipt.response.status,201);
     const prepared=await json(base,"/api/v1/jobs/"+job.job_id+"/publications/prepare",worker(token,"POST",{fencing_token:job.fencing_token,idempotency_key:"size-publication",manifest_hash:manifest},{"idempotency-key":"size-publication"}));assert.equal(prepared.response.status,202);
@@ -484,4 +488,63 @@ test("Category taxonomy API is authenticated, scoped and read-only",async()=>{
   }finally{
     await new Promise<void>(resolve=>server.close(()=>resolve()));await new Promise<void>(resolve=>firestore.close(()=>resolve()));await rm(root,{recursive:true,force:true,maxRetries:5,retryDelay:100});
   }
+});
+
+test("V3 prepare HTTP assembles quality receipt from stored evidence and exposes publisher status",async()=>{
+  const root=mkdtempSync(join(tmpdir(),"coordinator-publisher-contract-")),databasePath=join(root,"state.sqlite3"),artifactDirectory=join(root,"artifacts");
+  const token="v".repeat(48),workerId="publisher-contract-http",now=Date.now();
+  const db=openCoordinatorDatabase(databasePath);
+  const media="a".repeat(64),subtitle="b".repeat(64),learning="c".repeat(64),comparison="d".repeat(64),decision="e".repeat(64),preflight="f".repeat(64);
+  const hashes={media,subtitle,learning_content:learning},combined=hashCanonical(hashes),jobKey="HttpV3Test1",title="Synthetic V3 receipt";
+  const freeze={quality_pipeline_version:3,decision:"SEMANTIC_ACCEPTED",media_sha256:media,subtitle_sha256:subtitle,comparison_sha256:comparison,decision_sha256:decision};
+  const checkpoint={quality_pipeline_version:3,hashes,v3_freeze:freeze,v3_final_preflight:{status:"READY",sha256:preflight,dependency_hash:combined}};
+  registerWorkflow(db,BBC_COORDINATOR_WORKFLOW,now);
+  issueWorker(db,{worker_id:workerId,device_id:"device-http",runtime_id:"codepilot",session_id:"session-http",instance_id:"instance-http",platform:"win32",capabilities:["bbc.pipeline"]},now,token);
+  const job=createJobs(db,BBC_COORDINATOR_WORKFLOW.workflow_id,[{job_key:jobKey,title,stage:"FIREBASE_SYNCHRONIZATION",checkpoint}],now).jobs[0]!;
+  const claimed=claimNextJob(db,workerId,BBC_COORDINATOR_WORKFLOW.workflow_id,120000,now)!;
+  const lease={worker_id:workerId,fencing_token:claimed.fencing_token};
+  for(const [type,sha,dependency_hash] of [["media",media,media],["bilingual_srt",subtitle,media],["v3_full_comparison",comparison,hashCanonical({media,subtitle})],["v3_subtitle_decision",decision,subtitle],["learning_content",learning,subtitle],["v3_final_preflight",preflight,combined]] as const)
+    registerArtifact(db,job.job_id,lease,{sha256:sha,size_bytes:100,artifact_type:type,dependency_hash,storage_key:sha.slice(0,2)+"/"+sha},now+1);
+  const seed=(stage:string,type:string,dep:string,payload:Record<string,unknown>,validator_version="fixture")=>{
+    const r=submitQualityReceipt(db,job.job_id,lease,{receipt_type:type,receipt_sha256:hashCanonical(payload),dependency_hash:dep,validator_version,payload},now+1);
+    db.prepare("UPDATE coordinator_quality_receipts SET stage=? WHERE receipt_id=?").run(stage,r.receipt_id);
+  };
+  seed("DOWNLOAD","media_validation",media,{status:"PASS",media_sha256:media});
+  seed("SUBTITLE_REVIEW","subtitle_review",subtitle,freeze,"bbc-quality-v3");
+  seed("LEARNING_CONTENT_GENERATION","learning_review",learning,{kit_validation:"valid",subtitle_sha256:subtitle,learning_content_sha256:learning});
+  seed("CONTENT_VALIDATION","content_validation",combined,{ok:true,hashes,stale:false});
+  seed("NATIVE_VALIDATION","native_validation",combined,{status:"PASSED",subtitle_sha256:subtitle,learning_content_sha256:learning});
+  seed("LOCAL_PUBLICATION","local_publication",combined,{status:"READY",media_sha256:media,subtitle_sha256:subtitle,learning_content_sha256:learning});
+  const manifest=coordinatorPublicationManifestHash({job_id:job.job_id,job_key:jobKey,title,checkpoint},listJobArtifacts(db,job.job_id) as Array<Record<string,any>>);
+  db.close();
+  // The synthetic blobs are deliberately absent: Publisher must stop before provider I/O.
+  const server=createCoordinatorServer({databasePath,artifactDirectory,adminToken:ADMIN,firebasePublisher:{target:{project:"demo-contract-http",bucket:"demo-contract-http.appspot.com",uid:"fixture",firestoreBase:"http://127.0.0.1:1/",storageBase:"http://127.0.0.1:1/",storageUploadBase:"http://127.0.0.1:1/"},publisherId:"fixture",credentialProvider:()=>"test-only"}});
+  await new Promise<void>(resolve=>server.listen(0,"127.0.0.1",resolve));
+  const addr=server.address();assert.ok(addr&&typeof addr!=="string");
+  const base="http://127.0.0.1:"+addr.port;
+  try{
+    const path="/api/v1/jobs/"+job.job_id+"/publications/prepare";
+    const body={fencing_token:lease.fencing_token,idempotency_key:"contract-http",manifest_hash:manifest};
+    const prepared=await json(base,path,worker(token,"POST",body,{"idempotency-key":"contract-http"}));
+    assert.equal(prepared.response.status,202);
+    const inspect=openCoordinatorDatabase(databasePath);
+    try{
+      const stored=inspect.prepare("SELECT payload_json,dependency_hash FROM coordinator_quality_receipts WHERE job_id=? AND receipt_type=?").get(job.job_id,"firebase_publication_quality") as {payload_json:string;dependency_hash:string};
+      const payload=JSON.parse(stored.payload_json);
+      assert.equal(stored.dependency_hash,manifest);
+      assert.equal(payload.source,"coordinator-derived-v3");
+      assert.equal(payload.quality_review_status,"PASSED");
+      assert.equal(payload.quality_gate.native_validation,true);
+    }finally{inspect.close();}
+    const statusPath="/api/v1/jobs/"+job.job_id+"/publications/"+prepared.body.publication_id;
+    let status:any;
+    for(let i=0;i<80;i++){
+      status=(await json(base,statusPath,worker(token,"GET"))).body;
+      if(status.last_error_code)break;
+      await delay(50);
+    }
+    assert.equal(status.state,"RECONCILE_REQUIRED");
+    assert.equal(status.last_error_code,"COORDINATOR_PUBLICATION_FAILED");
+    // Unrecognized OS errors must not leak filesystem paths to the worker.
+  }finally{await new Promise<void>(resolve=>server.close(()=>resolve()));await rm(root,{recursive:true,force:true,maxRetries:5,retryDelay:100});}
 });

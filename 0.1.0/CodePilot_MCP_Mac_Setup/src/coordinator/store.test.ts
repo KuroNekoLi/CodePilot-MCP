@@ -8,7 +8,7 @@ import test from "node:test";
 import { BBC_COORDINATOR_WORKFLOW } from "./bbc-client.js";
 import {
   authenticateWorker, claimNextJob, createJobs, exportProgressCsv, getBbcWorkerToolCapabilities, hashCanonical, issueWorker, listJobArtifacts, releaseLease, getBbcWorkerPool, assertBbcAgentSlot, listWorkflowJobPage,
-  getCoordinatorMaintenance, getJob, openCoordinatorDatabase, preparePublication, registerArtifact, claimPublication, finishPublication,
+  getCoordinatorMaintenance, getJob, openCoordinatorDatabase, deriveV3PublicationQualityReceipt, preparePublication, registerArtifact, claimPublication, finishPublication,
   registerWorkflow, reportCheckpoint, revokeWorker, setCoordinatorMaintenance, submitQualityReceipt, failPublication, type WorkerIdentity,
 } from "./store.js";
 
@@ -151,7 +151,7 @@ test("publication request is idempotent and worker-provided Firebase readback is
   const f=fixture();try{
     issueWorker(f.db,worker("mac",["elp.native.validate"]),NOW);createJobs(f.db,WORKFLOW.workflow_id,[{job_key:"bbc-video-005",title:"BBC video",stage:"FIREBASE_SYNCHRONIZATION"}],NOW);
     const job=claimNextJob(f.db,"mac",WORKFLOW.workflow_id,30_000,NOW)!;const manifest="b".repeat(64),target={project:"demo-test",bucket:"demo-test.appspot.com",uid:"isolated-owner",material_id:"bbc_bbc-video-005"};
-    const payload={quality_review_status:"PASSED"},quality=submitQualityReceipt(f.db,job.job_id,{worker_id:"mac",fencing_token:job.fencing_token},{receipt_type:"firebase_publication_quality",receipt_sha256:hashCanonical(payload),dependency_hash:manifest,validator_version:"test",payload},NOW+1);
+    const payload={quality_review_status:"PASSED",quality_gate:{subtitle_reviewed:true,learning_reviewed:true,content_validation:true}},quality=submitQualityReceipt(f.db,job.job_id,{worker_id:"mac",fencing_token:job.fencing_token},{receipt_type:"firebase_publication_quality",receipt_sha256:hashCanonical(payload),dependency_hash:manifest,validator_version:"test",payload},NOW+1);
     const request={idempotency_key:"bbc-video-005-current",manifest_hash:manifest,target,quality_receipt_id:quality.receipt_id};
     const one=preparePublication(f.db,job.job_id,{worker_id:"mac",fencing_token:job.fencing_token},request,NOW+2);
     const two=preparePublication(f.db,job.job_id,{worker_id:"mac",fencing_token:job.fencing_token},request,NOW+3);
@@ -169,7 +169,7 @@ test("safe drain pauses new Publisher claims and waits for active Firebase publi
   const f=fixture();try{
     issueWorker(f.db,worker("mac",["bbc.pipeline","workflow.other-workflow"]),NOW);createJobs(f.db,WORKFLOW.workflow_id,[{job_key:"drain-publish-1",title:"Safe publisher drain",stage:"FIREBASE_SYNCHRONIZATION"}],NOW);
     const job=claimNextJob(f.db,"mac",WORKFLOW.workflow_id,30_000,NOW)!,manifest="c".repeat(64),target={project:"demo-test",bucket:"demo-test.appspot.com",uid:"isolated-owner",material_id:"bbc_drain-publish-1"};
-    const payload={quality_review_status:"PASSED"},quality=submitQualityReceipt(f.db,job.job_id,{worker_id:"mac",fencing_token:job.fencing_token},{receipt_type:"firebase_publication_quality",receipt_sha256:hashCanonical(payload),dependency_hash:manifest,validator_version:"test",payload},NOW+1);
+    const payload={quality_review_status:"PASSED",quality_gate:{subtitle_reviewed:true,learning_reviewed:true,content_validation:true}},quality=submitQualityReceipt(f.db,job.job_id,{worker_id:"mac",fencing_token:job.fencing_token},{receipt_type:"firebase_publication_quality",receipt_sha256:hashCanonical(payload),dependency_hash:manifest,validator_version:"test",payload},NOW+1);
     const prepared=preparePublication(f.db,job.job_id,{worker_id:"mac",fencing_token:job.fencing_token},{idempotency_key:"drain-publish-1",manifest_hash:manifest,target,quality_receipt_id:quality.receipt_id},NOW+2);
     const initial=setCoordinatorMaintenance(f.db,true,undefined,NOW+3);assert.equal(initial.drained,true);assert.equal(claimPublication(f.db,"publisher-a",NOW+4),null);
     setCoordinatorMaintenance(f.db,false,initial.generation,NOW+5);const publisher=claimPublication(f.db,"publisher-a",NOW+6)!;assert.equal(publisher.publication_id,prepared.publication_id);
@@ -455,7 +455,7 @@ test("BBC CSV projects canonical URL and only current readback-verified artifact
     for(const [type,sha] of [["media",media],["bilingual_srt",subtitle]]){
       registerArtifact(f.db,job.job_id,lease,{sha256:sha!,size_bytes:100,artifact_type:type!,storage_key:sha!.slice(0,2)+"/"+sha},NOW+1);
     }
-    const payload={quality_review_status:"PASSED"};
+    const payload={quality_review_status:"PASSED",quality_gate:{subtitle_reviewed:true,learning_reviewed:true,content_validation:true}};
     const quality=submitQualityReceipt(f.db,job.job_id,lease,{receipt_type:"firebase_publication_quality",receipt_sha256:hashCanonical(payload),dependency_hash:manifest,validator_version:"fixture",payload},NOW+2);
     preparePublication(f.db,job.job_id,lease,{idempotency_key:"csv-verified",manifest_hash:manifest,target:{project:"demo-csv",bucket:"demo-csv.appspot.com",uid:"fixture",material_id:"bbc_"+video},quality_receipt_id:quality.receipt_id},NOW+3);
     const publisher=claimPublication(f.db,"publisher",NOW+4)!;
@@ -530,7 +530,7 @@ test("Permanent category failure permits a new fenced publication generation wit
     let lease={worker_id:"category-recovery",fencing_token:job.fencing_token};
     const target={project:"demo-category",bucket:"demo-category.appspot.com",uid:"fixture",material_id:"bbc_"+video};
     const receipt=(receipt_type:string,payload:Record<string,unknown>,now:number)=>submitQualityReceipt(f.db,job.job_id,lease,{receipt_type,receipt_sha256:hashCanonical(payload),dependency_hash:manifest,validator_version:"fixture",payload},now).receipt_id;
-    const first=preparePublication(f.db,job.job_id,lease,{idempotency_key:"category-generation-1",manifest_hash:manifest,target,quality_receipt_id:receipt("firebase_publication_quality",{quality_review_status:"PASSED"},NOW+1)},NOW+2);
+    const first=preparePublication(f.db,job.job_id,lease,{idempotency_key:"category-generation-1",manifest_hash:manifest,target,quality_receipt_id:receipt("firebase_publication_quality",{quality_review_status:"PASSED",quality_gate:{subtitle_reviewed:true,learning_reviewed:true,content_validation:true}},NOW+1)},NOW+2);
     const publisher=claimPublication(f.db,"publisher",NOW+3)!;
     assert.equal(first.publication_generation,1);
     failPublication(f.db,publisher,"publisher","BBC_FIREBASE_CATEGORY_TARGET_INVALID",NOW+4);
@@ -538,7 +538,7 @@ test("Permanent category failure permits a new fenced publication generation wit
     job=claimNextJob(f.db,"category-recovery",BBC_COORDINATOR_WORKFLOW.workflow_id,120000,NOW+5,undefined,1,{jobId:seed.job_id,expectedStatus:"FAILED"})!;
     assert.ok(job);lease={worker_id:"category-recovery",fencing_token:job.fencing_token};
     // The receipt must be new and bound to the current fence, not a duplicate prior receipt.
-    const quality=receipt("firebase_publication_quality",{quality_review_status:"PASSED",fencing_token:lease.fencing_token,recovery_generation:2},NOW+6);
+    const quality=receipt("firebase_publication_quality",{quality_review_status:"PASSED",quality_gate:{subtitle_reviewed:true,learning_reviewed:true,content_validation:true},fencing_token:lease.fencing_token,recovery_generation:2},NOW+6);
     const input={idempotency_key:"category-generation-2",manifest_hash:manifest,target,quality_receipt_id:quality};
     assert.throws(()=>preparePublication(f.db,job.job_id,lease,input,NOW+7),/RECOVERY_EVIDENCE_REQUIRED/);
     receipt("recovery_review",{resolved:true,evidence:["fixture verified unique direct-child alias"],resolution:"Verified corrected category mapping"},NOW+8);
@@ -735,4 +735,74 @@ test("explicit Taipei date ranges admit historical jobs only under a valid sweep
   finishBbcDiscoverySweep(f.db,"range-worker",1,sweep.sweep_id!,false,now);
   assert.equal(claimNextJob(f.db,"range-worker",flow,300000,now,entry.job_key)?.job_key,entry.job_key);
  }finally{f.close();}
+});
+
+test("Publisher receipt contract rejects incomplete or false gates before ownership transfer",()=>{
+  const f=fixture();try{
+    issueWorker(f.db,worker("receipt-contract",["elp.native.validate"]),NOW);
+    const job=createJobs(f.db,WORKFLOW.workflow_id,[{job_key:"receipt-contract-1",title:"Contract test",stage:"FIREBASE_SYNCHRONIZATION"}],NOW).jobs[0]!;
+    const claimed=claimNextJob(f.db,"receipt-contract",WORKFLOW.workflow_id,120000,NOW)!;
+    const lease={worker_id:"receipt-contract",fencing_token:claimed.fencing_token};
+    const manifest="a".repeat(64);
+    const submit=(payload:Record<string,unknown>)=>submitQualityReceipt(f.db,job.job_id,lease,{receipt_type:"firebase_publication_quality",receipt_sha256:hashCanonical(payload),dependency_hash:manifest,validator_version:"fixture",payload},NOW+1);
+    for(const payload of [
+      {status:"READY"},
+      {quality_review_status:"PASSED"},
+      {quality_review_status:"PASSED",quality_gate:{subtitle_reviewed:true,learning_reviewed:true}},
+      {quality_review_status:"PASSED",quality_gate:{subtitle_reviewed:true,learning_reviewed:"true",content_validation:true}},
+      {quality_review_status:"PASSED",quality_gate:{subtitle_reviewed:true,learning_reviewed:true,content_validation:false}},
+    ])assert.throws(()=>submit(payload),/COORDINATOR_PUBLICATION_QUALITY_RECEIPT_INVALID/);
+    assert.equal(getJob(f.db,job.job_id)?.status,"RUNNING");
+    assert.equal((f.db.prepare("SELECT COUNT(*) AS n FROM coordinator_publications").get() as {n:number}).n,0);
+    const valid={quality_review_status:"PASSED",quality_gate:{subtitle_reviewed:true,learning_reviewed:true,content_validation:true}};
+    const r=submit(valid);
+    const request={idempotency_key:"receipt-contract-1",manifest_hash:manifest,target:{project:"demo-contract",bucket:"demo-contract.appspot.com",uid:"fixture",material_id:"bbc_receipt-contract-1"},quality_receipt_id:r.receipt_id};
+    // Fixture-only historical malformed receipt: prepare must catch persisted bad data too.
+    const malformed={status:"READY"};
+    f.db.prepare("UPDATE coordinator_quality_receipts SET payload_json=?,receipt_sha256=? WHERE receipt_id=?").run(JSON.stringify(malformed),hashCanonical(malformed),r.receipt_id);
+    assert.throws(()=>preparePublication(f.db,job.job_id,lease,request,NOW+2),/COORDINATOR_PUBLICATION_QUALITY_RECEIPT_INVALID/);
+    assert.equal(getJob(f.db,job.job_id)?.status,"RUNNING");
+    const corrected=submit({...valid,schema_version:1});
+    assert.equal(preparePublication(f.db,job.job_id,lease,{...request,quality_receipt_id:corrected.receipt_id},NOW+3).state,"REQUESTED");
+  }finally{f.close();}
+});
+
+test("V3 Publisher assembles a manifest/fence-bound receipt from exact prior stage evidence",()=>{
+  const f=fixture();try{
+    registerWorkflow(f.db,BBC_COORDINATOR_WORKFLOW,NOW);
+    issueWorker(f.db,worker("derive-v3",["bbc.pipeline"]),NOW);
+    const media="a".repeat(64),subtitle="b".repeat(64),learning="c".repeat(64),comparison="d".repeat(64),decision="e".repeat(64),preflight="f".repeat(64),manifest="1".repeat(64);
+    const hashes={media,subtitle,learning_content:learning},combined=hashCanonical(hashes);
+    const freeze={quality_pipeline_version:3,decision:"SEMANTIC_ACCEPTED",media_sha256:media,subtitle_sha256:subtitle,comparison_sha256:comparison,decision_sha256:decision};
+    const job=createJobs(f.db,BBC_COORDINATOR_WORKFLOW.workflow_id,[{job_key:"DeriveV3abc",title:"Receipt fixture",stage:"FIREBASE_SYNCHRONIZATION",checkpoint:{quality_pipeline_version:3,hashes,v3_freeze:freeze,v3_final_preflight:{status:"READY",sha256:preflight,dependency_hash:combined}}}],NOW).jobs[0]!;
+    const claimed=claimNextJob(f.db,"derive-v3",BBC_COORDINATOR_WORKFLOW.workflow_id,120000,NOW)!;
+    const lease={worker_id:"derive-v3",fencing_token:claimed.fencing_token};
+    const artifact=(type:string,sha:string,dependency_hash:string)=>registerArtifact(f.db,job.job_id,lease,{sha256:sha,size_bytes:100,artifact_type:type,dependency_hash,storage_key:sha.slice(0,2)+"/"+sha},NOW+1);
+    artifact("bilingual_srt",subtitle,media);artifact("v3_full_comparison",comparison,hashCanonical({media,subtitle}));artifact("v3_subtitle_decision",decision,subtitle);artifact("learning_content",learning,subtitle);artifact("v3_final_preflight",preflight,combined);
+    // Rehydrate prior-stage records in this isolated fixture, not in production.
+    const evidence=(stage:string,type:string,dep:string,payload:Record<string,unknown>,validator_version="fixture")=>{
+      const r=submitQualityReceipt(f.db,job.job_id,lease,{receipt_type:type,receipt_sha256:hashCanonical(payload),dependency_hash:dep,validator_version,payload},NOW+1);
+      f.db.prepare("UPDATE coordinator_quality_receipts SET stage=? WHERE receipt_id=?").run(stage,r.receipt_id);
+      return r.receipt_id;
+    };
+    evidence("DOWNLOAD","media_validation",media,{status:"PASS"});
+    evidence("SUBTITLE_REVIEW","subtitle_review",subtitle,freeze,"bbc-quality-v3");
+    evidence("LEARNING_CONTENT_GENERATION","learning_review",learning,{kit_validation:"valid",subtitle_sha256:"9".repeat(64)});
+    evidence("CONTENT_VALIDATION","content_validation",combined,{ok:true,stale:false});
+    evidence("LOCAL_PUBLICATION","local_publication",combined,{status:"READY"});
+    assert.throws(()=>deriveV3PublicationQualityReceipt(f.db,job.job_id,lease,manifest,NOW+2),/EVIDENCE_REQUIRED:learning_review/);
+    evidence("LEARNING_CONTENT_GENERATION","learning_review",learning,{kit_validation:"valid",subtitle_sha256:subtitle});
+    evidence("NATIVE_VALIDATION","native_validation","9".repeat(64),{status:"PASSED"});
+    assert.throws(()=>deriveV3PublicationQualityReceipt(f.db,job.job_id,lease,manifest,NOW+2),/EVIDENCE_REQUIRED:native_validation/);
+    const native=evidence("NATIVE_VALIDATION","native_validation",combined,{status:"PASSED",subtitle_sha256:subtitle,learning_content_sha256:learning});
+    assert.throws(()=>deriveV3PublicationQualityReceipt(f.db,job.job_id,{...lease,fencing_token:lease.fencing_token+1},manifest,NOW+2),/LEASE_LOST/);
+    const receipt=deriveV3PublicationQualityReceipt(f.db,job.job_id,lease,manifest,NOW+2);
+    const again=deriveV3PublicationQualityReceipt(f.db,job.job_id,lease,manifest,NOW+3);
+    assert.equal(again.receipt_id,receipt.receipt_id);
+    const saved=f.db.prepare("SELECT payload_json FROM coordinator_quality_receipts WHERE receipt_id=?").get(receipt.receipt_id) as {payload_json:string};
+    const payload=JSON.parse(saved.payload_json);
+    assert.equal(payload.manifest_hash,manifest);assert.equal(payload.fencing_token,lease.fencing_token);
+    assert.equal(payload.native_validation_receipt_id,native);assert.equal(payload.quality_gate.native_validation,true);
+    assert.equal(preparePublication(f.db,job.job_id,lease,{idempotency_key:"derive-v3-1",manifest_hash:manifest,target:{project:"demo-derived",bucket:"demo-derived.appspot.com",uid:"fixture",material_id:"bbc_DeriveV3abc"},quality_receipt_id:receipt.receipt_id},NOW+4).state,"REQUESTED");
+  }finally{f.close();}
 });
