@@ -100,4 +100,29 @@ class QualityV3(unittest.TestCase):
                 self.assertEqual(q.preflight(req)["status"],"READY")
                 req["limits"]["artifact_bytes"]=2
                 self.assertEqual(q.preflight(req)["blockers"],["MEDIA_TOO_LARGE"])
+    def test_preflight_full_decode_receipt_evidence(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p=Path(tmp)/"audio";p.write_bytes(b"abc")
+            req={"media":str(p),"media_sha256":q.sha(p),"require_full_decode":True,"limits":{"artifact_bytes":10,"media_bytes":10,"publisher_configured":True}}
+            with patch.object(q,"probe",return_value=(4000,"m4a")),patch.object(q,"run",return_value=b"") as run:
+                result=q.preflight(req)
+                self.assertTrue(result["full_decode"])
+                self.assertEqual(result["media_sha256"],q.sha(p))
+                self.assertIn("-xerror",run.call_args.args[0])
+                self.assertIn("0:a",run.call_args.args[0])
+            with patch.object(q,"probe",return_value=(4000,"m4a")),patch.object(q,"run",side_effect=RuntimeError("decode failed")):
+                with self.assertRaisesRegex(RuntimeError,"decode failed"):q.preflight(req)
+            with patch.object(q,"probe",return_value=(4000,"m4a")),patch.object(q,"run",side_effect=lambda *args:p.write_bytes(b"changed")):
+                with self.assertRaisesRegex(ValueError,"MEDIA_CHANGED_DURING_DECODE"):q.preflight(req)
+            with patch.object(q,"probe",return_value=(4000,"m4a")),patch.object(q,"run") as run:
+                with self.assertRaisesRegex(ValueError,"MEDIA_HASH_MISMATCH"):q.preflight(req)
+                run.assert_not_called()
+                req["media_sha256"]=q.sha(p)
+                req["require_full_decode"]=False
+                self.assertFalse(q.preflight(req)["full_decode"])
+                run.assert_not_called()
+                req["require_full_decode"]=True
+                req["limits"]["artifact_bytes"]=1
+                self.assertFalse(q.preflight(req)["full_decode"])
+                run.assert_not_called()
 if __name__=="__main__":unittest.main()

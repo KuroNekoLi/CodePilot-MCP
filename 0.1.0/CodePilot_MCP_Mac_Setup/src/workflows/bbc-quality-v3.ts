@@ -7,7 +7,7 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { assertBbcLibraryPath, assessBbcQualityPolicyV2, validateBbcSrt } from "./bbc-quality.js";
 import { bbcVideoId } from "../coordinator/job-key.js";
-import { getRemoteJob, listArtifactsRemote, downloadArtifactRemote, uploadArtifactRemote, renewRemote, checkpointRemote, submitReceiptRemote, hashCanonical, resolveBbcArtifactRoot, type RemoteConfig } from "../coordinator/bbc-client.js";
+import { getRemoteJob, listArtifactsRemote, downloadArtifactRemote, uploadArtifactRemote, renewRemote, checkpointRemote, submitReceiptRemote, listQualityReceiptsRemote, hashCanonical, resolveBbcArtifactRoot, type RemoteConfig } from "../coordinator/bbc-client.js";
 
 const exec = promisify(execFile);
 const HASH = /^[a-f0-9]{64}$/;
@@ -29,6 +29,21 @@ export function v3FinalSizeCheck(limits:Record<string,any>,sizes:{media:number;s
   const max=Math.min(limits.artifact_bytes,256*1024*1024);
   return {status:limits.publisher_configured===true&&sizes.media>0&&sizes.media<=Math.min(max,limits.media_bytes)&&sizes.subtitle>0&&sizes.subtitle<=Math.min(max,limits.small_bytes)&&sizes.learning>0&&sizes.learning<=Math.min(max,limits.small_bytes)?"READY":"BLOCKED",sizes,limits};
 }
+// Only reuse a genuine matching receipt, never a caller-provided success flag.
+export function findMediaValidationReceipt(receipts:Record<string,unknown>[],mediaHash:string){
+  return receipts.find(r=>{
+    const p=obj(r.payload);
+    return r.stage==="DOWNLOAD"&&r.receipt_type==="media_validation"&&r.dependency_hash===mediaHash&&
+      p.full_decode===true&&p.media_sha256===mediaHash&&p.ok!==false&&r.receipt_sha256===hashCanonical(p);
+  });
+}
+export function mediaValidationPayload(result:Record<string,unknown>,mediaHash:string){
+  if(result.status!=="READY"||result.full_decode!==true||result.media_sha256!==mediaHash||
+      !Number.isSafeInteger(result.duration_ms)||Number(result.duration_ms)<=0)
+    throw Error("BBC_DOWNLOAD_MEDIA_VALIDATION_REQUIRED");
+  return {ok:true,full_decode:true,media_sha256:mediaHash,duration_ms:result.duration_ms,format:result.format,media_bytes:result.media_bytes};
+}
+
 const activeOperations=new Set<string>();
 export async function runBbcQualityV3(config:RemoteConfig,input:V3Input){
   const key=input.jobId;
@@ -121,10 +136,18 @@ async function runV3Operation(config:RemoteConfig,input:V3Input){
       await checkLease();return await checkpointRemote(config,jobId,fence,{stage,status:"RUNNING",patch:{quality_v3_rewind:true}});
     }
     if(op==="preflight"){
-      const r=await python({op,limits,title_length:String(job.title??"").trim().length});
+      const prior=findMediaValidationReceipt((await listQualityReceiptsRemote(config,jobId,fence)).receipts,mediaHash);
+      const r=await python({op,limits,title_length:String(job.title??"").trim().length,require_full_decode:!prior});
+      if(r.data.media_sha256!==mediaHash)throw Error("BBC_DOWNLOAD_MEDIA_HASH_MISMATCH");
       const sha=await record("v3_publication_preflight",r.path,mediaHash,r.data.schema);
       await checkpoint({quality_pipeline_version:3,hashes:{...hashes,media:mediaHash},v3_preflight:{sha256:sha,status:r.data.status,media_sha256:mediaHash,duration_ms:r.data.duration_ms}});
-      return {...r.data,artifact_sha256:sha};
+      let receipt=prior;
+      if(r.data.status==="READY"&&!receipt){
+        const payload=mediaValidationPayload(r.data,mediaHash);
+        await checkLease();
+        receipt=obj(await submitReceiptRemote(config,jobId,fence,{receiptType:"media_validation",receiptSha256:hashCanonical(payload),dependencyHash:mediaHash,validatorVersion:"bbc-download-media-v1",payload}));
+      }
+      return {...r.data,artifact_sha256:sha,media_validation_receipt:receipt??null};
     }
     if(op==="final-preflight"){
       const sub=await checked(input.subtitlePath,requireHash(hashes.subtitle)),learning=await checked(input.learningPath,requireHash(hashes.learning_content));
