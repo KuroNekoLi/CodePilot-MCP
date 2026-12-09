@@ -170,7 +170,10 @@ function assertFirebaseReadback(job: Job, raw: unknown): void {
   const keys = ["asset_index","material_index","subtitle_en","subtitle_zh","learning_index","materialTitle", ...(job.category ? ["materialFolders","category"] : [])];
   if (receipt?.video_id !== job.video_id || receipt.firebase_sync_status !== "VERIFIED" || receipt.material_id !== "bbc_" + job.video_id || !rb ||
       !job.media_hash || !job.subtitle_hash || !job.learning_content_hash ||
-      rb.media !== job.media_hash || rb.subtitle !== job.subtitle_hash || rb.learning_content !== job.learning_content_hash ||
+      rb.media !== job.media_hash || rb.subtitle !== job.subtitle_hash ||
+      (rb.reviewed_learning_content ?? rb.learning_content) !== job.learning_content_hash ||
+      !/^[a-f0-9]{64}$/.test(rb.learning_content ?? "") ||
+      (rb.reviewed_learning_content !== undefined && !/^[a-f0-9]{64}$/.test(rb.learning_document_id ?? "")) ||
       keys.some(key => !/^[a-f0-9]{64}$/.test(rb[key] ?? ""))) throw new Error("BBC_FIREBASE_READBACK_REQUIRED");
 }
 
@@ -338,7 +341,7 @@ export function recordFirebaseSync(videoId: string, workerId: string, result: Aw
   const receiptSha = createHash("sha256").update(JSON.stringify(receipt)).digest("hex");
   const afterSync = checkpointBbcJob({
     video_id: videoId, worker_id: workerId, stage: "FIREBASE_SYNCHRONIZATION", status: "PENDING",
-    patch: { firebase_sync_status: "VERIFIED", media_hash: result.readback.media!, subtitle_hash: result.readback.subtitle!, learning_content_hash: result.readback.learning_content!, error_details: null },
+    patch: { firebase_sync_status: "VERIFIED", media_hash: result.readback.media!, subtitle_hash: result.readback.subtitle!, learning_content_hash: result.readback.reviewed_learning_content ?? result.readback.learning_content!, error_details: null },
     checkpoint: { firebase_sync_receipt: receipt, quality_gate: { ...priorGate, firebase_objects_readback: true, firebase_index_readback: true, receipt_sha256: receiptSha } },
   }, verifiedFirebaseTransition);
   if (afterSync.current_stage !== "FINAL_VERIFICATION") throw new Error("BBC_FIREBASE_FINAL_STAGE_TRANSITION_FAILED");
