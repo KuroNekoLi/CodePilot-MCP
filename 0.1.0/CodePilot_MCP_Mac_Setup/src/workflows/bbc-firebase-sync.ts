@@ -101,6 +101,14 @@ function decodeValue(value: Record<string, any>): unknown {
   if ("doubleValue" in value) return value.doubleValue;
   if ("booleanValue" in value) return value.booleanValue;
   if ("nullValue" in value) return null;
+  // Firestore server-generated completion/update timestamps are RFC3339
+  // strings. Preserve their nanosecond precision instead of converting to Date.
+  if ("timestampValue" in value) {
+    const timestamp=value.timestampValue;
+    if(typeof timestamp!=="string"||!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?Z$/u.test(timestamp)||!Number.isFinite(Date.parse(timestamp)))
+      throw new Error("BBC_FIREBASE_REMOTE_FIELD_INVALID");
+    return timestamp;
+  }
   if ("mapValue" in value) return decodeFields(value.mapValue.fields ?? {});
   if ("arrayValue" in value) return (value.arrayValue.values ?? []).map(decodeValue);
   throw new Error("BBC_FIREBASE_REMOTE_FIELD_INVALID");
