@@ -6,7 +6,7 @@ import { copyFile, mkdir, mkdtemp, readFile, stat, rm, readFile as readFileAsync
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { after, before, test } from "node:test";
-import { canonicalLearningPublication, configureBbcFirebaseOwner, publishBbcArtifacts, syncBbcJobToFirebase } from "./bbc-firebase-sync.js";
+import { canonicalLearningPublication, configureBbcFirebaseOwner, publishBbcArtifacts, syncBbcJobToFirebase, publicationProjectionPlan, requireCatalogV3, catalogV3ProjectionEvidence } from "./bbc-firebase-sync.js";
 
 const scratch = await mkdtemp(join(tmpdir(), "bbc-firebase-sync-"));
 const previousData = process.env.CODEPILOT_DATA_DIR;
@@ -326,4 +326,58 @@ test("canonical learning publication preserves semantic identity and reviewed so
   assert.equal(result.documentId,digest(Buffer.from('["learning-document-v1",'+expected.toString("utf8")+']')));
   assert.throws(()=>canonicalLearningPublication(raw,digest(expected)),/REVIEWED_HASHES_REQUIRED/);
   assert.deepEqual(canonicalLearningPublication(expected,digest(expected)),result);
+});
+
+
+test("V3 publication plan routes only changed canonical source writes and fences prior routes",async()=>{
+  const uid="fixture-owner",materialId="bbc_demo",inboxId="inbox-demo",payloadHash="a".repeat(64);
+  const identity={service:"fixture",publication_id:"pub-demo",generation:2};
+  const prior={fields:{protocolVersion:3},updateTime:"2026-12-09T00:00:00.000Z"};
+  const readPaths:string[]=[];
+  const client={readDoc:async(path:readonly string[])=>{readPaths.push(path.join("/"));return path.at(-1)===createHash("sha256").update("materials/"+materialId).digest("hex")?prior:null;}};
+  const writes=[
+    {path:["users",uid,"materials",materialId],fields:{materialId},previous:null},
+    {path:["users",uid,"materials",materialId,"subtitleTracks","en"],fields:{},previous:null},
+    {path:["users",uid,"libraryChanges","materialFolders_"+materialId],fields:{},previous:null},
+    {path:["users",uid,"mediaAssets","asset"],fields:{},previous:null},
+    {path:["users",uid,"publicationGenerations",materialId],fields:{},previous:null},
+  ];
+  const plan=await publicationProjectionPlan(client,uid,materialId,identity,inboxId,payloadHash,writes);
+  assert.equal(plan.length,4);assert.equal(readPaths.length,3);
+  assert.deepEqual(plan[0]?.previous,prior);
+  const inbox=plan.at(-1)!;
+  assert.equal(inbox.previous,null);assert.equal(inbox.fields.status,"PENDING");
+  assert.deepEqual(inbox.fields.sourcePaths,["materials/"+materialId,"materials/"+materialId+"/subtitleTracks/en","libraryChanges/materialFolders_"+materialId]);
+  await assert.rejects(publicationProjectionPlan(client,uid,materialId,identity,inboxId,payloadHash,[...writes,
+    {path:["users","foreign","materials",materialId],fields:{},previous:null}]),/SCOPE_INVALID/);
+});
+
+test("V3 readback requires active manifest, exact inbox identity and coherent partitions",async()=>{
+  const uid="fixture-owner",materialId="bbc_demo",inboxId="inbox-demo",payloadHash="a".repeat(64);
+  const identity={service:"fixture",publication_id:"pub-demo",generation:2};
+  const expected={materialId,title:"Lesson",assetId:"asset",mediaHash:"b".repeat(64),mediaBytes:10,
+    subtitleHash:"c".repeat(64),subtitleBytes:5,learningHash:"d".repeat(64),learningBytes:6,documentId:"learning",
+    folderId:null,rootId:null,folderName:null};
+  const state={protocolVersion:3,domain:"catalog",ready:true,generation:4,revision:1,retentionFloor:0,snapshotGeneration:4,partitionCount:1};
+  const docs=new Map<string,Record<string,unknown>>([
+    ["syncV3/manifest",{protocolVersion:3,status:"ACTIVE"}],
+    ["syncV3/catalogState",state],
+    ["publicationProjectionInbox/"+inboxId,{protocolVersion:3,ownerId:uid,inboxId,materialId,publicationId:identity.publication_id,publicationGeneration:2,payloadHash,status:"COMPLETED",projectionGeneration:4,projectionSequence:1}],
+    ["syncV3/catalogState/snapshots/g4-p00",{protocolVersion:3,domain:"catalog",generation:4,partitionCount:1,index:0,
+      snapshot:{schemaVersion:1,epoch:4,revision:1,highWater:1,folders:[],standaloneSubtitles:[],tombstones:[],
+        materials:[{id:materialId,displayName:expected.title,assetId:expected.assetId,sha256:expected.mediaHash,byteLength:10,folderIds:[],
+          subtitleTracks:["en","zh-TW"].map(languageTag=>({languageTag,sha256:expected.subtitleHash,byteLength:5,cueProjection:"bilingual"})),
+          learningManifest:{documentId:expected.documentId,sha256:expected.learningHash,byteLength:6}}]}}]
+  ]);
+  const client={readDoc:async(path:readonly string[])=>{const v=docs.get(path.slice(2).join("/"));return v?{fields:v}:null;}};
+  const proof=()=>catalogV3ProjectionEvidence(client,uid,expected,identity,inboxId,payloadHash);
+  assert.match((await proof())??"",/^[a-f0-9]{64}$/);
+  docs.set("syncV3/manifest",{protocolVersion:3,status:"STAGING"});
+  await assert.rejects(requireCatalogV3(client,uid),/NOT_ACTIVE/);
+  docs.set("syncV3/manifest",{protocolVersion:3,status:"ACTIVE"});
+  docs.get("publicationProjectionInbox/"+inboxId)!.status="PENDING";
+  assert.equal(await proof(),null);
+  docs.get("publicationProjectionInbox/"+inboxId)!.status="COMPLETED";
+  docs.get("publicationProjectionInbox/"+inboxId)!.publicationGeneration=1;
+  await assert.rejects(proof(),/IDENTITY_MISMATCH/);
 });
