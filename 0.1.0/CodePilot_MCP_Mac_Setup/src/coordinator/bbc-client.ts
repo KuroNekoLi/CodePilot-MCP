@@ -226,6 +226,22 @@ export async function releaseRemote(config:RemoteConfig,jobId:string,fencingToke
   return coordinatorRequest(config,`/jobs/${encodeURIComponent(jobId)}/lease/release`,{method:"POST",body:JSON.stringify({fencing_token:fencingToken})});
 }
 export async function checkpointRemote(config:RemoteConfig,jobId:string,fencingToken:number,input:{stage:string;status:string;patch?:Record<string,unknown>;checkpoint?:Record<string,unknown>}) {
+  // Partial translation progress must be portable before the lease can be released.
+  // Historical checkpoints without this new field remain readable.
+  const partial=input.checkpoint?.subtitle_generation_partial;
+  if(partial!==undefined){
+    if(!partial||typeof partial!=="object"||Array.isArray(partial)||input.stage!=="SUBTITLE_GENERATION")throw Error("BBC_COORDINATOR_PARTIAL_SUBTITLE_INVALID");
+    const draft=partial as Record<string,unknown>,sha=draft.sha256,dependency=draft.asr_candidate_sha256;
+    if(draft.status!=="INCOMPLETE"||typeof sha!=="string"||!/^[a-f0-9]{64}$/.test(sha)||typeof dependency!=="string"||!/^[a-f0-9]{64}$/.test(dependency))throw Error("BBC_COORDINATOR_PARTIAL_SUBTITLE_INVALID");
+    const registered=async()=> (await listArtifactsRemote(config,jobId,fencingToken)).artifacts.some(a=>a.sha256===sha&&a.artifact_type==="bilingual_srt_partial"&&a.stage==="SUBTITLE_GENERATION"&&a.dependency_hash===dependency);
+    if(!await registered()){
+      if(typeof draft.local_cache_path!=="string"||!draft.local_cache_path)throw Error("BBC_COORDINATOR_PARTIAL_SUBTITLE_ARTIFACT_REQUIRED");
+      await uploadArtifactRemote(config,{jobId,fencingToken,filePath:draft.local_cache_path,artifactType:"bilingual_srt_partial",schemaVersion:"bbc-bilingual-srt-draft-v1",dependencyHash:dependency,expectedSha256:sha});
+      if(!await registered())throw Error("BBC_COORDINATOR_PARTIAL_SUBTITLE_ARTIFACT_REQUIRED");
+    }
+    const {local_cache_path:_,...portable}=draft;
+    input={...input,checkpoint:{...input.checkpoint,subtitle_generation_partial:{...portable,artifact_type:"bilingual_srt_partial"}}};
+  }
   return coordinatorRequest(config,`/jobs/${encodeURIComponent(jobId)}/checkpoint`,{method:"PUT",body:JSON.stringify({fencing_token:fencingToken,...input})});
 }
 export async function workerAuthorizationRemote(config:RemoteConfig) {
@@ -241,7 +257,7 @@ export async function capabilityRemote(config:RemoteConfig,capabilities:string[]
 export async function listArtifactsRemote(config:RemoteConfig,jobId:string,fencingToken:number) {
   return coordinatorRequest<{artifacts:Array<Record<string,unknown>>;manifest_hash?:string}>(config,`/jobs/${encodeURIComponent(jobId)}/artifacts`,{headers:{"x-fencing-token":String(fencingToken)}});
 }
-export async function uploadArtifactRemote(config:RemoteConfig,input:{jobId:string;fencingToken:number;filePath:string;artifactType:string;schemaVersion?:string;validatorVersion?:string;dependencyHash?:string}) {
+export async function uploadArtifactRemote(config:RemoteConfig,input:{jobId:string;fencingToken:number;filePath:string;artifactType:string;schemaVersion?:string;validatorVersion?:string;dependencyHash?:string;expectedSha256?:string}) {
   const root=resolveBbcArtifactRoot();mkdirSync(root,{recursive:true,mode:0o700});
   const target=resolve(input.filePath);if(!isAbsolute(input.filePath)||target===root||!target.startsWith(`${root}${sep}`))throw new Error("BBC_COORDINATOR_ARTIFACT_PATH_OUTSIDE_CACHE");
   const realRoot=realpathSync(root),realTarget=realpathSync(target),rel=relative(realRoot,realTarget),stat=lstatSync(realTarget);
@@ -250,6 +266,7 @@ export async function uploadArtifactRemote(config:RemoteConfig,input:{jobId:stri
   for await(const chunk of createReadStream(realTarget)){size+=chunk.length;if(size>MAX_ARTIFACT_BYTES)throw new Error("BBC_COORDINATOR_ARTIFACT_FILE_INVALID");hash.update(chunk);}
   if(size!==stat.size)throw new Error("BBC_COORDINATOR_ARTIFACT_FILE_CHANGED");
   const sha256=hash.digest("hex");
+  if(input.expectedSha256!==undefined&&input.expectedSha256!==sha256)throw Error("BBC_COORDINATOR_ARTIFACT_HASH_MISMATCH");
   const response=await fetch(`${config.baseUrl}/api/v1/jobs/${encodeURIComponent(input.jobId)}/artifacts/${sha256}/content`,{method:"PUT",headers:{authorization:`Bearer ${config.token}`,...(config.agentSlot!==undefined?{"x-bbc-agent-slot":String(config.agentSlot)}:{}),"x-fencing-token":String(input.fencingToken),"content-type":"application/octet-stream","content-length":String(size)},body:Readable.toWeb(createReadStream(realTarget)),duplex:"half",signal:AbortSignal.timeout(300_000),redirect:"error"} as RequestInit);
   if(!response.ok)throw new Error(`BBC_COORDINATOR_ARTIFACT_UPLOAD_${response.status}`);
   return coordinatorRequest(config,`/jobs/${encodeURIComponent(input.jobId)}/artifacts`,{method:"POST",body:JSON.stringify({fencing_token:input.fencingToken,sha256,size_bytes:size,artifact_type:input.artifactType,...(input.schemaVersion?{schema_version:input.schemaVersion}:{}),...(input.validatorVersion?{validator_version:input.validatorVersion}:{}),...(input.dependencyHash?{dependency_hash:input.dependencyHash}:{})})});

@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { createServer } from "node:http";
-import { createReadStream, mkdtempSync, rmSync, statSync } from "node:fs";
+import { createReadStream, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { downloadArtifactRemote, listRemote, resolveBbcArtifactRoot } from "./bbc-client.js";
+import { checkpointRemote, downloadArtifactRemote, listRemote, resolveBbcArtifactRoot } from "./bbc-client.js";
 
 test("Coordinator artifact root resolves consistently without BBC_LIBRARY_DIRECTORY on Windows and macOS",()=>{
   const explicit=join(tmpdir(),"bbc-central-artifacts");
@@ -128,4 +128,38 @@ test("multi-source discovery submits all four channels in one sweep and skips li
   assert.equal(explicit.target_scan_complete,true);assert.equal(explicit.scan_complete,false);assert.equal(finished,false);
 
 
+});
+
+test("partial subtitle checkpoint uploads exact draft before release and strips local path", async t=>{
+  const root=mkdtempSync(join(tmpdir(),"bbc-partial-")),file=join(root,"draft.srt"),bytes=Buffer.from("draft subtitle");
+  writeFileSync(file,bytes);
+  const old=process.env.BBC_WORKFLOW_ARTIFACT_DIRECTORY;process.env.BBC_WORKFLOW_ARTIFACT_DIRECTORY=root;
+  t.after(()=>{if(old===undefined)delete process.env.BBC_WORKFLOW_ARTIFACT_DIRECTORY;else process.env.BBC_WORKFLOW_ARTIFACT_DIRECTORY=old;rmSync(root,{recursive:true,force:true});});
+  const sha=createHash("sha256").update(bytes).digest("hex"),dependency="a".repeat(64);
+  const refs:Record<string,unknown>[]=[];let uploads=0,checkpoints=0,last:Record<string,any>|undefined;
+  const server=createServer(async(req,res)=>{
+    const chunks:Buffer[]=[];for await(const chunk of req)chunks.push(Buffer.from(chunk));const body=Buffer.concat(chunks);
+    res.setHeader("content-type","application/json");
+    if(req.method==="GET"&&req.url?.endsWith("/artifacts")){res.end(JSON.stringify({artifacts:refs}));return;}
+    if(req.method==="PUT"&&req.url?.endsWith("/content")){assert.equal(req.headers["x-fencing-token"],"7");assert.deepEqual(body,bytes);uploads++;res.end("{}");return;}
+    if(req.method==="POST"&&req.url?.endsWith("/artifacts")){const data=JSON.parse(body.toString());refs.push({...data,stage:"SUBTITLE_GENERATION"});res.end(JSON.stringify(data));return;}
+    if(req.method==="PUT"&&req.url?.endsWith("/checkpoint")){last=JSON.parse(body.toString());checkpoints++;res.end("{}");return;}
+    res.writeHead(404).end("{}");
+  });
+  await new Promise<void>(resolve=>server.listen(0,"127.0.0.1",resolve));t.after(()=>server.close());
+  const address=server.address();assert.ok(address&&typeof address!=="string");
+  const config={baseUrl:`http://127.0.0.1:${address.port}`,workerId:"worker",token:"test-token",timeoutMs:1000};
+  const draft={status:"INCOMPLETE",sha256:sha,asr_candidate_sha256:dependency,local_cache_path:file,next_asr_segment_index:12};
+  const save=(partial:Record<string,unknown>)=>checkpointRemote(config,"job",7,{stage:"SUBTITLE_GENERATION",status:"RETRYABLE",checkpoint:{subtitle_generation_partial:partial}});
+  await assert.rejects(save({...draft,sha256:"b".repeat(64)}),/BBC_COORDINATOR_ARTIFACT_HASH_MISMATCH/);
+  await assert.rejects(save({...draft,local_cache_path:undefined}),/BBC_COORDINATOR_PARTIAL_SUBTITLE_ARTIFACT_REQUIRED/);
+  assert.equal(uploads,0);assert.equal(checkpoints,0);
+  await save(draft);
+  assert.equal(uploads,1);assert.equal(checkpoints,1);
+  assert.equal(last?.checkpoint.subtitle_generation_partial.artifact_type,"bilingual_srt_partial");
+  assert.equal(last?.checkpoint.subtitle_generation_partial.local_cache_path,undefined);
+  assert.equal(last?.checkpoint.subtitle_generation_partial.next_asr_segment_index,12);
+  await save({...draft,local_cache_path:undefined});
+  assert.equal(uploads,1);assert.equal(checkpoints,2);
+  assert.equal(refs[0]?.dependency_hash,dependency);
 });
