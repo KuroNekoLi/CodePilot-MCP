@@ -141,8 +141,14 @@ test("Windows policy rejects ACL readable by Everyone", {skip:process.platform !
   const f=await fixture();try{
     await f.install(f.receipt);
     const icacls=join(process.env.SystemRoot!,"System32","icacls.exe");
+    assert.ok(await governancePolicy(f.id,f.root));
     execFileSync(icacls,[f.config,"/grant","*S-1-1-0:(R)"],{stdio:"ignore"});
-    await assert.rejects(governancePolicy(f.id,f.root),/GIT_GOVERNANCE_POLICY_INVALID/);
+    await assert.rejects(governancePolicy(f.id,f.root),(error:unknown)=>{
+      assert.ok(error instanceof Error);
+      assert.equal(error.message,"GIT_GOVERNANCE_POLICY_INVALID");
+      assert.deepEqual(error.cause,{reason:"ACL_CHECK_DENIED"});
+      return true;
+    });
     execFileSync(icacls,[f.config,"/remove:g","*S-1-1-0"],{stdio:"ignore"});
     assert.ok(await governancePolicy(f.id,f.root));
   }finally{await f.close();}

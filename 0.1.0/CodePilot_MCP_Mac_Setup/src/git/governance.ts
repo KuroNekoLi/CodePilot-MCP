@@ -45,9 +45,16 @@ export function assertWindowsPrivate(path: string) {
   const script = `
     $ErrorActionPreference='Stop'
     $p=$env:CODEPILOT_GOVERNANCE_ACL_PATH
-    $item=Get-Item -LiteralPath $p -Force
-    if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { exit 2 }
-    $acl=Get-Acl -LiteralPath $p
+    # Windows PowerShell 5.1: use .NET directly, avoiding provider and
+    # module discovery on a cold hosted runner. Inspect the same owner/DACL.
+    $attributes=[IO.File]::GetAttributes($p)
+    if ($attributes -band [IO.FileAttributes]::ReparsePoint) { exit 2 }
+    $sections=[Security.AccessControl.AccessControlSections]::Owner -bor [Security.AccessControl.AccessControlSections]::Access
+    if ($attributes -band [IO.FileAttributes]::Directory) {
+      $acl=[IO.Directory]::GetAccessControl($p,$sections)
+    } else {
+      $acl=[IO.File]::GetAccessControl($p,$sections)
+    }
     $sid=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value
     if ($acl.GetOwner([Security.Principal.SecurityIdentifier]).Value -ne $sid) { exit 2 }
     $raw=[Security.AccessControl.RawSecurityDescriptor]::new($acl.GetSecurityDescriptorBinaryForm(),0)
@@ -59,8 +66,13 @@ export function assertWindowsPrivate(path: string) {
     exit 0
   `;
   const r = spawnSync(ps, ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script],
-    { env: {...env, CODEPILOT_GOVERNANCE_ACL_PATH:path}, timeout: 15000, windowsHide:true, shell:false, stdio:"ignore" });
-  if (r.error || r.status !== 0) throw Error("GIT_GOVERNANCE_POLICY_INVALID");
+    { env: {...env, CODEPILOT_GOVERNANCE_ACL_PATH:path}, timeout: 60000, windowsHide:true, shell:false, stdio:"ignore" });
+  if (r.error || r.status !== 0) {
+    // Never expose paths, identities, ACL contents or subprocess output.
+    const reason = (r.error as NodeJS.ErrnoException | undefined)?.code === "ETIMEDOUT" ? "ACL_CHECK_TIMEOUT" :
+      r.error ? "ACL_CHECK_PROCESS_ERROR" : r.status === 2 ? "ACL_CHECK_DENIED" : "ACL_CHECK_UNAVAILABLE";
+    throw new Error("GIT_GOVERNANCE_POLICY_INVALID", {cause:{reason}});
+  }
 }
 async function privateFile(path: string, limit: number) {
   const st = await lstat(path);
