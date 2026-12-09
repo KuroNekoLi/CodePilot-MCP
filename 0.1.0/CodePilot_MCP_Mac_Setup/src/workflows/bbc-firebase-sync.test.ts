@@ -6,7 +6,7 @@ import { copyFile, mkdir, mkdtemp, readFile, stat, rm, readFile as readFileAsync
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { after, before, test } from "node:test";
-import { configureBbcFirebaseOwner, publishBbcArtifacts, syncBbcJobToFirebase } from "./bbc-firebase-sync.js";
+import { canonicalLearningPublication, configureBbcFirebaseOwner, publishBbcArtifacts, syncBbcJobToFirebase } from "./bbc-firebase-sync.js";
 
 const scratch = await mkdtemp(join(tmpdir(), "bbc-firebase-sync-"));
 const previousData = process.env.CODEPILOT_DATA_DIR;
@@ -68,6 +68,7 @@ test("Storage uploads enforce create-only generation preconditions and reject co
   const fixtureBytes = await Promise.all([mediaPath, subtitlePath, learningPath].map((path) => readFileAsync(path)));
   const media = fixtureBytes[0]!, subtitle = fixtureBytes[1]!, learning = fixtureBytes[2]!;
   const digest = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
+  const canonicalLearning=canonicalLearningPublication(learning,digest(learning));
   let uploadUrl: URL | undefined;
   let existingIdentity = false;
   let categoryDocs: Array<{name:string;fields:Record<string,unknown>}> = [];
@@ -81,7 +82,7 @@ test("Storage uploads enforce create-only generation preconditions and reject co
   const objects=new Map([
     ["users/"+uid+"/assets/"+assetId+"/"+digest(media),{bytes:media,metadata:{ownerId:uid,assetId,sha256:digest(media)}}],
     ["users/"+uid+"/subtitles/"+materialId+"/"+digest(subtitle),{bytes:subtitle,metadata:{ownerId:uid,sha256:digest(subtitle)}}],
-    ["users/"+uid+"/learning/"+materialId+"/"+digest(learning),{bytes:learning,metadata:{ownerId:uid,sha256:digest(learning)}}],
+    ["users/"+uid+"/learning/"+materialId+"/"+canonicalLearning.sha256,{bytes:canonicalLearning.bytes,metadata:{ownerId:uid,sha256:canonicalLearning.sha256}}],
   ]);
   const stub = createServer((req, res) => {
     if(fullPublication){
@@ -191,6 +192,12 @@ test("Storage uploads enforce create-only generation preconditions and reject co
     const snapshot=bbcCategoryTaxonomy(categoryDocs.map(row=>({id:row.name.split("/").at(-1)!,document:{fields:Object.fromEntries(Object.entries(row.fields).map(([k,v])=>[k,(v as {stringValue:string}).stringValue]))}})),uid);
     const decision={mode:"create",category:"語言與溝通",taxonomy_hash:snapshot.taxonomy_hash,reason:"現有國際分類不適合本教材的語言與溝通主題"};
     const first=await publish(decision.category,decision);
+    assert.equal(first.readback.learning_content,canonicalLearning.sha256);
+    assert.equal(first.readback.reviewed_learning_content,digest(learning));
+    assert.equal(first.readback.learning_document_id,canonicalLearning.documentId);
+    const currentLearning=[...db.values()].find(d=>d.name.endsWith("/learningDocuments/current"))!;
+    assert.equal((currentLearning.fields.sha256 as any).stringValue,canonicalLearning.sha256);
+    assert.equal((currentLearning.fields.documentId as any).stringValue,canonicalLearning.documentId);
     assert.equal(first.firebase_sync_status,"VERIFIED");assert.deepEqual(first.skipped,["media","subtitle","learning_content"]);assert.deepEqual(first.uploaded,[]);
     assert.equal(uploadUrl,undefined);
     const provision=batches.find(batch=>batch.some(w=>w.update.fields.field?.stringValue==="folderName"))!;
@@ -307,4 +314,16 @@ test("Catalog readback rejects partial publication and inconsistent cursor", asy
   assert.equal(catalogProjectionEvidence(catalog,{...state,catalogRevision:13},expected),null);
   assert.equal(catalogProjectionEvidence(catalog,{...state,catalogReady:false},expected),null);
   assert.equal(catalogProjectionEvidence({...catalog,folders:[catalog.folders[0]]},state,expected),null);
+});
+
+test("canonical learning publication preserves semantic identity and reviewed source evidence", () => {
+  const raw=Buffer.from('{ "z": [2, {"b":"中文","a":1}], "a": true }\n');
+  const expected=Buffer.from('{"a":true,"z":[2,{"a":1,"b":"中文"}]}');
+  const digest=(bytes:Buffer)=>createHash("sha256").update(bytes).digest("hex");
+  const result=canonicalLearningPublication(raw,digest(raw));
+  assert.deepEqual(result.bytes,expected);
+  assert.equal(result.sha256,digest(expected));
+  assert.equal(result.documentId,digest(Buffer.from('["learning-document-v1",'+expected.toString("utf8")+']')));
+  assert.throws(()=>canonicalLearningPublication(raw,digest(expected)),/REVIEWED_HASHES_REQUIRED/);
+  assert.deepEqual(canonicalLearningPublication(expected,digest(expected)),result);
 });

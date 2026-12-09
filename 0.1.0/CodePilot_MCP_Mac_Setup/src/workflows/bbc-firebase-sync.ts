@@ -110,12 +110,17 @@ function canonical(value: any): any {
   if (value && typeof value === "object") return Object.fromEntries(Object.keys(value).sort().map(key => [key, canonical(value[key])]));
   return value;
 }
-function learningDocumentId(path: string): string {
-  const payload = JSON.parse(readFileSync(path, "utf8"));
-  return hash(Buffer.from(JSON.stringify(["learning-document-v1", canonical(payload)])));
+/** Canonical ELP storage representation; the original reviewed artifact is immutable. */
+export function canonicalLearningPublication(raw: Buffer, reviewedHash: string): { bytes: Buffer; documentId: string; sha256: string } {
+  if (raw.length <= 0 || raw.length > MAX_SMALL || hash(raw) !== reviewedHash)
+    throw new Error("BBC_FIREBASE_REVIEWED_HASHES_REQUIRED");
+  const payload = canonical(JSON.parse(new TextDecoder("utf-8", {fatal:true}).decode(raw)));
+  const bytes = Buffer.from(JSON.stringify(payload), "utf8");
+  if (bytes.length <= 0 || bytes.length > MAX_SMALL) throw new Error("BBC_FIREBASE_LEARNING_SIZE_INVALID");
+  return { bytes, documentId: hash(Buffer.from(JSON.stringify(["learning-document-v1", payload]))), sha256: hash(bytes) };
 }
 
-class FirebaseOwnerClient {
+export class FirebaseOwnerClient {
   constructor(readonly cfg: Config, private readonly credentialProvider: string) {}
   private firestore(path: readonly string[], params?: Record<string, string>): URL {
     const url = new URL(`${this.cfg.firestoreBase??"https://firestore.googleapis.com"}/v1/projects/${this.cfg.project}/databases/(default)/documents/${path.map(encodeURIComponent).join("/")}`);
@@ -208,12 +213,12 @@ class FirebaseOwnerClient {
     }
     return await response.json() as Record<string, any>;
   }
-  async putObject(path: string, filePath: string, mime: string, metadata: Record<string, string>, size: number): Promise<void> {
+  async putObject(path: string, filePath: string | Buffer, mime: string, metadata: Record<string, string>, size: number): Promise<void> {
     const boundary = `codepilot-${randomUUID()}`;
     const fields = { name: path, contentType: mime, metadata };
     const prefix = Buffer.from(`--${boundary}\r\nContent-Type: application/json; charset=utf-8\r\n\r\n${JSON.stringify(fields)}\r\n--${boundary}\r\nContent-Type: ${mime}\r\n\r\n`);
     const suffix = Buffer.from(`\r\n--${boundary}--`);
-    const parts = Readable.from((async function* () { yield prefix; yield* createReadStream(filePath); yield suffix; })());
+    const parts = Readable.from((async function* () { yield prefix; if (Buffer.isBuffer(filePath)) yield filePath; else yield* createReadStream(filePath); yield suffix; })());
     const body = Readable.toWeb(parts) as ReadableStream;
     const init = {
       method: "POST", headers: { "content-type": `multipart/related; boundary=${boundary}`, "content-length": String(prefix.length + size + suffix.length) }, body, duplex: "half" as any,
@@ -228,18 +233,23 @@ class FirebaseOwnerClient {
     const bytes = Buffer.from(await response.arrayBuffer());
     if (bytes.length !== expectedSize || hash(bytes) !== expectedHash) throw new Error("BBC_FIREBASE_STORAGE_READBACK_MISMATCH");
   }
-  async ensureObject(path: string, filePath: string, mime: string, digest: string, size: number, metadata: Record<string, string>): Promise<"uploaded" | "skipped"> {
+  async ensureObject(path: string, filePath: string | Buffer, mime: string, digest: string, size: number, metadata: Record<string, string>): Promise<"uploaded" | "skipped"> {
     const current = await this.storageMetadata(path);
     if (current && current.metadata?.sha256 === digest && Number(current.size) === size) {
       await this.verifyObject(path, digest, size, Object.fromEntries(Object.entries(metadata).filter(([key]) => !["opId", "payloadHash"].includes(key))));
       return "skipped";
     }
     if(current)throw new Error("BBC_FIREBASE_IMMUTABLE_OBJECT_CONFLICT");
-    const before = statSync(filePath);
-    if (before.size !== size || await hashFile(filePath) !== digest) throw new Error("BBC_FIREBASE_LOCAL_FILE_CHANGED");
-    await this.putObject(path, filePath, mime, metadata, size);
-    const after = statSync(filePath);
-    if (after.size !== before.size || after.mtimeMs !== before.mtimeMs) throw new Error("BBC_FIREBASE_LOCAL_FILE_CHANGED_DURING_UPLOAD");
+    if (Buffer.isBuffer(filePath)) {
+      if (filePath.length !== size || hash(filePath) !== digest) throw new Error("BBC_FIREBASE_LOCAL_FILE_CHANGED");
+      await this.putObject(path, filePath, mime, metadata, size);
+    } else {
+      const before = statSync(filePath);
+      if (before.size !== size || await hashFile(filePath) !== digest) throw new Error("BBC_FIREBASE_LOCAL_FILE_CHANGED");
+      await this.putObject(path, filePath, mime, metadata, size);
+      const after = statSync(filePath);
+      if (after.size !== before.size || after.mtimeMs !== before.mtimeMs) throw new Error("BBC_FIREBASE_LOCAL_FILE_CHANGED_DURING_UPLOAD");
+    }
     await this.verifyObject(path, digest, size, Object.fromEntries(Object.entries(metadata).filter(([key]) => !["opId", "payloadHash"].includes(key))));
     return "uploaded";
   }
@@ -339,8 +349,10 @@ export async function publishBbcArtifacts(job: BbcPublicationJob, context:BbcPub
   if (!job.media_hash || !job.subtitle_hash || !job.learning_content_hash || job.media_hash !== verified.hashes.media || job.subtitle_hash !== verified.hashes.subtitle || job.learning_content_hash !== verified.hashes.learning_content) throw new Error("BBC_FIREBASE_REVIEWED_HASHES_REQUIRED");
   const cfg = context.target;
   const client = new FirebaseOwnerClient(cfg, await context.credentialProvider());
-  const mediaHash = verified.hashes.media!, subtitleHash = verified.hashes.subtitle!, learningHash = verified.hashes.learning_content!;
-  const mediaBytes = media.size, subtitleBytes = srt.size, learningBytes = learning.size;
+  const mediaHash = verified.hashes.media!, subtitleHash = verified.hashes.subtitle!, reviewedLearningHash = verified.hashes.learning_content!;
+  const canonicalLearning = canonicalLearningPublication(readFileSync(learning.path), reviewedLearningHash);
+  const learningHash = canonicalLearning.sha256;
+  const mediaBytes = media.size, subtitleBytes = srt.size, learningBytes = canonicalLearning.bytes.length;
   const uid = cfg.uid, materialId = `bbc_${job.video_id}`, assetId = `bbc_${job.video_id}_${mediaHash.slice(0, 20)}`;
   const identityRef = ["users", uid, "materialIdentities", mediaHash];
   const identityDocument = {schemaVersion:1,ownerId:uid,sha256:mediaHash,materialId};
@@ -353,7 +365,7 @@ export async function publishBbcArtifacts(job: BbcPublicationJob, context:BbcPub
   if(context.requireCategory&&!job.category?.trim())throw new Error("BBC_FIREBASE_CATEGORY_REQUIRED");
   const destination = await planCategory(client,libraryChanges,uid,job.category,checkpoint.category_resolution);
   const folderId = destination?.id ?? null;
-  const opId = randomUUID(), payloadHash = hash(Buffer.from([job.video_id, mediaHash, subtitleHash, learningHash].join("\n")));
+  const opId = randomUUID(), payloadHash = hash(Buffer.from([job.video_id, mediaHash, subtitleHash, reviewedLearningHash].join("\n")));
   const uploaded: string[] = [], skipped: string[] = [];
   const mediaPath = `users/${uid}/assets/${assetId}/${mediaHash}`;
   const mediaMeta = { ownerId: uid, assetId, sha256: mediaHash, opId, payloadHash };
@@ -365,7 +377,7 @@ export async function publishBbcArtifacts(job: BbcPublicationJob, context:BbcPub
   // The seven-field current Manifest remains ELP's sole authoritative pointer.
   const learningPath = `users/${uid}/learning/${materialId}/${learningHash}`;
   const learningMeta = { ownerId: uid, sha256: learningHash };
-  (await client.ensureObject(learningPath, learning.path, "application/json", learningMeta.sha256, learningBytes, learningMeta) === "uploaded" ? uploaded : skipped).push("learning_content");
+  (await client.ensureObject(learningPath, canonicalLearning.bytes, "application/json", learningMeta.sha256, learningBytes, learningMeta) === "uploaded" ? uploaded : skipped).push("learning_content");
   await context.hooks?.afterStorageUploaded?.();
 
   const writes:Array<{path:readonly string[];fields:Record<string,unknown>;previous:FirestoreDoc|null}> = [];
@@ -408,7 +420,7 @@ export async function publishBbcArtifacts(job: BbcPublicationJob, context:BbcPub
     if (!current || Object.entries(manifest).some(([k, v]) => current.fields[k] !== v)) writes.push({path:subtitleRef,fields:manifest,previous:current});
   }
   const learningRef = [...materialRef, "learningDocuments", "current"];
-  const documentId = learningDocumentId(learning.path);
+  const documentId = canonicalLearning.documentId;
   const learningManifest = { schemaVersion: 1, ownerId: uid, materialId, documentId, sha256: learningHash, byteLength: learningBytes, storagePath: learningPath };
   const currentLearning = await client.readDoc(learningRef);
   if (!currentLearning || Object.entries(learningManifest).some(([k, v]) => currentLearning.fields[k] !== v)) writes.push({path:learningRef,fields:learningManifest,previous:currentLearning});
@@ -454,7 +466,7 @@ export async function publishBbcArtifacts(job: BbcPublicationJob, context:BbcPub
     checks.category = hash(Buffer.from(JSON.stringify(current.fields)));
   }
   const finalHashes = { media: await hashFile(media.path), subtitle: await hashFile(srt.path), learning_content: await hashFile(learning.path) };
-  if (finalHashes.media !== mediaHash || finalHashes.subtitle !== subtitleHash || finalHashes.learning_content !== learningHash) throw new Error("BBC_FIREBASE_LOCAL_ARTIFACT_CHANGED_AFTER_SYNC");
+  if (finalHashes.media !== mediaHash || finalHashes.subtitle !== subtitleHash || finalHashes.learning_content !== reviewedLearningHash) throw new Error("BBC_FIREBASE_LOCAL_ARTIFACT_CHANGED_AFTER_SYNC");
   // The production owner consumes the V2 Catalog, not merely canonical
   // manifests. Non-production fixtures can opt in without requiring triggers.
   if(cfg.project===FIREBASE_PROJECT || context.requireCatalogProjection===true) {
@@ -463,6 +475,9 @@ export async function publishBbcArtifacts(job: BbcPublicationJob, context:BbcPub
       learningHash,learningBytes,documentId,folderId,rootId:destination?.rootId??null,folderName:destination?.name??null,
     });
   }
+  // Separate verified cloud-byte identity from the reviewed source artifact identity.
+  checks.reviewed_learning_content = reviewedLearningHash;
+  checks.learning_document_id = canonicalLearning.documentId;
   await context.hooks?.afterFirebaseReadback?.();
   return { video_id: job.video_id, owner_uid: uid, material_id: materialId, uploaded, skipped, readback: checks, firebase_sync_status: "VERIFIED" };
 }
