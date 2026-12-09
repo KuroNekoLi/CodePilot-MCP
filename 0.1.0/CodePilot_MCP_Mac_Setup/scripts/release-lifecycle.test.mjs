@@ -1,9 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, readdirSync, rmSync, writeFileSync, existsSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readdirSync, rmSync, writeFileSync, existsSync, readFileSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { assertImmutableRelease, assertCoordinatorDrain, cleanupLegacyReleaseJobs, legacyReleaseLabels, releaseTargetMatches, withReleaseLock } from './release-lifecycle.mjs';
+import { assertImmutableRelease, assertCoordinatorDrain, cleanupLegacyReleaseJobs, legacyReleaseLabels, releaseTargetMatches, withReleaseLock, readReleaseReceipt, withReleaseReceipt, createOwnerHandoff } from './release-lifecycle.mjs';
 import { connectRuntime, mcpCommand } from './codepilot.mjs';
 import { readReleaseAdminDrain } from './release-drain-admin.mjs';
 
@@ -150,4 +150,49 @@ test('admin drain uses strict authorized SSH and fails closed on partial config 
     return {status:0,stdout:'{"drained":true}'};
   });
   assert.deepEqual(result,{snapshot:{drained:true},generation:env.CODEPILOT_RELEASE_DRAIN_GENERATION});
+});
+
+test('release receipt is durable, distinguishes launcher verification from recovery and contains no exception output',t=>{
+  const root=temp(t);
+  assert.deepEqual(readReleaseReceipt(root),{receipt:null,lock_present:false,recovery_review_required:false});
+  withReleaseLock(root,()=>withReleaseReceipt(root,sha,'generation',()=>{
+    const state=readReleaseReceipt(root);
+    assert.equal(state.receipt.state,'RUNNING');
+    assert.equal(state.lock_present,true);
+    assert.equal(state.recovery_review_required,true);
+  }));
+  let state=readReleaseReceipt(root);
+  assert.equal(state.receipt.state,'LAUNCHER_VERIFIED');
+  assert.equal(state.receipt.target_sha,sha);
+  assert.equal(state.recovery_review_required,false);
+  const previous=state.receipt.attempt_id;
+  assert.throws(()=>withReleaseLock(root,()=>withReleaseReceipt(root,sha,'generation',()=>{throw Error('private output');})),/private output/);
+  state=readReleaseReceipt(root);
+  assert.notEqual(state.receipt.attempt_id,previous);
+  assert.equal(state.receipt.state,'FAILED_REVIEW_REQUIRED');
+  assert.equal(state.recovery_review_required,true);
+  assert.ok(!JSON.stringify(state).includes('private output'));
+});
+test('release status never removes an interrupted lock',t=>{
+  const root=temp(t);
+  mkdirSync(join(root,'release-cutover.lock'));
+  assert.equal(readReleaseReceipt(root).recovery_review_required,true);
+  assert.ok(existsSync(join(root,'release-cutover.lock')));
+});
+
+test('owner handoff is private, explicit, one-shot and never launches a process',t=>{
+  const configDir=temp(t);
+  const generation='12345678-1234-1234-1234-123456789abc';
+  const request=createOwnerHandoff(configDir,{root:"/Users/owner's release/"+sha,sha,generation,nodePath:'/usr/local/bin/node'});
+  assert.equal(request.owner_confirmation_required,true);
+  assert.equal(statSync(request.handoff_path).mode & 0o777,0o700);
+  const body=readFileSync(request.handoff_path,'utf8');
+  assert.ok(body.includes('Independent owner Terminal required'));
+  assert.ok(body.includes('[ "$confirmation" = UPDATE ]'));
+  assert.ok(body.includes('/bin/rm -- '));
+  assert.ok(body.includes('--bbc-drain-generation'));
+  assert.ok(!body.includes('KeepAlive'));
+  assert.throws(()=>createOwnerHandoff(configDir,{root:'/release',sha,generation:'invalid',nodePath:'/node'}),/ARGUMENTS_INVALID/);
+  mkdirSync(join(configDir,'release-cutover.lock'));
+  assert.throws(()=>createOwnerHandoff(configDir,{root:'/release',sha,generation,nodePath:'/node'}),/LOCKED/);
 });

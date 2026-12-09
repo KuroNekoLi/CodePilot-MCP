@@ -1,4 +1,4 @@
-import { existsSync, lstatSync, mkdirSync, readdirSync, renameSync, rmdirSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
@@ -18,6 +18,80 @@ export function withReleaseLock(configDir, callback) {
     throw error;
   }
   try { return callback(); } finally { rmdirSync(lock); }
+}
+
+// Receipt is independent of the running Gateway. Never persist command output,
+// credentials or exception messages; recovery must not infer lease safety from it.
+const receiptName = 'release-cutover-receipt.json';
+function writeReleaseReceipt(configDir, receipt) {
+  const destination = join(configDir, receiptName);
+  const temporary = join(configDir, '.' + receiptName + '-' + randomUUID());
+  try {
+    writeFileSync(temporary, JSON.stringify(receipt, null, 2) + '\n', { mode: 0o600, flag: 'wx' });
+    renameSync(temporary, destination);
+  } finally {
+    if (existsSync(temporary)) unlinkSync(temporary);
+  }
+}
+
+export function readReleaseReceipt(configDir) {
+  const lockPresent = existsSync(join(configDir, 'release-cutover.lock'));
+  const path = join(configDir, receiptName);
+  if (!existsSync(path)) return { receipt: null, lock_present: lockPresent, recovery_review_required: lockPresent };
+  const receipt = JSON.parse(readFileSync(path, 'utf8'));
+  if (receipt.schema_version !== 1 || !['RUNNING','LAUNCHER_VERIFIED','FAILED_REVIEW_REQUIRED'].includes(receipt.state))
+    throw new Error('RELEASE_RECEIPT_INVALID');
+  return { receipt, lock_present: lockPresent,
+    recovery_review_required: lockPresent || receipt.state !== 'LAUNCHER_VERIFIED' };
+}
+
+// Must be invoked inside the existing release lock, from the independent owner
+// process. A receipt never authorizes automatic rollback, unlock or drain exit.
+export function withReleaseReceipt(configDir, sha, generation, callback) {
+  const receipt = {
+    schema_version: 1, attempt_id: randomUUID(), target_sha: sha,
+    local_drain_generation: generation, owner_pid: process.pid,
+    started_at: new Date().toISOString(), state: 'RUNNING'
+  };
+  writeReleaseReceipt(configDir, receipt);
+  let result;
+  try { result = callback(); }
+  catch (error) {
+    try { writeReleaseReceipt(configDir, { ...receipt, state: 'FAILED_REVIEW_REQUIRED', finished_at: new Date().toISOString() }); }
+    catch { /* Preserve the original failure; a RUNNING receipt also requires review. */ }
+    throw error;
+  }
+  writeReleaseReceipt(configDir, { ...receipt, state: 'LAUNCHER_VERIFIED', finished_at: new Date().toISOString() });
+  return result;
+}
+
+// A one-shot owner Terminal handoff, never an automatically restarted service.
+// The update itself rechecks immutable checkout, central drain and reservation.
+export function createOwnerHandoff(configDir, { root, sha, generation, nodePath }) {
+  if (!/^[a-f0-9]{40}$/.test(sha) ||
+      !/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(generation) ||
+      ![root,nodePath].every(value => typeof value === 'string' && value.startsWith('/') && !/[\r\n\0]/.test(value)))
+    throw Error('RELEASE_HANDOFF_ARGUMENTS_INVALID');
+  if (existsSync(join(configDir,'release-cutover.lock'))) throw Error('RELEASE_CUTOVER_LOCKED');
+  const directory = join(configDir, 'release-handoffs');
+  mkdirSync(directory,{recursive:true,mode:0o700});
+  const path = join(directory, sha.slice(0,12)+'-'+randomUUID()+'.command');
+  const quote = value => "'" + value.replace(/'/g, "'\\''") + "'";
+  const command = [nodePath,join(root,'scripts','codepilot.mjs'),'update','--bbc-drain-generation',generation].map(quote).join(' ');
+  const body = [
+    '#!/bin/bash','set -eu',
+    'if [ ! -t 0 ] || [ ! -t 1 ]; then echo "Independent owner Terminal required"; exit 1; fi',
+    'printf "%s\\n" '+quote('Target release: '+sha),
+    'printf "%s\\n" '+quote('Confirm central and local BBC maintenance are held. Type UPDATE to continue.'),
+    'IFS= read -r confirmation',
+    '[ "$confirmation" = UPDATE ] || { echo "Cancelled"; exit 1; }',
+    // Consume the request before invoking the existing guarded launcher.
+    '/bin/rm -- '+quote(path),
+    'cd '+quote(root),
+    'exec '+command,''
+  ].join('\n');
+  writeFileSync(path,body,{flag:'wx',mode:0o700});
+  return {handoff_path:path,target_sha:sha,local_drain_generation:generation,owner_confirmation_required:true};
 }
 
 export function releaseTargetMatches(status, tunnelId, alias, target) {

@@ -85,3 +85,43 @@ generations, zero live job/publisher/discovery leases, zero local worker leases,
 and server-confirmed expiry accounting. Missing, unavailable, or inconsistent
 admin evidence fails closed; without this optional SSH configuration the
 original stricter zero RUNNING-row gate remains.
+
+### Recovery receipt and self-update handoff
+
+The independent owner Terminal uses the same guarded `update` entry point.
+It writes an atomic, owner-private latest-attempt receipt in the existing
+CodePilotMCP configuration directory. Inspect it without stopping the runtime:
+
+```sh
+node scripts/codepilot.mjs update-status
+```
+
+`RUNNING` means the attempt has started, not that its owner process is alive.
+`LAUNCHER_VERIFIED` means the guarded launcher returned successfully (including
+target verification and local reservation release); it does not attest a
+remote MCP round-trip or permission to exit central maintenance.
+`FAILED_REVIEW_REQUIRED`, an unfinished receipt, or a present release lock
+requires independent operator reconciliation. Never delete the lock, release
+a reservation, retry or exit maintenance based solely on the receipt.
+The receipt contains target Git SHA, attempt ID, timestamps, owner PID and
+local drain generation, never raw commands, output or credentials.
+No background updater, KeepAlive cutover, automatic rollback or permission
+escalation is installed by this change. MCP may prepare the release and read
+the receipt after reconnection; the owner executes the cutover independently.
+
+### One-shot Mac Terminal handoff
+
+After preparing the immutable target release and independently confirming central
+and local maintenance, MCP can create an owner-private one-time Terminal request:
+
+```sh
+node scripts/codepilot.mjs update-handoff --bbc-drain-generation LOCAL_GENERATION_UUID
+```
+
+Open the returned `.command` path in the owner's Terminal and type `UPDATE` only
+while both maintenance barriers are held. The request consumes itself before
+invoking the guarded update. Creating a request does not start deployment, enter
+maintenance or grant admin authority. The existing launcher rechecks the drain
+and release identity. Verify `update-status` and a fresh MCP hello afterwards.
+If an admin SSH override is necessary, use the independent Terminal's existing
+authorized configuration, not a generated credential or environment dump.

@@ -6,7 +6,7 @@ import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { createInterface } from 'node:readline/promises';
 import { coordinatorReadiness } from './bbc-coordinator-tunnel.mjs';
-import { assertImmutableRelease, cleanupLegacyReleaseJobs, releaseTargetMatches, withReleaseLock } from './release-lifecycle.mjs';
+import { assertImmutableRelease, cleanupLegacyReleaseJobs, releaseTargetMatches, withReleaseLock, readReleaseReceipt, withReleaseReceipt, createOwnerHandoff } from './release-lifecycle.mjs';
 
 export const projectRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const tunnelPattern = /^tunnel_[a-z0-9_]{16,80}$/;
@@ -311,7 +311,20 @@ export async function main(args = process.argv.slice(2)) {
   const [action = 'help', ...rest] = args;
   if (action === 'setup') return setup(paths, rest);
   if (['help', '--help', '-h'].includes(action)) {
-    console.log('CodePilot Windows/macOS launcher\nsetup [--tunnel-id ID] | key [postman|bbc-worker] | connect | update [--bbc-drain-generation UUID] | status | stop | doctor | start | cli [...args]\nSecrets are accepted only through local hidden prompts or process environment.');
+    console.log('CodePilot Windows/macOS launcher\nsetup [--tunnel-id ID] | key [postman|bbc-worker] | connect | update [--bbc-drain-generation UUID] | update-status | update-handoff --bbc-drain-generation UUID | status | stop | doctor | start | cli [...args]\nSecrets are accepted only through local hidden prompts or process environment.');
+    return;
+  }
+  if (action === 'update-handoff') {
+    if (process.platform !== 'darwin' || rest.length !== 2 || rest[0] !== '--bbc-drain-generation')
+      throw Error('Usage (macOS): update-handoff --bbc-drain-generation UUID');
+    const root = realpathSync(projectRoot);
+    const sha = assertImmutableRelease(root,args=>run('git',args,{cwd:root,capture:true}));
+    console.log(JSON.stringify(createOwnerHandoff(paths.configDir,{root,sha,generation:rest[1],nodePath:process.execPath}),null,2));
+    return;
+  }
+  if (action === 'update-status') {
+    if (process.platform !== 'darwin' || rest.length) throw new Error('Usage (macOS): update-status');
+    console.log(JSON.stringify(readReleaseReceipt(paths.configDir), null, 2));
     return;
   }
   if (!['key', 'connect', 'update', 'status', 'stop', 'doctor', 'start', 'cli'].includes(action)) throw new Error('Unknown command. Use --help.');
@@ -347,10 +360,11 @@ export async function main(args = process.argv.slice(2)) {
     if (!bbcDrainGeneration) throw new Error('Mac release update requires --bbc-drain-generation UUID and an immutable SHA checkout.');
     return withReleaseLock(paths.configDir, () => {
       const root = realpathSync(projectRoot);
-      assertImmutableRelease(root, args => run('git', args, {cwd:root,capture:true}));
-      return connectRuntime(config, {tunnel,npm:findNpm(),root,bbcDrainGeneration,releaseLifecycle:{
-        cleanup:() => cleanupLegacyReleaseJobs({home:homedir(),uid:process.getuid()})
-      }});
+      const sha = assertImmutableRelease(root, args => run('git', args, {cwd:root,capture:true}));
+      return withReleaseReceipt(paths.configDir, sha, bbcDrainGeneration, () =>
+        connectRuntime(config, {tunnel,npm:findNpm(),root,bbcDrainGeneration,releaseLifecycle:{
+          cleanup:() => cleanupLegacyReleaseJobs({home:homedir(),uid:process.getuid()})
+        }}));
     });
   }
   if (process.platform === 'darwin' && action === 'connect') return withReleaseLock(paths.configDir, () => connectRuntime(config,{tunnel,npm:findNpm(),initialMacConnect:true}));
