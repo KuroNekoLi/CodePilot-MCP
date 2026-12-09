@@ -100,6 +100,22 @@ export async function startTrustUi(
   let origin = "",
     busy = false;
   let verifiedAccounts: Array<{ provider: "postman"; account_id: string }> = [];
+  // Provider discovery may involve external processes or network calls. Keep it
+  // outside the core trust/registry read, and never retain stale account inventory.
+  async function serviceInventory() {
+    verifiedAccounts = [];
+    const [accounts, oracle] = await Promise.allSettled([
+      Promise.resolve().then(() => options.accounts?.() ?? []),
+      Promise.resolve().then(() => options.oracleProfiles?.() ?? []),
+    ]);
+    verifiedAccounts = accounts.status === "fulfilled" ? accounts.value : [];
+    return {
+      accounts: verifiedAccounts,
+      oracle_profiles: oracle.status === "fulfilled" ? oracle.value : [],
+      accounts_error: accounts.status === "rejected" ? "TRUST_ACCOUNTS_UNAVAILABLE" : null,
+      oracle_error: oracle.status === "rejected" ? "TRUST_ORACLE_INVENTORY_UNAVAILABLE" : null,
+    };
+  }
   const safeError = (e: unknown) =>
     e instanceof Error &&
     /^(TRUST|PROJECT|MCP|POSTMAN|GIT|SECURITY_POLICY)_[A-Z0-9_]+$/.test(e.message)
@@ -206,10 +222,11 @@ export async function startTrustUi(
       if(req.method==="GET" && url.pathname==="/api/policies"){
         response(res,200,{ok:true,...await policyOverview()});return;
       }
+      if (req.method === "GET" && url.pathname === "/api/services") {
+        response(res, 200, { ok: true, ...await serviceInventory() });
+        return;
+      }
       if (req.method === "GET" && url.pathname === "/api/state") {
-        verifiedAccounts = options.accounts
-          ? await options.accounts().catch(() => [])
-          : [];
         const registry = await loadRegistry();
         const projects = await Promise.all(
           (await listProjectMetadata()).map(async (p) => ({
@@ -224,10 +241,7 @@ export async function startTrustUi(
           ok: true,
           trust: manager.query(),
           projects,
-          accounts: verifiedAccounts,
-          oracle_profiles: options.oracleProfiles
-            ? await options.oracleProfiles()
-            : [],
+          ...(url.searchParams.get("view") === "core" ? {} : await serviceInventory()),
           adapters: registry.adapters.map((a) => ({
             id: a.id,
             label: a.label,
