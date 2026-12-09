@@ -12,8 +12,17 @@ LOCK = Path("/run/lock/codepilot-coordinator-production-deploy.lock")
 STATE = Path("/opt/migration/apps/workflow-coordinator-production/.deployment-state")
 
 def command(*args):
+    # Reuse existing owner-granted sudo rights only for Docker socket denial.
+    # No new sudo grant, interactive prompt, or permission change is made.
     try:
-        return subprocess.check_output(args, text=True, stderr=subprocess.DEVNULL, timeout=8).strip()
+        return subprocess.check_output(args, text=True, stderr=subprocess.PIPE, timeout=8).strip()
+    except subprocess.CalledProcessError as error:
+        if args[0] != "docker" or os.geteuid() == 0 or "permission denied" not in (error.stderr or "").lower():
+            return None
+        try:
+            return subprocess.check_output(("/usr/bin/sudo", "-n", "/usr/bin/docker", *args[1:]), text=True, stderr=subprocess.DEVNULL, timeout=8).strip()
+        except (OSError, subprocess.SubprocessError):
+            return None
     except (OSError, subprocess.SubprocessError):
         return None
 

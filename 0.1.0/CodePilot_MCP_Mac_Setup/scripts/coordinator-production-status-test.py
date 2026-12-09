@@ -8,6 +8,24 @@ status = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(status)
 
 class StatusTest(unittest.TestCase):
+    def test_docker_socket_permission_fallback(self):
+        denial = status.subprocess.CalledProcessError(1, ["docker"], stderr="permission denied while trying to connect to the Docker daemon socket")
+        with patch.object(status.os, "geteuid", return_value=1000, create=True), patch.object(status.subprocess, "check_output", side_effect=[denial, "ok"]) as run:
+            self.assertEqual(status.command("docker", "inspect", "container"), "ok")
+            self.assertEqual(run.call_args.args[0], ("/usr/bin/sudo", "-n", "/usr/bin/docker", "inspect", "container"))
+        with patch.object(status.os, "geteuid", return_value=1000, create=True), patch.object(status.subprocess, "check_output", side_effect=[denial, denial]) as run:
+            self.assertIsNone(status.command("docker", "inspect", "container"))
+            self.assertEqual(run.call_count, 2)
+    def test_no_fallback_for_unrelated_failure(self):
+        failure = status.subprocess.CalledProcessError(1, ["docker"], stderr="No such container")
+        with patch.object(status.os, "geteuid", return_value=1000, create=True), patch.object(status.subprocess, "check_output", side_effect=failure) as run:
+            self.assertIsNone(status.command("docker", "inspect", "container"))
+            self.assertEqual(run.call_count, 1)
+    def test_direct_docker_success(self):
+        with patch.object(status.subprocess, "check_output", return_value="ok") as run:
+            self.assertEqual(status.command("docker", "inspect", "container"), "ok")
+            self.assertEqual(run.call_count, 1)
+
     def test_revision(self):
         self.assertEqual(status.revision("a"*40), "a"*40)
         self.assertIsNone(status.revision("unknown"))
