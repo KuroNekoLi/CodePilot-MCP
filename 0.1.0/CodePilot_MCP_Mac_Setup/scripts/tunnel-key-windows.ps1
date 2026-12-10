@@ -1,6 +1,6 @@
 param(
     [Parameter(Mandatory = $true)][ValidateSet('save', 'load', 'save-provisioned')][string]$Action,
-    [Parameter(Mandatory = $true)][ValidatePattern('^(postman|boa-gbp|bbc-worker|tunnel_[a-z0-9_]{16,80})$')][string]$SecretId,
+    [Parameter(Mandatory = $true)][ValidatePattern('^(postman|boa-gbp|bbc-worker|muse-local-worker|muse-local-connector|tunnel_[a-z0-9_]{16,80})$')][string]$SecretId,
     [Parameter(Mandatory = $false, ValueFromPipeline = $true)][System.Security.SecureString]$ProvisionedWorkerCredential
 )
 $ErrorActionPreference = 'Stop'

@@ -8,6 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createServer, request, type Server } from "node:http";
 import { createMuseGateway } from "./gateway.js";
+import { assertLocalJob, downloadInvocation, localChildEnvironment } from "./local-runtime.js";
 import { createCoordinatorServer } from "../coordinator/server.js";
 import { openCoordinatorDatabase, registerWorkflow, issueWorker, createJobs, revokeWorker, claimNextJob, registerArtifact, hashCanonical, submitQualityReceipt, reportCheckpoint } from "../coordinator/store.js";
 import { checkReview } from "./completion.js";
@@ -462,4 +463,63 @@ test("semantic-only profile restricts claims to V3 authoring and denies executio
     assert.equal((await value("yt_task_claim",{video_id:"semlegacy01",agent_slot:1,request_id:"legacy-denied"})).job,null);
     for(const f of fixtures){const r=await value("yt_task_claim",{video_id:f.job_key,agent_slot:1,request_id:"claim-"+f.job_key});if(f.stage==="SUBTITLE_GENERATION"||f.stage==="LEARNING_CONTENT_GENERATION"){assert.equal(r.job.stage,f.stage);await value("yt_task_release",{job_id:r.job.job_id,fencing_token:r.job.fencing_token,agent_slot:1});}else assert.equal(r.job,null,f.stage);}
   }finally{await close(gateway);await close(coordinator);rmSync(root,{recursive:true,force:true});}
+});
+
+test("local runtime is opt-in, stage/date scoped, and exposes no arbitrary paths or commands",async()=>{
+  const root=mkdtempSync(join(tmpdir(),"muse-local-"));
+  const dbPath=join(root,"state.sqlite3"),credential=random(),key=random(),now=Date.now(),workerId="muse-local-fixture";
+  const db=openCoordinatorDatabase(dbPath);
+  const stages=["DISCOVERY","DOWNLOAD","CLASSIFICATION","TRANSCRIPTION","SUBTITLE_GENERATION","SUBTITLE_REVIEW","LEARNING_CONTENT_GENERATION","CONTENT_VALIDATION","NATIVE_VALIDATION","LOCAL_PUBLICATION","FIREBASE_SYNCHRONIZATION"];
+  registerWorkflow(db,{workflow_id:"bbc-pipeline-v1",version:"1.0",stages:stages.map(id=>({id}))});
+  issueWorker(db,{worker_id:workerId,device_id:"local-fixture",runtime_id:"runtime",session_id:"session",instance_id:"instance",platform:"linux",capabilities:["bbc.pipeline"]},now,credential);
+  const checkpoint={source_channel_id:BBC_CHANNEL_ID,published_at:new Date(now).toISOString(),quality_pipeline_version:3};
+  const fixtures=stages.map((stage,i)=>({job_key:"loc"+String(i).padStart(8,"0"),title:stage,stage,checkpoint}));
+  createJobs(db,"bbc-pipeline-v1",[...fixtures,{job_key:"loclegacy01",title:"Legacy authoring",stage:"TRANSCRIPTION",checkpoint:{...checkpoint,quality_pipeline_version:2}},{job_key:"locold00001",title:"Yesterday",stage:"DOWNLOAD",checkpoint:{...checkpoint,published_at:new Date(now-86400000).toISOString()}},{job_key:"locnew00001",title:"New download",stage:"DOWNLOAD",checkpoint:{source_channel_id:BBC_CHANNEL_ID,published_at:new Date(now).toISOString()}}],now);db.close();
+  const coordinator=createCoordinatorServer({databasePath:dbPath,artifactDirectory:join(root,"artifacts"),adminToken:random()});
+  const upstream=await listen(coordinator);
+  const baseOptions={coordinatorBase:upstream,workerId,workerCredential:credential,clientKeySha256:hash(key),allowedHost:host,enableLeaseWrites:true,enablePipelineTools:true,enableCompletion:true,enableExecution:true};
+  assert.throws(()=>createMuseGateway({...baseOptions,localRuntime:true,enableExecution:false}),/MUSE_LOCAL_PROFILE_INVALID/);
+  assert.throws(()=>createMuseGateway({...baseOptions,localRuntime:true,enableNativeValidation:true}),/MUSE_LOCAL_PROFILE_INVALID/);
+  const gateway=createMuseGateway({...baseOptions,localRuntime:true}),base=await listen(gateway);
+  const cloud=createMuseGateway(baseOptions),cloudBase=await listen(cloud);
+  try{
+    const rpc=client(base,key),cloudRpc=client(cloudBase,key);
+    const names=(await rpc("tools/list")).body.result.tools.map((t:any)=>t.name);
+    for(const name of ["yt_local_start","yt_local_status","yt_local_publication_find","yt_local_publication_status"])assert.ok(names.includes(name),name);
+    assert.ok(!names.includes("yt_task_recovery_claim"));
+    assert.ok(!(await cloudRpc("tools/list")).body.result.tools.some((t:any)=>t.name.startsWith("yt_local_")));
+    const call=async(name:string,args:unknown={})=>(await rpc("tools/call",{name,arguments:args})).body.result;
+    const value=async(name:string,args:unknown={})=>{const r=await call(name,args);assert.equal(r.isError??false,false,JSON.stringify(r));return r.structuredContent;};
+    const status=await value("yt_worker_status");assert.equal(status.execution_profile,"local-runtime");assert.equal(status.allowed_stages.length,11);
+    const page=await value("yt_task_list",{limit:50});assert.equal(page.jobs.length,12);
+    assert.ok((await call("yt_task_claim",{video_id:"locnew00001",agent_slot:1,request_id:"stage-required"})).isError);
+    assert.equal((await value("yt_task_claim",{video_id:"loclegacy01",expected_stage:"TRANSCRIPTION",agent_slot:1,request_id:"legacy-denied"})).job,null);
+    assert.equal((await value("yt_task_claim",{video_id:"locold00001",expected_stage:"DOWNLOAD",agent_slot:1,request_id:"date-denied"})).job,null);
+    assert.equal((await value("yt_task_claim",{video_id:"locnew00001",expected_stage:"DISCOVERY",agent_slot:1,request_id:"wrong-stage"})).job,null);
+    const job=(await value("yt_task_claim",{video_id:"locnew00001",expected_stage:"DOWNLOAD",agent_slot:1,request_id:"download-claim"})).job;
+    assert.equal(job.stage,"DOWNLOAD");
+    const lease={job_id:job.job_id,agent_slot:1,fencing_token:job.fencing_token};
+    assert.ok((await call("yt_local_start",{...lease,operation:"native",request_id:"wrong-op"})).isError);
+    assert.ok((await call("yt_local_start",{...lease,operation:"download",request_id:"path-denied",path:"arbitrary"})).isError);
+    assert.ok((await call("yt_artifact_transfer",{...lease,method:"PUT",sha256:"a".repeat(64),size_bytes:100,artifact_type:"media"})).isError);
+    await value("yt_task_release",lease);
+    const asr=(await value("yt_task_claim",{video_id:fixtures[3]!.job_key,expected_stage:"TRANSCRIPTION",agent_slot:1,request_id:"asr-claim"})).job;
+    assert.equal(asr.stage,"TRANSCRIPTION");
+    const asrLease={job_id:asr.job_id,agent_slot:1,fencing_token:asr.fencing_token};
+    assert.ok((await call("yt_local_start",{...asrLease,operation:"asr-complete",request_id:"review-required"})).isError);
+    assert.ok((await call("yt_stage_advance",asrLease)).isError);
+    await value("yt_task_release",asrLease);
+  }finally{await close(gateway);await close(cloud);await close(coordinator);rmSync(root,{recursive:true,force:true});}
+});
+test("local invocation accepts only canonical video IDs and isolates subprocess configuration",()=>{
+  const now=Date.now(),checkpoint={source_channel_id:BBC_CHANNEL_ID,published_at:new Date(now).toISOString(),quality_pipeline_version:3};
+  const job={workflow_id:"bbc-pipeline-v1",job_key:"loc00000001",stage:"TRANSCRIPTION",status:"RUNNING",lease_owner:"local",checkpoint};
+  assert.equal(assertLocalJob(job,"local","TRANSCRIPTION",now),checkpoint);
+  assert.throws(()=>assertLocalJob(job,"other","TRANSCRIPTION",now),/MUSE_LOCAL_ACTIVE_TODAY_JOB_REQUIRED/);
+  assert.throws(()=>assertLocalJob({...job,checkpoint:{...checkpoint,quality_pipeline_version:2}},"local","TRANSCRIPTION",now),/MUSE_LOCAL_V3_REQUIRED/);
+  const args=downloadInvocation("loc00000001",join(tmpdir(),"media"),join(tmpdir(),"result.json"));
+  assert.ok(args.includes("https://www.youtube.com/watch?v=loc00000001"));
+  assert.ok(args.includes("--full-decode"));assert.ok(!args.includes("--cookies"));assert.ok(!args.includes("--progress"));
+  assert.throws(()=>downloadInvocation("/bad-input!",tmpdir(),join(tmpdir(),"result.json")),/MUSE_LOCAL_DOWNLOAD_ARGUMENT_INVALID/);
+  assert.deepEqual(localChildEnvironment({PATH:"fixture",PYTHON_PATH:"python",BBC_WORKFLOW_WORKER_TOKEN:"synthetic",MUSE_WORKER_CREDENTIAL_FILE:"synthetic",FIREBASE_KEY:"synthetic"}),{PATH:"fixture",PYTHON_PATH:"python"});
 });

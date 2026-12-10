@@ -18,7 +18,7 @@ const text=(v:unknown)=>typeof v==="string"&&v.trim().length>=12&&v.length<=2000
 
 /** Evidence contract, not a semantic oracle. The agent actually reviews the content and supplies
  * a complete, item-bound review artifact. The server validates its identity and coverage only. */
-export function checkReview(value:unknown,kind:"translation"|"learning",hashes:Data,expected:Data[]){
+export function checkReview(value:unknown,kind:"translation"|"learning"|"asr",hashes:Data,expected:Data[]){
   const r=obj(value);
   if(r.schema!=="muse-semantic-review-v1"||r.kind!==kind||hashCanonical(r.hashes)!==hashCanonical(hashes)||!text(r.context_review)||!Array.isArray(r.rows)||r.rows.length!==expected.length||!expected.length)throw Error("MUSE_SEMANTIC_REVIEW_INCOMPLETE");
   const rows=new Map<string,Data>();

@@ -99,3 +99,58 @@ as publication success; inspect the central stage and Publisher readback.
 Review coverage and artifact identity are mechanically validated, but semantic
 quality is still the agent's attestation. Do not claim independent semantic
 certification from these checks. No direct Firebase writes or generic receipts.
+
+## Local-runtime profile (opt-in development, pending live device acceptance)
+
+First inspect yt_worker_status.execution_profile. When it is local-runtime,
+this section supersedes the cloud-only publisher restriction and server-native
+instructions above. When it is semantic-only, do not call local tools or claim
+non-authoring stages. Use one named, online device connector; browser location
+does not select a physical machine. Multiple connectors share the same
+Production Coordinator. Never share a live lease or fencing identity across
+device connectors.
+
+For a local-runtime claim, yt_task_claim requires expected_stage from the
+current yt_task_list; advanced stages require V3. Only exact Taipei-today
+videos may be claimed; do not claim completed jobs. The local profile does
+not expose recovery claims in this MVP; preserve held jobs for explicit
+recovery by the existing workflow. After any stage advances, reclaim using
+the new stage and a new request ID. Poll bounded operations by the original
+request ID; reconcile central checkpoints after interruption. Keep lease
+renewals within the existing rules and do not run overlapping operations for
+one job.
+
+Discovery and DISCOVERY source-probe: use existing yt_discovery_start/status
+and yt_quality_start/status. At DOWNLOAD call yt_local_start(operation=download)
+and poll yt_local_status. The fixed adapter invokes the installed downloader
+only for the claimed video, validates complete media decode, registers the
+hash, and performs real V3 preflight. A READY result is required; call
+captions and then yt_stage_advance. Do not manually upload a substitute
+media file. Do not bypass access controls or use cookies.
+
+At CLASSIFICATION use the existing taxonomy/completion tools. At TRANSCRIPTION
+prefer accepted official English captions, including real publisher sample
+verification on the selected local device. If the publisher path is not
+accepted, use the original V3 fallback/handoff contract, then full-window
+(index 0..window_count-1, language en or auto when warranted), followed by
+full-summary. These operations execute the installed model on that device.
+Read the exact asr_candidate artifact, check all segments and gaps in
+context. Register muse_asr_review with dependency_hash equal to the candidate
+SHA, schema muse-semantic-review-v1, kind asr, hashes {media,transcript},
+context_review and rows for every segment, indexed from zero as segment:0,
+segment:1, etc. The row SHA is canonical JSON SHA-256 of the exact segment
+object. Every accepted row requires specific evidence-based rationale; unknown
+material impact holds the job. Call yt_local_start(operation=asr-complete,
+review_sha256=...) only when review is complete. Do not fabricate coverage.
+
+Use the existing subtitle generation, compare, targeted ASR (if needed),
+freeze and learning review contracts. Use yt_completion_start at
+CONTENT_VALIDATION. At NATIVE_VALIDATION call yt_local_start(operation=native)
+and poll yt_local_status; the local ELP Dart VM must validate the exact files.
+At LOCAL_PUBLICATION call yt_local_start(operation=final). At
+FIREBASE_SYNCHRONIZATION call yt_local_start(operation=publish), which runs
+fresh exact final preflight and calls the existing central Publisher with its
+manifest. Poll yt_local_publication_status with the resulting publication ID;
+if the prepare response was lost, yt_local_publication_find uses the original
+request ID. The device never writes Firebase directly. Only central COMPLETED
+with readback counts as a successful material.

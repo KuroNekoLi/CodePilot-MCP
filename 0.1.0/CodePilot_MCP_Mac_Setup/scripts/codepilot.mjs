@@ -145,7 +145,7 @@ export function run(command, args, { capture = false, ...options } = {}) {
 }
 
 export function secretCommand(action, secretId, platform = process.platform, root = projectRoot) {
-  if (secretId !== 'postman' && secretId !== 'bbc-worker' && !tunnelPattern.test(secretId)) throw new Error('Invalid secret identifier.');
+  if (secretId !== 'postman' && secretId !== 'bbc-worker' && secretId !== 'muse-local-worker' && secretId !== 'muse-local-connector' && !tunnelPattern.test(secretId)) throw new Error('Invalid secret identifier.');
   if (!['save', 'load'].includes(action)) throw new Error('Invalid credential action.');
   return platform === 'win32'
     ? { command: 'powershell.exe', args: ['-NoLogo', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', join(root, 'scripts', 'tunnel-key-windows.ps1'), '-Action', action, '-SecretId', secretId] }

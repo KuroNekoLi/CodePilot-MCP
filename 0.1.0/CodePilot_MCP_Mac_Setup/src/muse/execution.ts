@@ -5,9 +5,9 @@ import { discoverRemote, getRemoteJob, listArtifactsRemote, downloadArtifactRemo
 import { runBbcQualityV3, findMediaValidationReceipt } from "../workflows/bbc-quality-v3.js";
 import { listQualityReceiptsRemote } from "../coordinator/bbc-client.js";
 
-export type QualityOp="source-probe"|"preflight"|"captions"|"publisher-plan"|"publisher-sample"|"publisher-accept"|"publisher-fallback"|"compare"|"freeze"|"final-preflight";
+export type QualityOp="source-probe"|"preflight"|"captions"|"publisher-plan"|"publisher-sample"|"publisher-accept"|"publisher-fallback"|"compare"|"freeze"|"final-preflight"|"full-window"|"full-summary"|"targeted";
 type Lease={job_id:string;fencing_token:number;agent_slot:number};
-type Input=Lease&{operation:QualityOp;media_sha256?:string|undefined;subtitle_sha256?:string|undefined;learning_sha256?:string|undefined;decision_sha256?:string|undefined;window_index?:number|undefined};
+type Input=Lease&{operation:QualityOp;media_sha256?:string|undefined;subtitle_sha256?:string|undefined;learning_sha256?:string|undefined;decision_sha256?:string|undefined;window_index?:number|undefined;language?:string|undefined;issue_id?:string|undefined;severity?:string|undefined;start_ms?:number|undefined;end_ms?:number|undefined;prior_attempts?:number|undefined};
 type Data=Record<string,unknown>;
 const hash=/^[a-f0-9]{64}$/;
 const obj=(v:unknown):Data=>v&&typeof v==="object"&&!Array.isArray(v)?v as Data:{};
@@ -32,7 +32,7 @@ export async function runQuality(config:RemoteConfig,a:Input){
   const subtitlePath=await path(a.subtitle_sha256,["bilingual_srt_candidate","bilingual_srt"]);
   const learningPath=await path(a.learning_sha256,["learning_content_candidate","learning_content"]);
   const decisionPath=await path(a.decision_sha256,["muse_publisher_decision","muse_subtitle_decision"]);
-  return runBbcQualityV3(config,{op:a.operation,jobId:a.job_id,fence:a.fencing_token,...(mediaPath?{mediaPath}:{}),...(subtitlePath?{subtitlePath}:{}),...(learningPath?{learningPath}:{}),...(decisionPath?{decisionPath}:{}),...(a.window_index!==undefined?{windowIndex:a.window_index}:{})});
+  return runBbcQualityV3(config,{op:a.operation,jobId:a.job_id,fence:a.fencing_token,...(mediaPath?{mediaPath}:{}),...(subtitlePath?{subtitlePath}:{}),...(learningPath?{learningPath}:{}),...(decisionPath?{decisionPath}:{}),...(a.window_index!==undefined?{windowIndex:a.window_index}:{}),...(a.language!==undefined?{language:a.language}:{}),...(a.issue_id!==undefined?{issueId:a.issue_id}:{}),...(a.severity!==undefined?{severity:a.severity}:{}),...(a.start_ms!==undefined?{startMs:a.start_ms}:{}),...(a.end_ms!==undefined?{endMs:a.end_ms}:{}),...(a.prior_attempts!==undefined?{priorAttempts:a.prior_attempts}:{})});
 }
 
 export async function advanceVerified(config:RemoteConfig,a:Lease){
