@@ -138,7 +138,18 @@ function syntaxContext(source:string,path:string){
  }catch{return unknown;}
 }
 export type SecretRule = "KNOWN_FORMAT" | "ESCAPED_LITERAL" | "AUTH_SCHEME" | "CREDENTIAL_LITERAL";
-function findSecretRule(raw:string,path:string):SecretRule|null{
+// Shell-specific source context is selected by the actual interpreter invocation.
+// This does not authorize transmitting SDK values or private credentials in stdin.
+// Only an exact, nonliteral public SDK field lookup is recognized. Header and
+// known-format checks, escaped source and ordinary Git scans remain unchanged.
+type SourceContext = 'default' | 'python-stdin';
+function publicFirebaseSdkLookup(text:string,match:RegExpMatchArray,at:number):boolean{
+ const prefix=text.slice(Math.max(0,match.index!-80),at);
+ const rest=text.slice(at);
+ return /(?:^|[,{])\s*(['"])ELP_FIREBASE_API_KEY\1\s*:\s*$/.test(prefix)&&
+   /^[A-Za-z_]\w{0,63}\[(['"])apiKey\1\]\s*(?=[,}])/.test(rest);
+}
+function findSecretRule(raw:string,path:string,sourceContext:SourceContext='default'):SecretRule|null{
  if(strong.test(raw))return "KNOWN_FORMAT";
  if(rawEscapedLiteral(raw,path))return "ESCAPED_LITERAL";
  const text=normalizeEmbedded(raw).replace(emptyBuffer,'');
@@ -156,6 +167,8 @@ function findSecretRule(raw:string,path:string):SecretRule|null{
    // Inspect the value-producing AST branches before the short-token rule.
    const semantic=code&&pattern===assignment&&raw===text?(context??=syntaxContext(text,path))(at):"UNKNOWN";
    if(semantic==="LITERAL")return "CREDENTIAL_LITERAL";
+   if(sourceContext==='python-stdin'&&pattern===assignment&&raw===text&&
+      !quoted&&publicFirebaseSdkLookup(text,m,at))continue;
    if(!value||placeholder.test(value)||safeFixture(value,path))continue;
    // A mapping key on the next indented line is not the scalar value of its parent.
    const matched=m[0];
@@ -232,6 +245,14 @@ export function inspectSecretText(text:string,sourcePath=''){
 }
 /** Scan exact source or every old/new hunk, including removed text exposed by review. */
 export function hasSecretText(text:string,sourcePath=''):boolean{return scanContent(text,sourcePath);}
+
+/** Shell source recognition is not a caller-controlled scanner override. */
+export function inspectNativeShellStdin(text:string,command:string,args:readonly string[]){
+ const name=command.replaceAll('\\','/').split('/').at(-1)??'';
+ const python=/^python(?:3(?:\.\d+)?)?(?:\.exe)?$/i.test(name)&&args.length===1&&args[0]==='-';
+ const rule=findSecretRule(text,'stdin.txt',python?'python-stdin':'default');
+ return {blocked:rule!==null,rule};
+}
 
 /** Preserve the same high-confidence signature check for complete diffs. */
 export function hasKnownSecretFormat(text:string):boolean{return strong.test(text);}

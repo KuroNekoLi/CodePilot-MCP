@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {hasSecretText,hasSecretDiff,inspectSecretText,inspectSecretDiff,classifySecretReview} from '../dist/git/secret-scanner.js';
+import {inspectNativeShellStdin} from '../dist/git/credential-detector.js';
 const name=['pass','word'].join(''),auth=['author','ization'].join('');
 const src='src/example.ts';
 const arbitrary=['tA7','qB4','zC2','vD9'].join('');
@@ -147,4 +148,49 @@ test('historical local review refuses proposed credentials and high-confidence f
  const proposed=classifySecretReview('',name+': '+arbitrary,'','settings.yaml');
  const high=classifySecretReview(['gh','p_', 'Z'.repeat(36)].join(''),'','',selection.path);
  for(const r of [proposed,high])await assert.rejects(new HistoricalReviewQueue(fake(r)).prepare(selection,1),/NOT_ELIGIBLE/);
+});
+
+
+test('native Python stdin recognizes the ELP public SDK lookup, not the value',()=>{
+ const sdkField=['ELP_FIREBASE_API','KEY'].join('_');
+ const sourceField=['api','Key'].join('');
+ const mapping=(expression,field=sdkField)=>'config = {'+lit(field)+': '+expression+'}';
+ const lookup='sdk['+lit(sourceField)+']';
+ const sample='sdk = get_public_config()\n'+mapping(lookup);
+ // Preserve the original false-positive reproduction under the generic policy.
+ assert.deepEqual(inspectSecretText(sample,'stdin.txt'),{blocked:true,rule:'CREDENTIAL_LITERAL'});
+ for(const interpreter of ['python','python3','python3.12','python.exe','C:/Python312/python.exe']){
+  assert.deepEqual(inspectNativeShellStdin(sample,interpreter,['-']),{blocked:false,rule:null});
+ }
+ // The same text does not acquire an exception in Git or a different execution context.
+ assert.equal(hasSecretText(sample,'src/example.py'),true);
+ for(const [command,args] of [['node',['-']],['python',['-c','print(0)']],['python',['script.py']],['not-python.exe',['-']],['python',[]]]){
+  assert.equal(inspectNativeShellStdin(sample,command,args).blocked,true);
+ }
+ // Private fields, static values, concatenations, fallback expressions, and
+ // credentials elsewhere in a script retain their original enforcement.
+ const strong=['gh','p_', 'X'.repeat(36)].join('');
+ const privateField=['refresh','Token'].join('');
+ const blocked=[
+  mapping(lit(arbitrary)),
+  mapping(lookup+' + '+lit(arbitrary)),
+  mapping(lookup+' or '+lit(arbitrary)),
+  mapping('sdk['+lit(privateField)+']'),
+  mapping(lookup,name),
+  sample+'\n'+name+' = '+lit(arbitrary),
+  sample+'\n'+auth+' = '+lit('Bearer '+arbitrary.repeat(2)),
+  sample+'\nother = '+lit(strong),
+  mapping(lookup+'[0]'),
+ ];
+ for(const [index,candidate] of blocked.entries()){
+  const result=inspectNativeShellStdin(candidate,'python.exe',['-']);
+  assert.equal(inspectSecretText(candidate,'stdin.txt').blocked,true,'baseline negative fixture '+index);
+  assert.equal(result.blocked,true,'negative fixture '+index);
+  assert.ok(!JSON.stringify(result).includes(arbitrary));
+  assert.ok(!JSON.stringify(result).includes(strong));
+ }
+ // Unsupported spacing retains the generic scanner decision; this P0 is
+ // not a rewrite of the existing heuristic detector.
+ const alternate=sample.replace('sdk[','sdk [');
+ assert.deepEqual(inspectNativeShellStdin(alternate,'python.exe',['-']),inspectSecretText(alternate,'stdin.txt'));
 });
