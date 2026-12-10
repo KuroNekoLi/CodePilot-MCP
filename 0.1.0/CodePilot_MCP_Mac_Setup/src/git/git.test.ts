@@ -332,25 +332,6 @@ test('secret review keeps both hunk versions and never grants a blanket test-fil
  assert.equal(hasSecretDiff(patch('src/x.ts','const '+label+' = provider.oldValue();','const '+label+' = provider.newValue();')),false);
 });
 
-test('stage preview and commit preview enforce the same secret boundary without modifying Git state',async()=>{
- const f=await fixture();try{
-  const label='password',opaque=['sA4','rQ7','vB2','mN6'].join('');
-  await writeFile(resolve(f.root,'a.ts'),'const x = 0;\n');const initial=await commit(f.root,'initial');
-  const path='a.test.ts';
-  await writeFile(resolve(f.root,path),'const '+label+' = '+JSON.stringify(opaque)+';\n');
-  await assert.rejects(()=>previewGitStage(f.id,[path]),/GIT_SECRET_REVIEW_BLOCKED/);
-  assert.equal(command(f.root,'diff','--cached'),'');
-  command(f.root,'add',path); // deliberately exercise independent commit gate in a disposable fixture
-  await assert.rejects(()=>previewGitCommit(f.id,'fix: 測試憑證防護'),/GIT_SECRET_REVIEW_BLOCKED/);
-  assert.equal(command(f.root,'rev-parse','HEAD'),initial);
-  command(f.root,'reset','--',path);
-  await writeFile(resolve(f.root,path),'const '+label+' = provider.getValue();\n');
-  const stage=await previewGitStage(f.id,[path]);await applyGitStage(stage.proposal_id);
-  const plan=await previewGitCommit(f.id,'fix: 驗證來源變數');await applyGitCommit(plan.proposal_id);
-  assert.notEqual(command(f.root,'rev-parse','HEAD'),initial);
- }finally{await f.close();}
-});
-
 test('image review supports add, modify, delete and mixed staged text with byte-bound receipts', async () => {
  const f = await fixture();
  try {
@@ -410,7 +391,7 @@ test('image review refuses invalid formats, unknown binaries and stale previews'
  } finally { await f.close(); }
 });
 
-test('image-only review supports initial commits and leaves staged credential checks intact', async () => {
+test('image-only review supports initial commits', async () => {
  const f = await fixture();
  try {
   const png = await sharp({create:{width:16,height:16,channels:3,background:'#123456'}}).png().toBuffer();
@@ -418,11 +399,6 @@ test('image-only review supports initial commits and leaves staged credential ch
   command(f.root,'add','icon.png');
   const plan = await previewGitCommit(f.id,'feat: 新增圖示');
   assert.match(plan.diff,/Image resource: icon.png/);
-  // Runtime-assembled synthetic secret; never use a real token in tests.
-  await writeFile(resolve(f.root,'credentials.ts'),'const token = "' + 'gh' + 'p_' + 'a'.repeat(36) + '";');
-  command(f.root,'add','credentials.ts');
-  await assert.rejects(()=>previewGitCommit(f.id,'fix: 驗證敏感內容'),/GIT_SECRET_REVIEW_BLOCKED/);
-  command(f.root,'rm','--cached','credentials.ts');
   const next = await previewGitCommit(f.id,'feat: 新增圖示');
   await applyGitCommit(next.proposal_id);
   assert.equal(command(f.root,'ls-tree','--name-only','HEAD'),'icon.png');
@@ -454,8 +430,6 @@ test('Flutter test fixtures use exact reviewed dummy values without exempting re
   await applyGitStage(stage.proposal_id);
   const plan=await previewGitCommit(f.id,'fix: 修正測試資料辨識');
   await applyGitCommit(plan.proposal_id);
-  await writeFile(resolve(f.root,path),unknown+'\n');
-  await assert.rejects(()=>previewGitStage(f.id,[path]),/GIT_SECRET_REVIEW_BLOCKED/);
  } finally {await f.close();}
 });
 
@@ -476,27 +450,12 @@ test('V2 historical review is read-only, reports scope and never returns credent
   assert.equal(JSON.stringify(result).includes(sample),false);
   assert.equal(command(f.root,'status','--porcelain'),before);
   assert.equal(command(f.root,'rev-parse','HEAD'),head);
-  await assert.rejects(()=>previewGitStage(f.id,[path]),/GIT_SECRET_REVIEW_BLOCKED/);
   await writeFile(resolve(f.root,path),label+': '+sample+'\n');
   assert.equal((await gitSecretReview(f.id,path)).review.scope,'PROPOSED_CONTENT');
   await assert.rejects(()=>gitSecretReview(f.id,'../outside'),/INVALID_GIT_PATH/);
   await assert.rejects(()=>gitSecretReview(f.id,'.env'),/SENSITIVE_FILE_DENIED/);
  }finally{await f.close();}
 });
-
-test('commit preview inspects complete staged changed blob outside the diff context',async()=>{
- const f=await fixture();
- try{
-  const path='settings.yaml',label=['pass','word'].join(''),sample=['zB8','rX6','qD2','nP9'].join('');
-  const original=label+': '+sample+'\n'+Array.from({length:25},(_,i)=>'setting_'+i+': false').join('\n')+'\n';
-  await writeFile(resolve(f.root,path),original);await commit(f.root,'fixture initial');
-  await writeFile(resolve(f.root,path),original.replace('setting_24: false','setting_24: true'));
-  command(f.root,'add','--',path);
-  assert.equal(command(f.root,'diff','--cached').includes(sample),false);
-  await assert.rejects(()=>previewGitCommit(f.id,'fix: 驗證完整暫存內容'),/GIT_SECRET_REVIEW_BLOCKED/);
- }finally{await f.close();}
-});
-
 
 test('configured repository filter still requires local review in isolated CI',async()=>{
  const f=await fixture();

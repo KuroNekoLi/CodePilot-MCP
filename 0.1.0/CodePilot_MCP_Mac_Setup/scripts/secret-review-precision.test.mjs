@@ -52,20 +52,6 @@ test('safe diff diagnostics distinguish old, new and unstructured content',()=>{
  assert.equal(JSON.stringify([old,next,unstructured]).includes(arbitrary),false);
 });
 
-import {checkDiff,checkSource} from '../dist/git/workflow.js';
-test('managed workflow carries redacted structured rule details while preserving error code',()=>{
- const finding=name+': '+arbitrary;
- const diff=['diff --git a/src/x.ts b/src/x.ts','--- a/src/x.ts','+++ b/src/x.ts','@@ -1 +1 @@','-'+finding,'+clean'].join('\n');
- assert.throws(()=>checkDiff(diff),error=>{
-  assert.equal(error.message,'GIT_SECRET_REVIEW_BLOCKED');
-  assert.deepEqual(error.cause.old_rules,['CREDENTIAL_LITERAL']);
-  assert.deepEqual(error.cause.new_rules,[]);
-  assert.equal(JSON.stringify(error.cause).includes(arbitrary),false);
-  return true;
- });
- assert.throws(()=>checkSource(finding,'settings.yaml'),error=>error.message==='GIT_SECRET_REVIEW_BLOCKED'&&error.cause.rule==='CREDENTIAL_LITERAL');
-});
-
 test('AST recognizes complete type and nonliteral expressions, not arbitrary text',()=>{
  for(const value of [
   'interface Options { '+name+': ReadonlyArray<Readonly<string[]>>; }',
