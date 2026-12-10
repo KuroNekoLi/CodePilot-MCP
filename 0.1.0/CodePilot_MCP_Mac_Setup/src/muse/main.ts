@@ -6,6 +6,8 @@ const port=Number(process.env.MUSE_GATEWAY_PORT??8091);
 if(!Number.isInteger(port)||port<1024||port>65535)throw Error("MUSE_GATEWAY_PORT_INVALID");
 const writes=process.env.MUSE_ENABLE_LEASE_WRITES??"0";
 if(writes!=="0"&&writes!=="1")throw Error("MUSE_GATEWAY_WRITES_INVALID");
+const semantic=process.env.MUSE_SEMANTIC_ONLY??"0";
+if(semantic!=="0"&&semantic!=="1")throw Error("MUSE_SEMANTIC_PROFILE_INVALID");
 const gateway=createMuseGateway({
   coordinatorBase:required("MUSE_COORDINATOR_BASE"),
   workerId:required("MUSE_WORKER_ID"),
@@ -18,6 +20,7 @@ const gateway=createMuseGateway({
   enablePublication:process.env.MUSE_ENABLE_PUBLICATION==="1",
   enableExecution:process.env.MUSE_ENABLE_EXECUTION==="1",
   enableCompletion:process.env.MUSE_ENABLE_COMPLETION==="1",
+  semanticOnly:semantic==="1",
   ...(process.env.MUSE_SKILL_ROOT?{skillRoot:process.env.MUSE_SKILL_ROOT}:{}),
 });
 gateway.listen(port,process.env.MUSE_BIND_HOST??"127.0.0.1",()=>console.log(JSON.stringify({event:"muse_gateway_started",port,lease_writes_enabled:writes==="1"})));

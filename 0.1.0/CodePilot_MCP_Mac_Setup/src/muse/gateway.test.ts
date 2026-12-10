@@ -432,3 +432,32 @@ test("completion adapters: actual Kit, media decode, Dart native and local prefl
     state=await finish(j,"local-ok");assert.equal(state.state,"FINISHED",JSON.stringify(state));assert.equal(state.result.job.stage,"FIREBASE_SYNCHRONIZATION");
   }finally{await close(gateway);await close(coordinator);await close(firestore);rmSync(root,{recursive:true,force:true});if(oldCache===undefined)delete process.env.BBC_WORKFLOW_ARTIFACT_DIRECTORY;else process.env.BBC_WORKFLOW_ARTIFACT_DIRECTORY=oldCache;}
 });
+
+test("semantic-only profile restricts claims to V3 authoring and denies execution and publication",async()=>{
+  const root=mkdtempSync(join(tmpdir(),"muse-semantic-"));
+  const dbPath=join(root,"state.sqlite3"),credential=random(),key=random(),now=Date.now(),workerId="muse-semantic-fixture";
+  const db=openCoordinatorDatabase(dbPath);
+  const stages=["DISCOVERY","DOWNLOAD","CLASSIFICATION","TRANSCRIPTION","SUBTITLE_GENERATION","SUBTITLE_REVIEW","LEARNING_CONTENT_GENERATION","CONTENT_VALIDATION","NATIVE_VALIDATION","LOCAL_PUBLICATION","FIREBASE_SYNCHRONIZATION"];
+  registerWorkflow(db,{workflow_id:"bbc-pipeline-v1",version:"1.0",stages:stages.map(id=>({id}))});
+  issueWorker(db,{worker_id:workerId,device_id:"muse-vm",runtime_id:"muse",session_id:"session",instance_id:"instance",platform:"linux",capabilities:["bbc.pipeline"]},now,credential);
+  const checkpoint={source_channel_id:BBC_CHANNEL_ID,published_at:new Date(now).toISOString(),quality_pipeline_version:3};
+  const fixtures=stages.map((stage,i)=>({job_key:"sem"+String(i).padStart(8,"0"),title:stage,stage,checkpoint}));
+  createJobs(db,"bbc-pipeline-v1",[...fixtures,{job_key:"semlegacy01",title:"Legacy authoring",stage:"LEARNING_CONTENT_GENERATION",checkpoint:{...checkpoint,quality_pipeline_version:2}}],now);db.close();
+  const coordinator=createCoordinatorServer({databasePath:dbPath,artifactDirectory:join(root,"artifacts"),adminToken:random()});
+  const upstream=await listen(coordinator);
+  const options={coordinatorBase:upstream,workerId,workerCredential:credential,clientKeySha256:hash(key),allowedHost:host,enableLeaseWrites:true,enablePipelineTools:true,enableCompletion:true,semanticOnly:true};
+  assert.throws(()=>createMuseGateway({...options,enableExecution:true}),/MUSE_SEMANTIC_PROFILE_INVALID/);
+  assert.throws(()=>createMuseGateway({...options,enablePublication:true}),/MUSE_SEMANTIC_PROFILE_INVALID/);
+  const gateway=createMuseGateway(options),base=await listen(gateway);
+  try{
+    const rpc=client(base,key);
+    const names=(await rpc("tools/list")).body.result.tools.map((t:any)=>t.name);
+    for(const name of ["yt_discovery_start","yt_quality_start","yt_stage_advance","yt_category_list","yt_native_start","yt_publication_prepare"])assert.ok(!names.includes(name),name);
+    assert.ok(names.includes("yt_completion_start"));
+    const value=async(name:string,args:unknown={})=>{const result=(await rpc("tools/call",{name,arguments:args})).body.result;assert.equal(result.isError??false,false,JSON.stringify(result));return result.structuredContent;};
+    const status=await value("yt_worker_status");assert.equal(status.execution_profile,"semantic-only");assert.deepEqual(status.allowed_stages,["SUBTITLE_GENERATION","LEARNING_CONTENT_GENERATION"]);
+    const page=await value("yt_task_list",{limit:50});assert.equal(page.jobs.length,2);
+    assert.equal((await value("yt_task_claim",{video_id:"semlegacy01",agent_slot:1,request_id:"legacy-denied"})).job,null);
+    for(const f of fixtures){const r=await value("yt_task_claim",{video_id:f.job_key,agent_slot:1,request_id:"claim-"+f.job_key});if(f.stage==="SUBTITLE_GENERATION"||f.stage==="LEARNING_CONTENT_GENERATION"){assert.equal(r.job.stage,f.stage);await value("yt_task_release",{job_id:r.job.job_id,fencing_token:r.job.fencing_token,agent_slot:1});}else assert.equal(r.job,null,f.stage);}
+  }finally{await close(gateway);await close(coordinator);rmSync(root,{recursive:true,force:true});}
+});

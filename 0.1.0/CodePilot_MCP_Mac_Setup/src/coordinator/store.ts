@@ -572,7 +572,7 @@ export function assertBbcAgentSlot(db:Database.Database,jobId:string,workerId:st
   if(row?.workflow_id===BBC_WORKFLOW_ID && (row.agent_slot??1)!==agentSlot) throw new Error("COORDINATOR_AGENT_SLOT_CONFLICT");
 }
 
-export function claimNextJob(db: Database.Database, workerId: string, workflowId: string, leaseMs = 300_000, now = Date.now(), jobKey?: string, agentSlot=1, recovery?:RecoveryClaim, sourceChannelId?:string, todayOnly=false, allowedStages?:readonly string[], publisherOnly=false): CoordinatorJob | null {
+export function claimNextJob(db: Database.Database, workerId: string, workflowId: string, leaseMs = 300_000, now = Date.now(), jobKey?: string, agentSlot=1, recovery?:RecoveryClaim, sourceChannelId?:string, todayOnly=false, allowedStages?:readonly string[], publisherOnly=false, v3Only=false): CoordinatorJob | null {
   if(todayOnly&&(workflowId!==BBC_WORKFLOW_ID||(!jobKey&&!recovery)))throw Error("COORDINATOR_TODAY_CLAIM_TARGET_REQUIRED");
   if(recovery&&(workflowId!==BBC_WORKFLOW_ID||jobKey||!["REVIEW_REQUIRED","FAILED","BLOCKED"].includes(recovery.expectedStatus)))throw new Error("COORDINATOR_RECOVERY_TARGET_INVALID");
   if (!Number.isInteger(leaseMs) || leaseMs < 30_000 || leaseMs > 3_600_000) throw new Error("COORDINATOR_LEASE_RANGE_INVALID");
@@ -613,6 +613,7 @@ export function claimNextJob(db: Database.Database, workerId: string, workflowId
     const job = candidates.find(row => {
       if(allowedStages&&!allowedStages.includes(String(row.stage)))return false;
       const checkpoint=JSON.parse(String(row.checkpoint_json)) as Record<string,unknown>;
+      if(v3Only&&checkpoint.quality_pipeline_version!==3)return false;
       if(publisherOnly&&row.stage==="TRANSCRIPTION"){
         const hint=v3Object(checkpoint.v3_caption_hint),caption=v3Object(checkpoint.v3_source_caption);
         if(checkpoint.quality_pipeline_version!==3||checkpoint.v3_publisher_fallback===true||checkpoint.v3_transcript_path==="ASR"||
