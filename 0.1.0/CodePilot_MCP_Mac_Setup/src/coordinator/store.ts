@@ -583,7 +583,7 @@ export function assertBbcAgentSlot(db:Database.Database,jobId:string,workerId:st
   if(row?.workflow_id===BBC_WORKFLOW_ID && (row.agent_slot??1)!==agentSlot) throw new Error("COORDINATOR_AGENT_SLOT_CONFLICT");
 }
 
-export function claimNextJob(db: Database.Database, workerId: string, workflowId: string, leaseMs = 300_000, now = Date.now(), jobKey?: string, agentSlot=1, recovery?:RecoveryClaim, sourceChannelId?:string, todayOnly=false, allowedStages?:readonly string[], publisherOnly=false, v3Only=false): CoordinatorJob | null {
+export function claimNextJob(db: Database.Database, workerId: string, workflowId: string, leaseMs = 300_000, now = Date.now(), jobKey?: string, agentSlot=1, recovery?:RecoveryClaim, sourceChannelId?:string, todayOnly=false, allowedStages?:readonly string[], publisherOnly=false, v3Only=false, semanticOnly=false): CoordinatorJob | null {
   if(todayOnly&&(workflowId!==BBC_WORKFLOW_ID||(!jobKey&&!recovery)))throw Error("COORDINATOR_TODAY_CLAIM_TARGET_REQUIRED");
   if(recovery&&(workflowId!==BBC_WORKFLOW_ID||jobKey||!["REVIEW_REQUIRED","FAILED","BLOCKED"].includes(recovery.expectedStatus)))throw new Error("COORDINATOR_RECOVERY_TARGET_INVALID");
   if (!Number.isInteger(leaseMs) || leaseMs < 30_000 || leaseMs > 3_600_000) throw new Error("COORDINATOR_LEASE_RANGE_INVALID");
@@ -626,6 +626,8 @@ export function claimNextJob(db: Database.Database, workerId: string, workflowId
       if(allowedStages&&!allowedStages.includes(String(row.stage)))return false;
       const checkpoint=JSON.parse(String(row.checkpoint_json)) as Record<string,unknown>;
       if(v3Only&&checkpoint.quality_pipeline_version!==3)return false;
+      const completeAsr=row.stage==="TRANSCRIPTION"&&hasFullAsrEvidence(db,String(row.job_id),checkpoint);
+      if(semanticOnly&&(!isBbcWorkflow||checkpoint.quality_pipeline_version!==3||!["TRANSCRIPTION","SUBTITLE_GENERATION","SUBTITLE_REVIEW","LEARNING_CONTENT_GENERATION"].includes(String(row.stage))||row.stage==="TRANSCRIPTION"&&!completeAsr))return false;
       if(publisherOnly&&row.stage==="TRANSCRIPTION"){
         const hint=v3Object(checkpoint.v3_caption_hint),caption=v3Object(checkpoint.v3_source_caption);
         if(checkpoint.quality_pipeline_version!==3||checkpoint.v3_publisher_fallback===true||checkpoint.v3_transcript_path==="ASR"||
@@ -636,7 +638,7 @@ export function claimNextJob(db: Database.Database, workerId: string, workflowId
       if(checkpoint.reconciliation_required===true||migration?.reconciliation_required===true)return false;
       if(isBbcWorkflow&&toolCapabilities.some(capability=>BBC_GRANULAR_CAPABILITIES.has(capability))){
         let requirements=BBC_STAGE_CAPABILITIES[String(row.stage)]??[];
-        if(row.stage==="TRANSCRIPTION")requirements=[["artifact.read"],["artifact.write"],...(checkpoint.v3_full_asr||checkpoint.v3_transcript_path==="ASR"?[["asr.semantic_review","asr.correction","asr"]]:[["asr.transcribe","asr"]])];
+        if(row.stage==="TRANSCRIPTION")requirements=[["artifact.read"],["artifact.write"],...(completeAsr?[["asr.semantic_review","asr.correction","asr"]]:[["asr.transcribe","asr"]])];
         if(!requirements.every(group=>group.some(capability=>toolCapabilities.includes(capability))))return false;
       }
       return isBbcWorkflow || JSON.parse(String(row.required_capabilities_json)).every((capability:string)=>capabilities.includes(capability));
@@ -692,6 +694,15 @@ export function releaseLease(db: Database.Database, jobId: string, lease: Lease,
 const v3Object=(value:unknown):Record<string,any>=>value&&typeof value==="object"&&!Array.isArray(value)?value as Record<string,any>:{};
 function v3Ref(db:Database.Database,jobId:string,type:string,sha:unknown,dependency:unknown){
   return typeof sha==="string"&&HASH.test(sha)&&typeof dependency==="string"&&!!db.prepare("SELECT 1 FROM coordinator_artifact_refs WHERE job_id=? AND artifact_type=? AND sha256=? AND dependency_hash=? LIMIT 1").get(jobId,type,sha,dependency);
+}
+function hasFullAsrEvidence(db:Database.Database,jobId:string,checkpoint:Record<string,unknown>,requirePath=true){
+  if(requirePath&&(checkpoint.quality_pipeline_version!==3||checkpoint.v3_transcript_path!=="ASR"))return false;
+  const h=v3Object(checkpoint.hashes),a=v3Object(checkpoint.v3_full_asr),p=v3Object(checkpoint.v3_preflight);
+  const windows=Array.isArray(a.windows)?a.windows:[],duration=p.duration_ms;
+  return Number.isSafeInteger(duration)&&duration>=1000&&duration<=21600000&&a.duration_ms===duration&&a.media_sha256===h.media&&a.decoded_coverage==="full"&&
+    v3Ref(db,jobId,"asr_candidate",a.sha256,h.media)&&windows.length===Math.ceil(duration/120000)&&
+    windows.every((w:any,i:number)=>w&&w.window_index===i&&w.start_ms===Math.max(0,i*120000-2000)&&w.end_ms===Math.min((i+1)*120000,duration)&&
+      Number.isSafeInteger(w.decoded_ms)&&w.decoded_ms>=w.end_ms-w.start_ms-100&&v3Ref(db,jobId,"v3_full_asr_window",w.sha256,h.media));
 }
 function assertV3Early(db:Database.Database,jobId:string,checkpoint:Record<string,unknown>){
   const h=v3Object(checkpoint.hashes),p=v3Object(checkpoint.v3_preflight),c=v3Object(checkpoint.v3_source_caption);
@@ -849,13 +860,8 @@ export function reportCheckpoint(db: Database.Database, jobId: string, lease: Le
       if(checkpoint.v3_transcript_path==="PUBLISHER")assertPublisherGate(db,jobId,checkpoint);
       else{
       if(checkpoint.v3_transcript_path!==undefined&&checkpoint.v3_transcript_path!=="ASR")throw Error("COORDINATOR_V3_TRANSCRIPT_PATH_INVALID");
-      const h=v3Object(checkpoint.hashes),a=v3Object(checkpoint.v3_full_asr),p=v3Object(checkpoint.v3_preflight);
-      const windows=Array.isArray(a.windows)?a.windows:[];
-      const duration=p.duration_ms;
-      if(!Number.isSafeInteger(duration)||duration<1000||duration>21600000||a.duration_ms!==duration||a.media_sha256!==h.media||a.decoded_coverage!=="full"||
-        !v3Ref(db,jobId,"asr_candidate",a.sha256,h.media)||windows.length!==Math.ceil(duration/120000)||
-        windows.some((w:any,i:number)=>!w||w.window_index!==i||w.start_ms!==Math.max(0,i*120000-2000)||w.end_ms!==Math.min((i+1)*120000,duration)||
-          !Number.isSafeInteger(w.decoded_ms)||w.decoded_ms<w.end_ms-w.start_ms-100||!v3Ref(db,jobId,"v3_full_asr_window",w.sha256,h.media)))throw Error("COORDINATOR_V3_FULL_ASR_REQUIRED");
+      const h=v3Object(checkpoint.hashes),a=v3Object(checkpoint.v3_full_asr);
+      if(!hasFullAsrEvidence(db,jobId,checkpoint,false))throw Error("COORDINATOR_V3_FULL_ASR_REQUIRED");
       const correction=v3Object(checkpoint.v3_transcript_correction);
       if(correction.sha256!==undefined){
         const original=v3Object(checkpoint.v3_original_asr_candidate),candidate=String(a.sha256??"");

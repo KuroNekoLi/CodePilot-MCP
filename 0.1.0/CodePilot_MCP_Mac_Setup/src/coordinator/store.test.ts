@@ -113,15 +113,28 @@ test("capability routing waits for the platform that can run a required validati
   }finally{f.close();}
 });
 
-test("V5 capability routing selects an artifact-capable semantic Worker for a saved ASR transcript",()=>{
+test("V5 capability routing requires verified full ASR references and permits legacy desktop recovery",()=>{
   const f=fixture();try{
+    const workflow=BBC_COORDINATOR_WORKFLOW.workflow_id;
     registerWorkflow(f.db,BBC_COORDINATOR_WORKFLOW,NOW);
     issueWorker(f.db,worker("cloud-transcriber",["bbc.pipeline","artifact.read","artifact.write","asr.semantic_review"]),NOW);
     issueWorker(f.db,worker("cloud-limited",["bbc.pipeline","artifact.read","artifact.write","subtitle.translate"]),NOW);
-    const media="a".repeat(64),transcript="b".repeat(64);
-    createJobs(f.db,BBC_COORDINATOR_WORKFLOW.workflow_id,[{job_key:"semantic-stage-1",title:"Saved ASR",stage:"TRANSCRIPTION",checkpoint:{quality_pipeline_version:3,v3_transcript_path:"ASR",v3_full_asr:{sha256:transcript,media_sha256:media,decoded_coverage:"full"},hashes:{media}}}],NOW);
-    assert.equal(claimNextJob(f.db,"cloud-limited",BBC_COORDINATOR_WORKFLOW.workflow_id,30_000,NOW,undefined,1,undefined,undefined,false,["TRANSCRIPTION"],false,true),null);
-    const claimed=claimNextJob(f.db,"cloud-transcriber",BBC_COORDINATOR_WORKFLOW.workflow_id,30_000,NOW,undefined,1,undefined,undefined,false,["TRANSCRIPTION"],false,true);
+    issueWorker(f.db,worker("legacy-desktop",["bbc.pipeline"]),NOW);
+    const media="a".repeat(64),transcript="b".repeat(64),win="c".repeat(64);
+    const full={sha256:transcript,media_sha256:media,decoded_coverage:"full",duration_ms:2000,windows:[{window_index:0,start_ms:0,end_ms:2000,decoded_ms:2000,sha256:win}]};
+    createJobs(f.db,workflow,[{job_key:"semantic-stage-1",title:"Saved ASR",stage:"TRANSCRIPTION",checkpoint:{quality_pipeline_version:3,v3_transcript_path:"ASR",v3_preflight:{duration_ms:2000},v3_full_asr:full,hashes:{media}}}],NOW);
+    const claim=(id:string,now=NOW,semanticOnly=false)=>claimNextJob(f.db,id,workflow,30_000,now,undefined,1,undefined,undefined,false,["TRANSCRIPTION"],false,true,semanticOnly);
+    assert.equal(claim("cloud-transcriber",NOW,true),null);
+    assert.equal(claim("cloud-limited"),null);
+    const legacy=claim("legacy-desktop")!;
+    assert.ok(legacy);
+    const lease={worker_id:"legacy-desktop",fencing_token:legacy.fencing_token};
+    const artifact=(type:string,sha:string)=>registerArtifact(f.db,legacy.job_id,lease,{sha256:sha,size_bytes:100,artifact_type:type,dependency_hash:media,storage_key:sha.slice(0,2)+"/"+sha},NOW+1);
+    artifact("asr_candidate",transcript);
+    artifact("v3_full_asr_window",win);
+    releaseLease(f.db,legacy.job_id,lease,NOW+2);
+    assert.equal(claim("cloud-limited",NOW+3),null);
+    const claimed=claim("cloud-transcriber",NOW+3,true);
     assert.equal(claimed?.stage,"TRANSCRIPTION");
   }finally{f.close();}
 });

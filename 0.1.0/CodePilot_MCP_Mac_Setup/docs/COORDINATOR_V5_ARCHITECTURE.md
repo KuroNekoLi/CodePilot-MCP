@@ -20,7 +20,7 @@ Claim and recovery-claim callers may supply a stable UUID `request_id`. Retrying
 
 The Coordinator keeps central workflow authorization distinct from a Worker’s declared tool capabilities. V5 registers granular media, ASR, subtitle, learning, ELP, artifact and publication capabilities. For Workers that opt into granular V5 declarations, claims require the current stage’s tool capability set, including artifact read/write where required. Legacy Workers with only the existing broad/legacy declarations keep the V4 claim path during rollout.
 
-For TRANSCRIPTION, routing uses saved state: a Worker with a completed ASR candidate can claim semantic review/correction capability; a job without that evidence requires transcription capability. Worker-pool slots and maintenance admission remain enforced by the Coordinator. Unsupported work waits for an eligible Worker.
+For TRANSCRIPTION, routing requires a registered, exact media-dependent ASR candidate, complete duration/coverage and all registered window references before allowing a semantic-only claim. Merely selecting the ASR path is insufficient. The additive semantic_only claim constraint is negotiated through muse_durable_recovery_policy; legacy publisher-only and GPT claims retain their existing contracts. Local recovery requires an explicit expected stage. Worker-pool slots and maintenance admission remain enforced by the Coordinator. Unsupported work waits for an eligible Worker.
 
 ## Cross-session Resume Context
 

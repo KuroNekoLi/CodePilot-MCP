@@ -22,7 +22,7 @@ If evidence is inconclusive, do not invent wording or accept an unresolved segme
 
 ## Worker offline or lease expired
 
-The Coordinator preserves uploaded artifacts and checkpoints. Let the lease expire or use the approved release/recovery operation; do not force-stop an active Worker or alter its fence. A new eligible Worker claims with a new fencing token, reads Resume Context, reuses valid central artifacts and waits if its declared capability set does not meet the current stage requirements.
+The Coordinator preserves uploaded artifacts and checkpoints. Let the lease expire or use the approved release/recovery operation; do not force-stop an active Worker or alter its fence. A new eligible Worker claims with a new fencing token, reads Resume Context, reuses valid central artifacts and waits if its declared capability set does not meet the current stage requirements. Muse local-runtime recovery uses yt_task_recovery_claim with the exact expected_stage and expected_status; semantic-only recovery for TRANSCRIPTION requires verified full ASR references. Semantic-only gateways may correct/revalidate ASR or compare/freeze subtitles, but cannot run Whisper, download media from YouTube or publish.
 
 ## Production deployment
 

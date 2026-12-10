@@ -444,7 +444,16 @@ test("semantic-only profile restricts claims to V3 authoring and denies executio
   issueWorker(db,{worker_id:workerId,device_id:"muse-vm",runtime_id:"muse",session_id:"session",instance_id:"instance",platform:"linux",capabilities:["bbc.pipeline"]},now,credential);
   const checkpoint={source_channel_id:BBC_CHANNEL_ID,published_at:new Date(now).toISOString(),quality_pipeline_version:3};
   const fixtures=stages.map((stage,i)=>({job_key:"sem"+String(i).padStart(8,"0"),title:stage,stage,checkpoint}));
-  createJobs(db,"bbc-pipeline-v1",[...fixtures,{job_key:"semlegacy01",title:"Legacy authoring",stage:"LEARNING_CONTENT_GENERATION",checkpoint:{...checkpoint,quality_pipeline_version:2}}],now);db.close();
+  const media="a".repeat(64),transcript="b".repeat(64),win="c".repeat(64);
+  const full={sha256:transcript,media_sha256:media,decoded_coverage:"full",duration_ms:2000,windows:[{window_index:0,start_ms:0,end_ms:2000,decoded_ms:2000,sha256:win}]};
+  createJobs(db,"bbc-pipeline-v1",[...fixtures,{job_key:"semlegacy01",title:"Legacy authoring",stage:"LEARNING_CONTENT_GENERATION",checkpoint:{...checkpoint,quality_pipeline_version:2}},{job_key:"semrecover1",title:"Saved ASR recovery",stage:"TRANSCRIPTION",checkpoint:{...checkpoint,v3_transcript_path:"ASR",hashes:{media},v3_preflight:{duration_ms:2000},v3_full_asr:full}}],now);
+  const recoveredJob=claimNextJob(db,workerId,"bbc-pipeline-v1",300000,now,"semrecover1")!;
+  assert.ok(recoveredJob);
+  const recoveryLease={worker_id:workerId,fencing_token:recoveredJob.fencing_token};
+  for(const [type,sha] of [["asr_candidate",transcript],["v3_full_asr_window",win]] as const)
+    registerArtifact(db,recoveredJob.job_id,recoveryLease,{sha256:sha,size_bytes:100,artifact_type:type,dependency_hash:media,storage_key:sha.slice(0,2)+"/"+sha},now+1);
+  reportCheckpoint(db,recoveredJob.job_id,recoveryLease,{stage:"TRANSCRIPTION",status:"REVIEW_REQUIRED"},now+2);
+  db.close();
   const coordinator=createCoordinatorServer({databasePath:dbPath,artifactDirectory:join(root,"artifacts"),adminToken:random()});
   const upstream=await listen(coordinator);
   const options={coordinatorBase:upstream,workerId,workerCredential:credential,clientKeySha256:hash(key),allowedHost:host,enableLeaseWrites:true,enablePipelineTools:true,enableCompletion:true,semanticOnly:true};
@@ -456,13 +465,24 @@ test("semantic-only profile restricts claims to V3 authoring and denies executio
   try{
     const rpc=client(base,key);
     const names=(await rpc("tools/list")).body.result.tools.map((t:any)=>t.name);
-    for(const name of ["yt_discovery_start","yt_quality_start","yt_stage_advance","yt_category_list","yt_native_start","yt_publication_prepare"])assert.ok(!names.includes(name),name);
-    assert.ok(names.includes("yt_completion_start"));
+    for(const name of ["yt_discovery_start","yt_category_list","yt_native_start","yt_publication_prepare"])assert.ok(!names.includes(name),name);
+    for(const name of ["yt_completion_start","yt_quality_start","yt_asr_complete_start","yt_stage_advance"])assert.ok(names.includes(name),name);
     const value=async(name:string,args:unknown={})=>{const result=(await rpc("tools/call",{name,arguments:args})).body.result;assert.equal(result.isError??false,false,JSON.stringify(result));return result.structuredContent;};
     const status=await value("yt_worker_status");assert.equal(status.execution_profile,"semantic-only");assert.deepEqual(status.allowed_stages,["TRANSCRIPTION","SUBTITLE_GENERATION","SUBTITLE_REVIEW","LEARNING_CONTENT_GENERATION"]);
-    const page=await value("yt_task_list",{limit:50});assert.equal(page.jobs.length,4);
+    const page=await value("yt_task_list",{limit:50});assert.equal(page.jobs.length,5);
     assert.equal((await value("yt_task_claim",{video_id:"semlegacy01",agent_slot:1,request_id:"legacy-denied"})).job,null);
-    for(const f of fixtures){const r=await value("yt_task_claim",{video_id:f.job_key,agent_slot:1,request_id:"claim-"+f.job_key});if(["TRANSCRIPTION","SUBTITLE_GENERATION","SUBTITLE_REVIEW","LEARNING_CONTENT_GENERATION"].includes(f.stage)){assert.equal(r.job.stage,f.stage);await value("yt_task_release",{job_id:r.job.job_id,fencing_token:r.job.fencing_token,agent_slot:1});}else assert.equal(r.job,null,f.stage);}
+    const recovered=(await value("yt_task_recovery_claim",{job_id:recoveredJob.job_id,expected_status:"REVIEW_REQUIRED",agent_slot:1,request_id:"semantic-recovery"})).job;
+    assert.equal(recovered.job_id,recoveredJob.job_id);
+    assert.ok(recovered.fencing_token>recoveredJob.fencing_token);
+    const lease={job_id:recovered.job_id,agent_slot:1,fencing_token:recovered.fencing_token};
+    const denied=(await rpc("tools/call",{name:"yt_quality_start",arguments:{...lease,request_id:"no-whisper",operation:"full-window",window_index:0}})).body.result;
+    assert.equal(denied.isError,true);
+    assert.equal(denied.structuredContent.code,"MUSE_SEMANTIC_OPERATION_NOT_ALLOWED");
+    const transfer=await value("yt_artifact_transfer",{...lease,method:"GET",sha256:transcript,size_bytes:100});
+    assert.ok(transfer.url);
+    await value("yt_task_release",lease);
+
+    for(const f of fixtures){const r=await value("yt_task_claim",{video_id:f.job_key,agent_slot:1,request_id:"claim-"+f.job_key});if(["SUBTITLE_GENERATION","SUBTITLE_REVIEW","LEARNING_CONTENT_GENERATION"].includes(f.stage)){assert.equal(r.job.stage,f.stage);await value("yt_task_release",{job_id:r.job.job_id,fencing_token:r.job.fencing_token,agent_slot:1});}else assert.equal(r.job,null,f.stage);}
   }finally{await close(gateway);await close(coordinator);rmSync(root,{recursive:true,force:true});}
 });
 
@@ -487,7 +507,7 @@ test("local runtime is opt-in, stage/date scoped, and exposes no arbitrary paths
     const rpc=client(base,key),cloudRpc=client(cloudBase,key);
     const names=(await rpc("tools/list")).body.result.tools.map((t:any)=>t.name);
     for(const name of ["yt_local_start","yt_local_status","yt_local_publication_find","yt_local_publication_status"])assert.ok(names.includes(name),name);
-    assert.ok(!names.includes("yt_task_recovery_claim"));
+    assert.ok(names.includes("yt_task_recovery_claim"));
     assert.ok(!(await cloudRpc("tools/list")).body.result.tools.some((t:any)=>t.name.startsWith("yt_local_")));
     const call=async(name:string,args:unknown={})=>(await rpc("tools/call",{name,arguments:args})).body.result;
     const value=async(name:string,args:unknown={})=>{const r=await call(name,args);assert.equal(r.isError??false,false,JSON.stringify(r));return r.structuredContent;};
@@ -509,7 +529,13 @@ test("local runtime is opt-in, stage/date scoped, and exposes no arbitrary paths
     const asrLease={job_id:asr.job_id,agent_slot:1,fencing_token:asr.fencing_token};
     assert.ok((await call("yt_local_start",{...asrLease,operation:"asr-complete",request_id:"review-required"})).isError);
     assert.ok((await call("yt_stage_advance",asrLease)).isError);
-    await value("yt_task_release",asrLease);
+    await value("yt_checkpoint",{...asrLease,status:"REVIEW_REQUIRED",progress:"Synthetic recovery fixture"});
+    assert.ok((await call("yt_task_recovery_claim",{job_id:asr.job_id,expected_status:"REVIEW_REQUIRED",agent_slot:1,request_id:"missing-stage"})).isError);
+    assert.equal((await value("yt_task_recovery_claim",{job_id:asr.job_id,expected_status:"REVIEW_REQUIRED",expected_stage:"DOWNLOAD",agent_slot:1,request_id:"wrong-recovery-stage"})).job,null);
+    const recovered=(await value("yt_task_recovery_claim",{job_id:asr.job_id,expected_status:"REVIEW_REQUIRED",expected_stage:"TRANSCRIPTION",agent_slot:1,request_id:"recover-asr"})).job;
+    assert.equal(recovered.job_id,asr.job_id);
+    assert.ok(recovered.fencing_token>asr.fencing_token);
+    await value("yt_task_release",{job_id:asr.job_id,agent_slot:1,fencing_token:recovered.fencing_token});
   }finally{await close(gateway);await close(cloud);await close(coordinator);rmSync(root,{recursive:true,force:true});}
 });
 test("local invocation accepts only canonical video IDs and isolates subprocess configuration",()=>{
