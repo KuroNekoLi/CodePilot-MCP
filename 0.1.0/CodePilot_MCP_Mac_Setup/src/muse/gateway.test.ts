@@ -447,6 +447,8 @@ test("semantic-only profile restricts claims to V3 authoring and denies executio
   const upstream=await listen(coordinator);
   const options={coordinatorBase:upstream,workerId,workerCredential:credential,clientKeySha256:hash(key),allowedHost:host,enableLeaseWrites:true,enablePipelineTools:true,enableCompletion:true,semanticOnly:true};
   assert.throws(()=>createMuseGateway({...options,enableExecution:true}),/MUSE_SEMANTIC_PROFILE_INVALID/);
+  assert.doesNotThrow(()=>createMuseGateway({...options,coordinatorBase:"http://migration-workflow-coordinator-production:8090/"}));
+  assert.throws(()=>createMuseGateway({...options,coordinatorBase:"http://unexpected-coordinator:8090/"}),/MUSE_UPSTREAM_HTTPS_REQUIRED/);
   assert.throws(()=>createMuseGateway({...options,enablePublication:true}),/MUSE_SEMANTIC_PROFILE_INVALID/);
   const gateway=createMuseGateway(options),base=await listen(gateway);
   try{

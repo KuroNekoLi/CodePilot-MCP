@@ -49,7 +49,7 @@ function validateOptions(o:MuseGatewayOptions) {
   if(o.semanticOnly&&(!o.enableLeaseWrites||!o.enablePipelineTools||!o.enableCompletion||o.enableExecution||o.enableNativeValidation||o.enablePublication))throw Error("MUSE_SEMANTIC_PROFILE_INVALID");
   const base=new URL(o.coordinatorBase);
   if(!["http:","https:"].includes(base.protocol)||base.username||base.password||base.search||base.hash||base.pathname!=="/")throw Error("MUSE_UPSTREAM_INVALID");
-  if(base.protocol==="http:"&&!["127.0.0.1","localhost","[::1]","migration-workflow-coordinator"].includes(base.hostname))throw Error("MUSE_UPSTREAM_HTTPS_REQUIRED");
+  if(base.protocol==="http:"&&!["127.0.0.1","localhost","[::1]","migration-workflow-coordinator","migration-workflow-coordinator-production"].includes(base.hostname))throw Error("MUSE_UPSTREAM_HTTPS_REQUIRED");
   if(!id.safeParse(o.workerId).success||!/^[a-f0-9]{64}$/.test(o.clientKeySha256)||!/^[A-Za-z0-9.-]+(?::[0-9]+)?$/.test(o.allowedHost)||o.workerCredential.length<32||/\s/.test(o.workerCredential))throw Error("MUSE_CONFIGURATION_INVALID");
   if(timingSafeEqual(sha256(o.workerCredential),Buffer.from(o.clientKeySha256,"hex")))throw Error("MUSE_CREDENTIALS_MUST_BE_DISTINCT");
   const timeout=o.upstreamTimeoutMs??12_000;
