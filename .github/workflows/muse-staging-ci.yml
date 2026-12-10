@@ -33,4 +33,5 @@ jobs:
           npm ci
           npx --no-install tsc -p tsconfig.json
           node --test --test-concurrency=1 dist/muse/gateway.test.js dist/coordinator/store.test.js dist/coordinator/server.test.js dist/coordinator/maintenance.test.js dist/coordinator/bbc-client.test.js dist/workflows/bbc-agent-execution.test.js dist/workflows/bbc-quality-v3.test.js dist/workflows/bbc-quality.test.js
+          node --test scripts/muse-owner-provision.test.mjs
           python3 scripts/bbc-quality-v3.test.py
