@@ -329,6 +329,33 @@ test("historical review uses local authenticated UI, redacted result, native own
  assert.equal(changed.status,400);assert.match(await changed.text(),/GIT_REMEDIATION_CONTENT_CHANGED/);assert.equal(calls(),1);
 }));
 
+test("core and policy reads do not wait for provider discovery; services still require a valid local session", () => {
+  let calls = 0;
+  let resolveDiscovery!: (value: []) => void;
+  const gate = new Promise<[]>(resolve => { resolveDiscovery = resolve; });
+  return fixture(async (ui,p,ownerCalls) => {
+    const read = (path:string) => fetch(ui.origin + "/api/" + path, { headers: headers(ui), signal: AbortSignal.timeout(5000) });
+    try {
+      const core = await read("state?view=core");
+      assert.equal(core.status,200);
+      const state = await core.json() as any;
+      assert.equal(state.projects[0].project_id,p.project_id);
+      assert.equal(calls,0);
+      assert.equal((await fetch(ui.origin+"/api/services")).status,403);
+      const services = read("services");
+      const policy = await read("policies");
+      assert.equal(policy.status,200);
+      assert.equal((await policy.json() as any).projects.length,1);
+      resolveDiscovery([]);
+      const result = await services;
+      assert.equal(result.status,200);
+      assert.equal((await result.json() as any).accounts.length,1);
+      assert.equal(calls,1);
+      assert.equal(ownerCalls(),0);
+    } finally { resolveDiscovery([]); }
+  }, async () => { calls++; return gate; });
+});
+
 test("owner policy UI loads registered projects and requires local proof for persisted supplemental settings", () =>
   fixture(async (ui,p,calls) => {
     const get=async()=>await (await fetch(ui.origin+"/api/policies",{headers:headers(ui)})).json() as any;

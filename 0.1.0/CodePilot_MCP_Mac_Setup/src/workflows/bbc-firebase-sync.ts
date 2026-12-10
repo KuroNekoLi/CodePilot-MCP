@@ -23,6 +23,7 @@ export type BbcPublicationContext = {
   target:BbcFirebaseTarget;
   requireCategory?:boolean;
   requireCatalogProjection?:boolean;
+  catalogProtocol?:2|3;
   publisherIdentity:{service:string;publication_id:string;generation:number};
   credentialProvider:()=>Promise<string>|string;
   artifactProvider:{root:string;resolve:(job:BbcPublicationJob)=>Promise<{media_path:string;subtitle_path:string;learning_content_path:string}>};
@@ -100,6 +101,14 @@ function decodeValue(value: Record<string, any>): unknown {
   if ("doubleValue" in value) return value.doubleValue;
   if ("booleanValue" in value) return value.booleanValue;
   if ("nullValue" in value) return null;
+  // Firestore server-generated completion/update timestamps are RFC3339
+  // strings. Preserve their nanosecond precision instead of converting to Date.
+  if ("timestampValue" in value) {
+    const timestamp=value.timestampValue;
+    if(typeof timestamp!=="string"||!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?Z$/u.test(timestamp)||!Number.isFinite(Date.parse(timestamp)))
+      throw new Error("BBC_FIREBASE_REMOTE_FIELD_INVALID");
+    return timestamp;
+  }
   if ("mapValue" in value) return decodeFields(value.mapValue.fields ?? {});
   if ("arrayValue" in value) return (value.arrayValue.values ?? []).map(decodeValue);
   throw new Error("BBC_FIREBASE_REMOTE_FIELD_INVALID");
@@ -309,6 +318,111 @@ async function waitForCatalogProjection(client:FirebaseOwnerClient,uid:string,ex
   throw new Error("BBC_FIREBASE_CATALOG_PROJECTION_READBACK_REQUIRED");
 }
 
+type PlannedWrite={path:readonly string[];fields:Record<string,unknown>;previous:FirestoreDoc|null};
+const v3Id=(v:unknown):v is string=>typeof v==="string"&&/^[A-Za-z0-9_-]{1,128}$/.test(v);
+const v3Integer=(v:unknown,min=0):v is number=>typeof v==="number"&&Number.isSafeInteger(v)&&v>=min;
+function v3CatalogState(s:Record<string,unknown>|null|undefined){
+  if(!s||s.protocolVersion!==3||s.domain!=="catalog"||s.ready!==true||
+    !v3Integer(s.generation,1)||!v3Integer(s.revision)||!v3Integer(s.retentionFloor)||
+    s.retentionFloor>s.revision||s.snapshotGeneration!==s.generation||
+    !v3Integer(s.partitionCount,1)||![1,2,4,8,16,32,64].includes(s.partitionCount))
+    throw new Error("BBC_FIREBASE_V3_CATALOG_NOT_READY");
+  return {generation:s.generation,revision:s.revision,count:s.partitionCount};
+}
+export async function requireCatalogV3(client:Pick<FirebaseOwnerClient,"readDoc">,uid:string){
+  const [manifest,state]=await Promise.all([
+    client.readDoc(["users",uid,"syncV3","manifest"]),
+    client.readDoc(["users",uid,"syncV3","catalogState"]),
+  ]);
+  if(manifest?.fields.protocolVersion!==3||manifest.fields.status!=="ACTIVE")throw new Error("BBC_FIREBASE_V3_NOT_ACTIVE");
+  return v3CatalogState(state?.fields);
+}
+export async function publicationProjectionPlan(client:Pick<FirebaseOwnerClient,"readDoc">,uid:string,
+  materialId:string,identity:BbcPublicationContext["publisherIdentity"],inboxId:string,payloadHash:string,writes:readonly PlannedWrite[]):Promise<PlannedWrite[]>{
+  if(!v3Id(uid)||!v3Id(materialId)||!v3Id(inboxId)||!v3Id(identity.publication_id)||
+    !v3Integer(identity.generation,1)||!HASH.test(payloadHash))throw new Error("BBC_FIREBASE_V3_PUBLICATION_IDENTITY_INVALID");
+  const sourcePaths:string[]=[];
+  for(const write of writes){
+    const path=write.path;
+    if(path[0]!=="users"||path[1]!==uid)throw new Error("BBC_FIREBASE_V3_SOURCE_SCOPE_INVALID");
+    const relative=path.slice(2).join("/");
+    if(path[2]==="materials"){
+      if(path[3]!==materialId||!(path.length===4||(path.length===6&&
+        ((path[4]==="subtitleTracks"&&["en","zh"].includes(path[5]!))||
+          (path[4]==="learningDocuments"&&path[5]==="current")))))throw new Error("BBC_FIREBASE_V3_MATERIAL_SCOPE_INVALID");
+      sourcePaths.push(relative);
+    }else if(path[2]==="libraryChanges"){
+      const m=/^(materialTitle|materialFolders|folderName|folderParent)_([A-Za-z0-9_-]{1,128})$/.exec(path[3]??"");
+      if(path.length!==4||!m||(m[1]!.startsWith("material")&&m[2]!==materialId))throw new Error("BBC_FIREBASE_V3_LIBRARY_SCOPE_INVALID");
+      sourcePaths.push(relative);
+    }
+  }
+  if(!sourcePaths.length||sourcePaths.length>32||new Set(sourcePaths).size!==sourcePaths.length||
+    !sourcePaths.some(p=>p==="materials/"+materialId||p.startsWith("materials/"+materialId+"/")||p==="libraryChanges/materialTitle_"+materialId||p==="libraryChanges/materialFolders_"+materialId))
+    throw new Error("BBC_FIREBASE_V3_PUBLICATION_SOURCE_INVALID");
+  const routes=await Promise.all(sourcePaths.map(async sourcePath=>{
+    const path=["users",uid,"publicationProjectionRoutes",hash(Buffer.from(sourcePath))];
+    const previous=await client.readDoc(path);
+    if(previous&&!previous.updateTime)throw new Error("BBC_FIREBASE_V3_ROUTE_CAS_REQUIRED");
+    return {path,previous,fields:{protocolVersion:3,ownerId:uid,inboxId,sourcePath}};
+  }));
+  return [...routes,{path:["users",uid,"publicationProjectionInbox",inboxId],previous:null,
+    fields:{protocolVersion:3,ownerId:uid,inboxId,materialId,publicationId:identity.publication_id,
+      publicationGeneration:identity.generation,payloadHash,sourcePaths,status:"PENDING",attempts:0,dueAtMs:0}}];
+}
+const v3Partition=(scope:string,id:string,count:number)=>createHash("sha256").update(scope+"\n"+id).digest().readUInt32BE(0)%count;
+export async function catalogV3ProjectionEvidence(client:Pick<FirebaseOwnerClient,"readDoc">,uid:string,
+  expected:CatalogExpected,identity:BbcPublicationContext["publisherIdentity"],inboxId:string,payloadHash:string):Promise<string|null>{
+  const inbox=await client.readDoc(["users",uid,"publicationProjectionInbox",inboxId]);
+  const q=inbox?.fields;
+  if(!q)return null;
+  if(q.protocolVersion!==3||q.ownerId!==uid||q.inboxId!==inboxId||q.materialId!==expected.materialId||
+    q.publicationId!==identity.publication_id||q.publicationGeneration!==identity.generation||q.payloadHash!==payloadHash)
+    throw new Error("BBC_FIREBASE_V3_INBOX_IDENTITY_MISMATCH");
+  if(q.status==="FAILED")throw new Error("BBC_FIREBASE_V3_INBOX_FAILED");
+  if(q.status!=="COMPLETED")return null;
+  const before=await requireCatalogV3(client,uid);
+  if(q.projectionGeneration!==before.generation||!v3Integer(q.projectionSequence)||q.projectionSequence>before.revision)return null;
+  const keys=[v3Partition("materials",expected.materialId,before.count)];
+  if(expected.folderId)keys.push(v3Partition("folders",expected.folderId,before.count));
+  if(expected.rootId)keys.push(v3Partition("folders",expected.rootId,before.count));
+  const indexes=[...new Set(keys)],materials:unknown[]=[],folders:unknown[]=[],seen=new Set<string>(),tombstones=new Set<string>();
+  const parts=await Promise.all(indexes.map(i=>client.readDoc(["users",uid,"syncV3","catalogState","snapshots","g"+before.generation+"-p"+String(i).padStart(2,"0")])));
+  for(const [offset,doc] of parts.entries()){
+    const part=doc?.fields,index=indexes[offset]!,snap=record(part?.snapshot);
+    if(!part||part.protocolVersion!==3||part.domain!=="catalog"||part.generation!==before.generation||
+      part.partitionCount!==before.count||part.index!==index||!snap||snap.schemaVersion!==1||snap.epoch!==before.generation||
+      !v3Integer(snap.highWater)||snap.revision!==snap.highWater||snap.highWater>before.revision)return null;
+    for(const scope of ["materials","folders","standaloneSubtitles","tombstones"]){
+      const rows=snap[scope];if(!Array.isArray(rows))return null;
+      for(const row of rows){
+        const v=record(row);if(!v||!v3Id(v.id))return null;
+        const kind=scope==="tombstones"?v.scope:scope;
+        if(typeof kind!=="string"||!["materials","folders","standaloneSubtitles","subtitles","learning"].includes(kind))return null;
+        const key=kind+":"+v.id,canonicalScope=["subtitles","learning"].includes(kind)?"materials":kind;
+        if(v3Partition(canonicalScope,v.id,before.count)!==index)return null;
+        const set=scope==="tombstones"?tombstones:seen;
+        if(set.has(key))return null;set.add(key);
+        if(scope==="materials")materials.push(v);if(scope==="folders")folders.push(v);
+      }
+    }
+  }
+  for(const key of tombstones)if(seen.has(key))return null;
+  const after=await requireCatalogV3(client,uid);
+  if(after.generation!==before.generation||after.revision!==before.revision||after.count!==before.count)return null;
+  return catalogProjectionEvidence({epoch:before.generation,revision:before.revision,highWater:before.revision,materials,folders},
+    {epoch:before.generation,catalogRevision:before.revision,catalogReady:true},expected);
+}
+async function waitForCatalogV3Projection(client:FirebaseOwnerClient,uid:string,expected:CatalogExpected,
+  identity:BbcPublicationContext["publisherIdentity"],inboxId:string,payloadHash:string){
+  for(const delay of [0,1000,2000,4000,8000,8000,8000,8000]){
+    if(delay)await new Promise<void>(resolveWait=>setTimeout(resolveWait,delay));
+    const proof=await catalogV3ProjectionEvidence(client,uid,expected,identity,inboxId,payloadHash);
+    if(proof)return proof;
+  }
+  throw new Error("BBC_FIREBASE_V3_CATALOG_READBACK_REQUIRED");
+}
+
 export type BbcFirebaseSyncResult = { video_id: string; owner_uid: string; material_id: string; uploaded: string[]; skipped: string[]; readback: Record<string, string>; firebase_sync_status: "VERIFIED" };
 
 /** Optional, source-independent metadata; never manufacture dates from publication time. */
@@ -349,6 +463,8 @@ export async function publishBbcArtifacts(job: BbcPublicationJob, context:BbcPub
   if (!job.media_hash || !job.subtitle_hash || !job.learning_content_hash || job.media_hash !== verified.hashes.media || job.subtitle_hash !== verified.hashes.subtitle || job.learning_content_hash !== verified.hashes.learning_content) throw new Error("BBC_FIREBASE_REVIEWED_HASHES_REQUIRED");
   const cfg = context.target;
   const client = new FirebaseOwnerClient(cfg, await context.credentialProvider());
+  const useV3=context.catalogProtocol===3;
+  if(useV3)await requireCatalogV3(client,cfg.uid);
   const mediaHash = verified.hashes.media!, subtitleHash = verified.hashes.subtitle!, reviewedLearningHash = verified.hashes.learning_content!;
   const canonicalLearning = canonicalLearningPublication(readFileSync(learning.path), reviewedLearningHash);
   const learningHash = canonicalLearning.sha256;
@@ -440,6 +556,7 @@ export async function publishBbcArtifacts(job: BbcPublicationJob, context:BbcPub
   // ELP-visible pointer. Its updateTime precondition rejects a publisher whose
   // reservation was superseded while Storage uploads or validation were running.
   writes.push({path:markerPath,fields:marker,previous:reservedMarker});
+  if(useV3)writes.push(...await publicationProjectionPlan(client,uid,materialId,context.publisherIdentity,opId,payloadHash,writes));
   await context.hooks?.beforeFirestoreCommit?.();
   await client.commitDocuments(writes);
   await context.hooks?.afterFirestoreCommit?.();
@@ -469,11 +586,12 @@ export async function publishBbcArtifacts(job: BbcPublicationJob, context:BbcPub
   if (finalHashes.media !== mediaHash || finalHashes.subtitle !== subtitleHash || finalHashes.learning_content !== reviewedLearningHash) throw new Error("BBC_FIREBASE_LOCAL_ARTIFACT_CHANGED_AFTER_SYNC");
   // The production owner consumes the V2 Catalog, not merely canonical
   // manifests. Non-production fixtures can opt in without requiring triggers.
-  if(cfg.project===FIREBASE_PROJECT || context.requireCatalogProjection===true) {
-    checks.catalog_projection=await waitForCatalogProjection(client,uid,{
-      materialId,title:job.title,assetId,mediaHash,mediaBytes,subtitleHash,subtitleBytes,
-      learningHash,learningBytes,documentId,folderId,rootId:destination?.rootId??null,folderName:destination?.name??null,
-    });
+  const expected:CatalogExpected={materialId,title:job.title,assetId,mediaHash,mediaBytes,subtitleHash,subtitleBytes,
+    learningHash,learningBytes,documentId,folderId,rootId:destination?.rootId??null,folderName:destination?.name??null};
+  if(useV3){
+    checks.catalog_projection=await waitForCatalogV3Projection(client,uid,expected,context.publisherIdentity,opId,payloadHash);
+  }else if(cfg.project===FIREBASE_PROJECT || context.requireCatalogProjection===true){
+    checks.catalog_projection=await waitForCatalogProjection(client,uid,expected);
   }
   // Separate verified cloud-byte identity from the reviewed source artifact identity.
   checks.reviewed_learning_content = reviewedLearningHash;

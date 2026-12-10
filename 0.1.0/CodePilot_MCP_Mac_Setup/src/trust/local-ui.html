@@ -146,10 +146,18 @@
     const token =
       new URLSearchParams(location.search).get("session") ||
       location.hash.slice(1);
-    history.replaceState(null, "", "/");
+    // The session stays in memory only. Do not persist the bearer in web storage.
+    const localOrigin = location.protocol === "http:" && location.hostname === "127.0.0.1";
+    let sessionReady = localOrigin && /^[a-f0-9]{64}$/.test(token);
+    if (sessionReady) {
+      try { history.replaceState(null, "", "/"); }
+      catch { sessionReady = false; }
+    }
     let digest = "",
       busy = false,
-      windowsUac = false;
+      windowsUac = false,
+      coreReady = false,
+      servicesReady = false;
     const $ = (id) => document.getElementById(id);
     const buttons = [...document.querySelectorAll("button")];
     function selection() {
@@ -168,19 +176,35 @@
         ...(digest ? { scope_digest: digest } : {}),
       };
     }
-    async function api(path, body) {
-      const response = await fetch("/api/" + path, {
-        method: body ? "POST" : "GET",
-        headers: {
-          Authorization: "Bearer " + token,
-          ...(body ? { "Content-Type": "application/json" } : {}),
-        },
-        ...(body ? { body: JSON.stringify(body) } : {}),
-      });
-      const result = await response.json();
-      if (!response.ok || result.ok === false)
-        throw Error(result.error?.code || "TRUST_LOCAL_UI_FAILED");
-      return result;
+    async function api(path, body, timeoutMs = body ? 120000 : 8000) {
+      if (!sessionReady) throw Error("TRUST_LOCAL_SESSION_REQUIRED");
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), timeoutMs);
+      try {
+        const response = await fetch("/api/" + path, {
+          method: body ? "POST" : "GET",
+          cache: "no-store",
+          signal: controller.signal,
+          headers: {
+            Authorization: "Bearer " + token,
+            ...(body ? { "Content-Type": "application/json" } : {}),
+          },
+          ...(body ? { body: JSON.stringify(body) } : {}),
+        });
+        if (!(response.headers.get("content-type") || "").includes("application/json"))
+          throw Error("TRUST_LOCAL_RESPONSE_INVALID");
+        const result = await response.json();
+        if (!response.ok || result.ok === false) {
+          const code = result.error?.code || "TRUST_LOCAL_UI_FAILED";
+          if (code === "TRUST_LOCAL_SESSION_REQUIRED") sessionReady = false;
+          throw Error(code);
+        }
+        return result;
+      } catch (e) {
+        if (controller.signal.aborted) throw Error("TRUST_LOCAL_REQUEST_TIMEOUT");
+        if (e instanceof TypeError) throw Error("TRUST_LOCAL_CONNECTION_FAILED");
+        throw e;
+      } finally { clearTimeout(timer); }
     }
     function invalidate() {
       digest = "";
@@ -190,8 +214,10 @@
     function updateEnableButtons() {
       const showUac = windowsUac && $("global").checked;
       $("enable-uac").hidden = !showUac;
-      $("enable-uac").disabled = busy || !digest || !showUac;
-      $("enable").disabled = busy || !digest;
+      const unavailable = busy || !sessionReady || !coreReady || !servicesReady;
+      $("enable-uac").disabled = unavailable || !digest || !showUac;
+      $("enable").disabled = unavailable || !digest;
+      $("preview").disabled = unavailable;
       $("enable").textContent = showUac
         ? "使用 Windows Hello 或帳號密碼啟用"
         : "2. 啟用 Full Trust / Always Allow";
@@ -245,7 +271,7 @@
       $("policy-mode").options[2].disabled=!scope;
       if(scope&&value)$("policy-mode").value=value.source==="global"?"inherit":value.enabled?"enabled":"disabled";
       else if(policyState)$("policy-mode").value=(check==="audit"?policyState.global.optionalRepositoryAudit:policyState.global.development[check])?"enabled":"disabled";
-      $("policy-save").disabled=busy||!policyState||Boolean(scope&&!row?.available)||policyState?.trust.emergency_stopped===true;
+      $("policy-save").disabled=busy||!sessionReady||!policyState||Boolean(scope&&!row?.available)||policyState?.trust.emergency_stopped===true;
     }
     $("policy-scope").onchange=updatePolicyControls;
     $("policy-check").onchange=updatePolicyControls;
@@ -260,9 +286,7 @@
       renderPolicies(result);
       return "選用政策已儲存並重新讀取。";
     },"請在本機作業系統驗證視窗確認政策變更…");
-    async function refresh() {
-      const s = await api("state");
-      try{renderPolicies(await api("policies"));}catch(e){policyState=null;$("policy-status").textContent="政策無法讀取："+e.message;$("policy-projects").replaceChildren();$("policy-global").textContent="";$("policy-audit").textContent="";}
+    function renderCore(s) {
       $("status").textContent = s.trust.emergency_stopped
         ? "Emergency Stop 已生效"
         : s.trust.mode === "full" && s.trust.active
@@ -282,12 +306,19 @@
               : " · 舊模式 " + p.access_mode),
           p.available !== false,
         );
+      $("adapters").textContent = JSON.stringify(s.adapters, null, 2);
+      coreReady = true;
+      invalidate();
+      return s.trust;
+    }
+    function renderServices(s, trust) {
       $("accounts").replaceChildren();
       for (const a of s.accounts)
         check($("accounts"), a.account_id, a.provider + " · " + a.account_id);
       if (!s.accounts.length)
-        $("accounts").textContent =
-          "尚無已驗證服務帳戶；未選取的帳戶不會繼承 Full Trust。";
+        $("accounts").textContent = s.accounts_error
+          ? "服務帳戶查詢失敗：" + errorText(s.accounts_error)
+          : "尚無已驗證服務帳戶；未選取的帳戶不會繼承 Full Trust。";
       $("oracle").replaceChildren();
       for (const p of s.oracle_profiles ?? [])
         check(
@@ -299,22 +330,73 @@
               ? `${p.identity.user} @ ${p.identity.database} / ${p.identity.service}`
               : `僅本機查詢目錄；資料庫未驗證 (${p.error_code ?? "offline"})`),
           p.available,
-          Boolean(s.trust.grant?.scope.oracle_connections?.some(c=>c.profile_digest===p.profile_digest&&JSON.stringify(c.identity)===JSON.stringify(p.identity))),
+          Boolean(trust.grant?.scope.oracle_connections?.some(c=>c.profile_digest===p.profile_digest&&JSON.stringify(c.identity)===JSON.stringify(p.identity))),
         );
       if (!s.oracle_profiles?.length)
-        $("oracle").textContent = "尚未設定 Oracle SQLcl。";
-      $("adapters").textContent = JSON.stringify(s.adapters, null, 2);
+        $("oracle").textContent = s.oracle_error
+          ? "Oracle 查詢失敗：" + errorText(s.oracle_error)
+          : "尚未設定 Oracle SQLcl。";
+      servicesReady = !s.accounts_error && !s.oracle_error;
       invalidate();
-      return s.trust.mode === "full" && s.trust.active
-        ? "Full Trust 已啟用並持久儲存；原生 Terminal：" +
-            (s.trust.grant.scope.terminal === "native_commands"
-              ? "已允許。"
-              : "僅限已註冊指令。")
-        : s.trust.emergency_stopped
-          ? "Emergency Stop 已生效；需由本機使用者重新選擇模式。"
-          : "請先檢視授權範圍，再選擇本機驗證方式。";
+    }
+    function clearPolicies(message) {
+      policyState = null;
+      $("policy-status").textContent = message;
+      $("policy-projects").replaceChildren();
+      $("policy-global").textContent = "";
+      $("policy-audit").textContent = "";
+      $("policy-scope").replaceChildren(new Option("全域預設", ""));
+      updatePolicyControls();
+    }
+    function clearCore(message) {
+      coreReady = false;
+      servicesReady = false;
+      windowsUac = false;
+      $("status").textContent = message;
+      $("current").textContent = "";
+      $("projects").replaceChildren();
+      $("adapters").textContent = "";
+      $("accounts").textContent = message;
+      $("oracle").textContent = message;
+      invalidate();
+    }
+    async function refresh() {
+      clearCore("正在載入信任狀態…");
+      clearPolicies("正在載入專案政策…");
+      const core = api("state?view=core").then(renderCore).catch(e => {
+        clearCore("信任資料載入失敗：" + errorText(e.message));
+        throw e;
+      });
+      const policies = api("policies").then(renderPolicies).catch(e => {
+        clearPolicies("政策資料載入失敗：" + errorText(e.message));
+        throw e;
+      });
+      const services = core.then(trust => {
+        $("accounts").textContent = "正在查詢服務帳戶…";
+        $("oracle").textContent = "正在查詢 Oracle…";
+        return api("services", undefined, 60000).then(s => renderServices(s, trust));
+      }).catch(e => {
+        servicesReady = false;
+        $("accounts").textContent = "服務資料載入失敗：" + errorText(e.message);
+        $("oracle").textContent = "服務資料載入失敗：" + errorText(e.message);
+        throw e;
+      });
+      const results = await Promise.allSettled([core, policies, services]);
+      if (!sessionReady) {
+        showSessionError();
+        return errorText("TRUST_LOCAL_SESSION_REQUIRED");
+      }
+      if (results.some(r => r.status === "rejected") || !servicesReady)
+        return "部分資料未能載入，請使用頁面內的重新整理按鈕重試。";
+      return "信任與專案政策資料已載入。";
     }
     const authErrors = {
+      TRUST_LOCAL_SESSION_REQUIRED: "本機工作階段已失效。請從 CodePilot 重新開啟信任管理，不要使用 F5。",
+      TRUST_LOCAL_CONNECTION_FAILED: "無法連線到本機 CodePilot UI Server，請重新開啟信任管理。",
+      TRUST_LOCAL_REQUEST_TIMEOUT: "本機資料讀取逾時，請重新整理或重新開啟信任管理。",
+      TRUST_LOCAL_RESPONSE_INVALID: "收到非預期 API 回應，請確認 Runtime 與 UI 版本。",
+      TRUST_ACCOUNTS_UNAVAILABLE: "服務帳戶查詢不可用。",
+      TRUST_ORACLE_INVENTORY_UNAVAILABLE: "Oracle 清單查詢不可用。",
       TRUST_OWNER_AUTH_DENIED_WINRT_TIMEOUT: "Windows 驗證逾時，請重試。",
       TRUST_OWNER_AUTH_DENIED_UAC_TIMEOUT: "Windows UAC 確認逾時，請重試。",
       TRUST_OWNER_AUTH_DENIED_UAC_CANCELED: "已取消 Windows UAC 確認。",
@@ -324,8 +406,20 @@
         "目前的 Windows 原則無法提供安全桌面的管理員確認。可改用 Windows Hello 或帳號密碼。",
       TRUST_STATE_CHANGED_DURING_AUTH: "授權狀態已變更。請重新整理並檢視範圍。",
     };
+    function errorText(code) { return authErrors[code] ?? code; }
+    function showSessionError() {
+      const message = localOrigin
+        ? errorText("TRUST_LOCAL_SESSION_REQUIRED")
+        : "此頁必須由 CodePilot 本機 UI Server 開啟，不能直接開啟 HTML 檔案。";
+      sessionReady = false;
+      clearCore(message);
+      clearPolicies(message);
+      $("message").textContent = message;
+      buttons.forEach(b => b.disabled = true);
+      document.querySelectorAll("input, select").forEach(i => i.disabled = true);
+    }
     async function act(fn, pendingMessage = "處理中…") {
-      if (busy) return;
+      if (busy || !sessionReady) return;
       busy = true;
       buttons.forEach((b) => (b.disabled = true));
       document.querySelectorAll("input").forEach((i) => (i.disabled = true));
@@ -334,9 +428,10 @@
         const message = await fn();
         $("message").textContent = message ?? "";
       } catch (e) {
-        $("message").textContent = authErrors[e.message] ?? e.message;
+        $("message").textContent = errorText(e.message);
       } finally {
         busy = false;
+        if (!sessionReady) { showSessionError(); return; }
         buttons.forEach((b) => (b.disabled = false));
         document
           .querySelectorAll("input")
@@ -381,7 +476,7 @@
     $("global").onchange = invalidate;
     let historicalId = "";
     function historicalButtons(){
-      for(const id of ["historical-fixture","historical-security","historical-deny"])$(id).disabled=busy||!historicalId;
+      for(const id of ["historical-fixture","historical-security","historical-deny"])$(id).disabled=busy||!sessionReady||!historicalId;
     }
     function invalidateHistorical(){historicalId="";historicalButtons();}
     for(const id of ["historical-project","historical-repo","historical-path"])$(id).addEventListener("input",invalidateHistorical);
@@ -401,6 +496,7 @@
         return "覆核結果已記錄；現行 Git 寫入門檻不變。";
       }).finally(historicalButtons);
     }
-    void act(refresh).finally(historicalButtons);
+    if (!sessionReady) showSessionError();
+    else void act(refresh).finally(historicalButtons);
   </script>
 </html>

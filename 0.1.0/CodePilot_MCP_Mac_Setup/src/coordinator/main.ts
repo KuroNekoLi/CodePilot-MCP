@@ -17,13 +17,16 @@ const firebaseTarget:BbcFirebaseTarget|undefined=publisherConfigured?{project:ta
   ...(process.env.COORDINATOR_FIREBASE_STORAGE_BASE?{storageBase:process.env.COORDINATOR_FIREBASE_STORAGE_BASE}:{}),
   ...(process.env.COORDINATOR_FIREBASE_STORAGE_API_BASE?{storageApiBase:process.env.COORDINATOR_FIREBASE_STORAGE_API_BASE}:{}),
   ...(process.env.COORDINATOR_FIREBASE_STORAGE_UPLOAD_BASE?{storageUploadBase:process.env.COORDINATOR_FIREBASE_STORAGE_UPLOAD_BASE}:{})}:undefined;
+const elpSyncProtocolRaw=process.env.COORDINATOR_ELP_SYNC_PROTOCOL??"2";
+if(elpSyncProtocolRaw!=="2"&&elpSyncProtocolRaw!=="3")throw new Error("Invalid COORDINATOR_ELP_SYNC_PROTOCOL");
+const elpSyncProtocol:2|3=elpSyncProtocolRaw==="3"?3:2;
 const server=createCoordinatorServer({databasePath:resolve(dataDirectory,"coordinator.sqlite3"),artifactDirectory:resolve(dataDirectory,"artifacts"),adminToken,
   ...(process.env.WORKFLOW_COORDINATOR_DASHBOARD_TOKEN?{dashboardToken:process.env.WORKFLOW_COORDINATOR_DASHBOARD_TOKEN}:{}),
   ...(process.env.WORKFLOW_COORDINATOR_MIGRATION_TOKEN?{migrationToken:process.env.WORKFLOW_COORDINATOR_MIGRATION_TOKEN}:{}),
   maxArtifactBytes:Number(process.env.WORKFLOW_COORDINATOR_MAX_ARTIFACT_BYTES??256*1024*1024),
   maxArtifactStorageBytes:Number(process.env.WORKFLOW_COORDINATOR_MAX_ARTIFACT_STORAGE_BYTES??8*1024*1024*1024),
   maxConcurrentUploads:Number(process.env.WORKFLOW_COORDINATOR_MAX_CONCURRENT_UPLOADS??4),
-  ...(firebaseTarget?{firebasePublisher:{target:firebaseTarget,publisherId:process.env.COORDINATOR_FIREBASE_PUBLISHER_ID??"coordinator-server",credentialProvider:()=>{
+  ...(firebaseTarget?{firebasePublisher:{target:firebaseTarget,catalogProtocol:elpSyncProtocol,publisherId:process.env.COORDINATOR_FIREBASE_PUBLISHER_ID??"coordinator-server",credentialProvider:()=>{
     if(serviceAccountToken)return serviceAccountToken();
     const token=process.env.COORDINATOR_FIREBASE_ACCESS_TOKEN;if(!token||/\s/.test(token))throw new Error("COORDINATOR_SERVER_PUBLISHER_CREDENTIAL_UNAVAILABLE");return token;
   }}}:{})});
