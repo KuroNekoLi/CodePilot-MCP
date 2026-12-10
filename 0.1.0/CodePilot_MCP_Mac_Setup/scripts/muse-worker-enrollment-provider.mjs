@@ -144,7 +144,7 @@ async function main() {
     process.stdout.write(body.token + "\n");
   } else if (mode === "verify" || mode === "verify-public") {
     const result = await verifyGateway({
-      base:mode === "verify" ? "http://127.0.0.1:18091/" : "https://" + publicHost + "/",
+      base:mode === "verify" ? "http://127.0.0.1:18093/" : "https://" + publicHost + "/",
       key:readPrivate(connectorPath),
     });
     console.log(JSON.stringify({status:"PASS",...result}));

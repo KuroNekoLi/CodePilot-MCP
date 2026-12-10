@@ -12,7 +12,7 @@ readonly COORD=muse-staging-coordinator
 readonly GATEWAY=muse-staging-gateway
 readonly LABEL=io.codepilot.muse.owner-provision
 readonly MARKER=muse-owner-provision-v1
-readonly PORT=18091
+readonly PORT=18093
 D=()
 started_coord=0
 started_gateway=0
@@ -81,11 +81,44 @@ choose_docker() {
     D=(sudo -n /usr/bin/docker --host unix:///var/run/docker.sock)
   else fail DOCKER_OWNER_PERMISSION_REQUIRED; fi
 }
+# /proc/meminfo values are KiB. SwapFree (not SwapTotal) is the actual
+# additional build headroom; swap never substitutes for runtime physical RAM.
+memory_preflight() {
+  local phase=$1 meminfo=${2:-/proc/meminfo}
+  local available swap_free total min_ram min_combined
+  case "$phase" in
+    initial) min_ram=768; min_combined=768 ;;
+    build) min_ram=768; min_combined=2560 ;;
+    runtime) min_ram=960; min_combined=960 ;;
+    gateway) min_ram=448; min_combined=448 ;;
+    *) fail MEMORY_PHASE_INVALID ;;
+  esac
+  local sample
+  sample=$(awk '
+    $1=="MemTotal:" || $1=="MemAvailable:" || $1=="SwapFree:" || $1=="SwapTotal:" {
+      if (NF!=3 || $2 !~ /^[0-9]+$/ || $3!="kB" || ++seen[$1]!=1) bad=1
+      value[$1]=$2
+    }
+    END {
+      if (bad || seen["MemTotal:"]!=1 || seen["MemAvailable:"]!=1 ||
+          seen["SwapFree:"]!=1 || seen["SwapTotal:"]!=1 ||
+          value["MemTotal:"]<=0 || value["MemAvailable:"]>value["MemTotal:"] ||
+          value["SwapFree:"]>value["SwapTotal:"]) exit 1
+      printf "%.0f %.0f %.0f\n", value["MemAvailable:"],value["SwapFree:"],value["MemTotal:"]
+    }' "$meminfo") || fail MEMORY_INFO_INVALID
+  read -r available swap_free total <<< "$sample"
+  printf 'MUSE_MEMORY phase=%s available_mib=%s swap_free_mib=%s total_mib=%s min_ram_mib=%s min_combined_mib=%s\n' \
+    "$phase" "$((available/1024))" "$((swap_free/1024))" "$((total/1024))" "$min_ram" "$min_combined" >&2
+  (( available >= min_ram * 1024 )) || fail "MEMORY_PHYSICAL_INSUFFICIENT_$phase"
+  (( available + swap_free >= min_combined * 1024 )) || fail "MEMORY_COMBINED_INSUFFICIENT_$phase"
+}
 image_for() {
   local dockerfile=$1 tag=$2 revision=$3 digest=$4
   local expected="$revision $digest" actual
   actual=$(docker_local image inspect --format '{{index .Config.Labels "io.codepilot.muse.release"}} {{index .Config.Labels "io.codepilot.muse.archive"}}' "$tag" 2>/dev/null || true)
   if [[ $actual != "$expected" ]]; then
+    # Build one image at a time; check fresh host headroom before each uncached build.
+    memory_preflight build
     docker_local build --label "io.codepilot.muse.release=$revision" --label "io.codepilot.muse.archive=$digest" -f "$dockerfile" -t "$tag" . >&2 || return 1
   fi
   [[ $(docker_local image inspect --format '{{index .Config.Labels "io.codepilot.muse.release"}} {{index .Config.Labels "io.codepilot.muse.archive"}}' "$tag") == "$expected" ]] || return 1
@@ -106,7 +139,7 @@ main() {
 
   choose_docker
   [[ $(df -Pk "$ROOT" | awk 'NR==2{print $4}') -ge 4194304 ]] || fail STAGING_DISK_BELOW_4GIB
-  [[ $(awk '/MemAvailable:/{print $2}' /proc/meminfo) -ge 1048576 ]] || fail MEMORY_BELOW_1GIB
+  memory_preflight initial
   [[ $(docker_local info --format '{{.OSType}}') == linux ]] || fail LINUX_DOCKER_REQUIRED
 
   # A previously unmarked state/control directory is never adopted or modified.
@@ -203,6 +236,8 @@ main() {
   [[ $coordinator_image =~ ^sha256:[a-f0-9]{64}$ && $gateway_image =~ ^sha256:[a-f0-9]{64}$ ]] || fail IMAGE_ID_INVALID
 
   stage=coordinator
+  # 512 + 192 MiB container limits plus 256 MiB host/probe reserve.
+  memory_preflight runtime
   local uidgid="$(id -u):$(id -g)"
   local common=(--label "$LABEL=$MARKER" --user "$uidgid" --cap-drop ALL --security-opt no-new-privileges --init --restart no)
   docker_local run -d --name "$COORD" "${common[@]}" --network "$NET" --network-alias migration-workflow-coordinator \
@@ -239,6 +274,8 @@ main() {
   ! cmp -s "$worker" "$connector" || fail CREDENTIAL_REUSE
 
   stage=gateway
+  # Recheck remaining physical RAM after Coordinator startup (192 + 256 MiB).
+  memory_preflight gateway
   local flags=(MUSE_ENABLE_LEASE_WRITES MUSE_ENABLE_PIPELINE_TOOLS MUSE_ENABLE_NATIVE_VALIDATION MUSE_ENABLE_PUBLICATION MUSE_ENABLE_EXECUTION MUSE_ENABLE_COMPLETION)
   local flag_args=() flag
   for flag in "${flags[@]}"; do flag_args+=(-e "$flag=0"); done

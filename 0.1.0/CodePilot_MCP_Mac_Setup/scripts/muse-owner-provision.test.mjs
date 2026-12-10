@@ -122,6 +122,50 @@ test("all six feature flags are forced off and no Production resources are confi
   assert.ok(!source.includes("COORDINATOR_FIREBASE_"));
   assert.ok(!source.includes("docker compose down"));
 });
+test("Muse port is 18093 and reserved Coordinator ports are not used", () => {
+  const provider = readFileSync(new URL("./muse-worker-enrollment-provider.mjs", import.meta.url), "utf8");
+  assert.ok(source.includes("readonly PORT=18093"));
+  assert.ok(provider.includes("http://127.0.0.1:18093/"));
+  for (const port of [18090, 18091, 18092]) {
+    assert.ok(!source.includes(String(port)));
+    assert.ok(!provider.includes(String(port)));
+  }
+  assert.ok(source.includes("--memory 512m"));
+  assert.ok(source.includes("--memory 192m"));
+});
+test("Linux memory preflight distinguishes build swap headroom from runtime RAM",
+  {skip:process.platform !== "linux"}, t => {
+    const root = mkdtempSync(join(tmpdir(),"muse-memory-"));
+    t.after(() => rmSync(root,{recursive:true,force:true}));
+    const fixture = join(root,"meminfo");
+    const run = (phase, available, swapFree, swapTotal=2047) => {
+      writeFileSync(fixture,
+        "MemTotal: "+3814*1024+" kB\nMemAvailable: "+available*1024+
+        " kB\nSwapTotal: "+swapTotal*1024+" kB\nSwapFree: "+swapFree*1024+" kB\n");
+      return spawnSync("bash",["-c",'source "$1"; memory_preflight "$2" "$3"',
+        "test",shell,phase,fixture],{encoding:"utf8"});
+    };
+    // Reported VPS: pass if actual free swap meets build threshold.
+    assert.equal(run("initial",998,2047).status,0);
+    assert.equal(run("build",998,2047).status,0);
+    assert.equal(run("build",998,1562).status,0);
+    assert.match(run("build",998,1561).stderr,/MEMORY_COMBINED_INSUFFICIENT_build/);
+    assert.match(run("build",767,2047).stderr,/MEMORY_PHYSICAL_INSUFFICIENT_build/);
+    assert.equal(run("build",2560,0,0).status,0);
+    assert.notEqual(run("build",998,0).status,0);
+    assert.equal(run("runtime",998,0).status,0);
+    assert.equal(run("runtime",960,0).status,0);
+    assert.match(run("runtime",959,2047).stderr,/MEMORY_PHYSICAL_INSUFFICIENT_runtime/);
+    assert.equal(run("gateway",448,0).status,0);
+    assert.notEqual(run("gateway",447,2047).status,0);
+    assert.match(run("build",998,2048).stderr,/MEMORY_INFO_INVALID/);
+    writeFileSync(fixture,"MemAvailable: 1021952 kB\n");
+    assert.notEqual(spawnSync("bash",["-c",'source "$1"; memory_preflight build "$2"',
+      "test",shell,fixture]).status,0);
+    assert.match(source,/memory_preflight build\s+docker_local build/);
+    assert.match(source,/stage=coordinator[\s\S]*?memory_preflight runtime[\s\S]*?docker_local run/);
+    assert.match(source,/stage=gateway[\s\S]*?memory_preflight gateway[\s\S]*?docker_local create/);
+});
 test("Linux shell validates syntax, rejects foreign network and stops only started staging containers",
   {skip:process.platform !== "linux"}, () => {
     const run = code => spawnSync("bash",["-c",'source "$1"; '+code,"test",shell],{encoding:"utf8"});
