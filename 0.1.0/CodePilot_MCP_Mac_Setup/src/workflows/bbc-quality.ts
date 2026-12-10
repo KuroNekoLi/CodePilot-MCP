@@ -119,20 +119,20 @@ export async function canonicalBbcValidationPaths(input:{video_id:string;library
   }catch(e){rmSync(dir,{recursive:true,force:true});throw e;}
 }
 
-export async function validateBbcArtifacts(input: { video_id: string; media_path: string | null; subtitle_path: string | null; learning_content_path: string | null; media_hash: string | null; subtitle_hash: string | null; learning_content_hash: string | null; non_english_cues?: number[]; library_root?: string }): Promise<BbcArtifactValidation> {
+export async function validateBbcArtifacts(input: { video_id: string; media_path: string | null; subtitle_path: string | null; learning_content_path: string | null; media_hash: string | null; subtitle_hash: string | null; learning_content_hash: string | null; non_english_cues?: number[]; library_root?: string; signal?:AbortSignal }): Promise<BbcArtifactValidation> {
   if (!input.media_path || !input.subtitle_path || !input.learning_content_path) throw new Error("BBC_ARTIFACT_PATHS_INCOMPLETE");
   const mediaPath = assertBbcLibraryPath(input.media_path,input.library_root), subtitlePath = assertBbcLibraryPath(input.subtitle_path,input.library_root), learningPath = assertBbcLibraryPath(input.learning_content_path,input.library_root);
   for (const path of [mediaPath, subtitlePath, learningPath]) if (!basename(path).includes(`[${input.video_id}]`)) throw new Error("BBC_VIDEO_ID_PATH_MISMATCH");
-  const {stdout:formatRaw} = await exec(process.env.FFPROBE_PATH ?? "ffprobe", ["-v", "error", "-show_entries", "format=duration,format_name", "-show_entries", "stream=codec_type", "-of", "json", mediaPath], { env:safeEnvironment(),encoding: "utf8", timeout: 60_000, maxBuffer: 1024 * 1024, windowsHide: true });
+  const {stdout:formatRaw} = await exec(process.env.FFPROBE_PATH ?? "ffprobe", ["-v", "error", "-show_entries", "format=duration,format_name", "-show_entries", "stream=codec_type", "-of", "json", mediaPath], { env:safeEnvironment(),encoding: "utf8", timeout: 60_000, maxBuffer: 1024 * 1024, windowsHide: true,...(input.signal?{signal:input.signal}:{}) });
   const probe = JSON.parse(formatRaw) as { format?: { duration?: string; format_name?: string }; streams?: Array<{codec_type?: string}> };
   const durationMs = Math.round(Number(probe.format?.duration) * 1000);
   if (!Number.isSafeInteger(durationMs) || durationMs < 1000 || durationMs > 6 * 60 * 60 * 1000 || !probe.streams?.some(stream => stream.codec_type === "audio")) throw new Error("BBC_MEDIA_METADATA_INVALID");
-  await exec(process.env.FFMPEG_PATH ?? "ffmpeg", ["-v", "error", "-xerror", "-i", mediaPath, "-map", "0:a:0", "-f", "null", "-"], { env:safeEnvironment(),encoding: "utf8", timeout: 15 * 60_000, maxBuffer: 1024 * 1024, windowsHide: true });
+  await exec(process.env.FFMPEG_PATH ?? "ffmpeg", ["-v", "error", "-xerror", "-i", mediaPath, "-map", "0:a:0", "-f", "null", "-"], { env:safeEnvironment(),encoding: "utf8", timeout: 15 * 60_000, maxBuffer: 1024 * 1024, windowsHide: true,...(input.signal?{signal:input.signal}:{}) });
   const mediaHash = await sha256(mediaPath), subtitleHash = await sha256(subtitlePath);
   const subtitleText = readFileSync(subtitlePath, "utf8");
   const subtitles = validateBbcSrt(subtitleText, durationMs, input.non_english_cues ?? []);
   if (!subtitles.ok) return { ok: false, video_id: input.video_id, media: { decoded: true, duration_ms: durationMs, format: probe.format?.format_name ?? null }, subtitles: subtitleSummary(subtitles), learning_content: { status: "not_run_due_to_subtitle_errors" }, hashes: { media: mediaHash, subtitle: subtitleHash, learning_content: null }, stale: (input.media_hash !== null && input.media_hash !== mediaHash) || (input.subtitle_hash !== null && input.subtitle_hash !== subtitleHash) };
-  const content = await validateBbcLearningSidecar(subtitlePath, learningPath,input.library_root);
+  const content = await validateBbcLearningSidecar(subtitlePath, learningPath,input.library_root,input.signal);
   const hashes = { media: mediaHash, subtitle: content.srt_sha256 as string, learning_content: content.learning_content_sha256 as string };
   const mismatches = [input.media_hash && input.media_hash !== hashes.media, input.subtitle_hash && input.subtitle_hash !== hashes.subtitle, input.learning_content_hash && input.learning_content_hash !== hashes.learning_content];
   const stale = mismatches.some(Boolean);
@@ -141,12 +141,12 @@ export async function validateBbcArtifacts(input: { video_id: string; media_path
 }
 
 /** Reuses the bundled ELP Kit validator and verifies it receives an adjacent same-stem pair. */
-export async function validateBbcLearningSidecar(srtPath: string, documentPath: string, libraryRoot?:string): Promise<Record<string, unknown>> {
+export async function validateBbcLearningSidecar(srtPath: string, documentPath: string, libraryRoot?:string,signal?:AbortSignal): Promise<Record<string, unknown>> {
   const srt = assertBbcLibraryPath(srtPath,libraryRoot), document = assertBbcLibraryPath(documentPath,libraryRoot);
   if (dirname(srt) !== dirname(document) || basename(srt).replace(/\.srt$/i, "") !== basename(document).replace(/\.learning\.json$/i, "")) throw new Error("BBC_SIDECAR_STEM_MISMATCH");
   const kit = fileURLToPath(new URL("../../skills/learning-content/chatgpt-learning-kit/learning_kit.py", import.meta.url));
   const python=process.env.PYTHON_PATH??(process.platform==="win32"?"python":"python3");
-  const {stdout:output} = await exec(python, [kit, "validate", "--srt", srt, "--document", document], { env:safeEnvironment(),encoding: "utf8", timeout: 120_000, maxBuffer: 2 * 1024 * 1024, windowsHide: true });
+  const {stdout:output} = await exec(python, [kit, "validate", "--srt", srt, "--document", document], { env:safeEnvironment(),encoding: "utf8", timeout: 120_000, maxBuffer: 2 * 1024 * 1024, windowsHide: true,...(signal?{signal}:{}) });
   const report = JSON.parse(output) as Array<Record<string, unknown>>;
   return { status: "valid", srt_path: srt, learning_content_path: document, srt_sha256: await sha256(srt), learning_content_sha256: await sha256(document), kit_report: report };
 }

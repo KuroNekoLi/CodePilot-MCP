@@ -35,7 +35,18 @@ export const BBC_WORKFLOW_AUTHORIZATION = "bbc.pipeline";
 export const BBC_WORKER_TOOL_CAPABILITIES = new Set([
   "youtube.download", "bbc.classify", "asr", "subtitle.generate", "subtitle.review",
   "learning.content", "elp.kit.validate", "elp.native.validate", "bbc.library.write",
+  "media.decode", "media.transcode", "asr.transcribe", "asr.targeted", "asr.semantic_review", "asr.correction",
+  "subtitle.translate", "learning.generate", "learning.validate", "elp.native_validate", "artifact.read", "artifact.write", "publication.execute",
 ]);
+const BBC_STAGE_CAPABILITIES:Record<string,string[][]>={
+  DOWNLOAD:[["artifact.read"],["artifact.write"],["youtube.download","media.decode","media.transcode"]],CLASSIFICATION:[["artifact.read"],["artifact.write"],["bbc.classify"]],
+  TRANSCRIPTION:[["artifact.read"],["artifact.write"],["asr","asr.transcribe","asr.semantic_review","asr.correction"]],
+  SUBTITLE_GENERATION:[["artifact.read"],["artifact.write"],["subtitle.generate","subtitle.translate"]],SUBTITLE_REVIEW:[["artifact.read"],["artifact.write"],["subtitle.review"]],
+  LEARNING_CONTENT_GENERATION:[["artifact.read"],["artifact.write"],["learning.content","learning.generate"]],CONTENT_VALIDATION:[["artifact.read"],["artifact.write"],["elp.kit.validate","learning.validate"]],
+  NATIVE_VALIDATION:[["artifact.read"],["artifact.write"],["elp.native.validate","elp.native_validate"]],LOCAL_PUBLICATION:[["artifact.read"],["artifact.write"],["bbc.library.write","publication.execute"]],
+  FIREBASE_SYNCHRONIZATION:[["artifact.read"],["artifact.write"],["bbc.library.write","publication.execute"]],FINAL_VERIFICATION:[["artifact.read"],["artifact.write"],["bbc.library.write","publication.execute"]],
+};
+const BBC_GRANULAR_CAPABILITIES=new Set(["media.decode","media.transcode","asr.transcribe","asr.targeted","asr.semantic_review","asr.correction","subtitle.translate","learning.generate","learning.validate","elp.native_validate","artifact.read","artifact.write","publication.execute"]);
 
 export function hasBbcWorkflowAccess(capabilities: string[]): boolean {
   return capabilities.includes(BBC_WORKFLOW_AUTHORIZATION) || capabilities.some(capability=>BBC_WORKER_TOOL_CAPABILITIES.has(capability));
@@ -576,9 +587,10 @@ export function claimNextJob(db: Database.Database, workerId: string, workflowId
   if(todayOnly&&(workflowId!==BBC_WORKFLOW_ID||(!jobKey&&!recovery)))throw Error("COORDINATOR_TODAY_CLAIM_TARGET_REQUIRED");
   if(recovery&&(workflowId!==BBC_WORKFLOW_ID||jobKey||!["REVIEW_REQUIRED","FAILED","BLOCKED"].includes(recovery.expectedStatus)))throw new Error("COORDINATOR_RECOVERY_TARGET_INVALID");
   if (!Number.isInteger(leaseMs) || leaseMs < 30_000 || leaseMs > 3_600_000) throw new Error("COORDINATOR_LEASE_RANGE_INVALID");
-  const worker = db.prepare("SELECT capabilities_json FROM coordinator_workers WHERE worker_id=? AND revoked_at_ms IS NULL").get(workerId) as {capabilities_json:string}|undefined;
+  const worker = db.prepare("SELECT capabilities_json,tool_capabilities_json FROM coordinator_workers WHERE worker_id=? AND revoked_at_ms IS NULL").get(workerId) as {capabilities_json:string;tool_capabilities_json:string}|undefined;
   if (!worker) throw new Error("COORDINATOR_WORKER_NOT_FOUND_OR_REVOKED");
   const capabilities = JSON.parse(worker.capabilities_json) as string[];
+  const toolCapabilities=JSON.parse(worker.tool_capabilities_json) as string[];
   const isBbcWorkflow=workflowId===BBC_WORKFLOW_ID;
   if(sourceChannelId&&(!isBbcWorkflow||recovery||!YOUTUBE_CHANNELS.some(c=>c.enabled&&c.id===sourceChannelId)))throw Error("COORDINATOR_SOURCE_CHANNEL_INVALID");
   if(isBbcWorkflow)validateAgentSlot(agentSlot);
@@ -622,6 +634,11 @@ export function claimNextJob(db: Database.Database, workerId: string, workflowId
       if(todayOnly&&!isYoutubeDiscoveryInRange(checkpoint,now,resolveYoutubeDateRange("today",undefined,undefined,now)))return false;
       const migration=checkpoint.migration_provenance as Record<string,unknown>|undefined;
       if(checkpoint.reconciliation_required===true||migration?.reconciliation_required===true)return false;
+      if(isBbcWorkflow&&toolCapabilities.some(capability=>BBC_GRANULAR_CAPABILITIES.has(capability))){
+        let requirements=BBC_STAGE_CAPABILITIES[String(row.stage)]??[];
+        if(row.stage==="TRANSCRIPTION")requirements=[["artifact.read"],["artifact.write"],...(checkpoint.v3_full_asr||checkpoint.v3_transcript_path==="ASR"?[["asr.semantic_review","asr.correction","asr"]]:[["asr.transcribe","asr"]])];
+        if(!requirements.every(group=>group.some(capability=>toolCapabilities.includes(capability))))return false;
+      }
       return isBbcWorkflow || JSON.parse(String(row.required_capabilities_json)).every((capability:string)=>capabilities.includes(capability));
     });
     if (!job) return null;
@@ -643,10 +660,17 @@ export function claimNextJob(db: Database.Database, workerId: string, workflowId
   return tx.immediate();
 }
 
-export function renewLease(db: Database.Database, jobId: string, lease: Lease, leaseMs = 300_000, now = Date.now()) {
-  if (!Number.isInteger(leaseMs) || leaseMs < 30_000 || leaseMs > 3_600_000) throw new Error("COORDINATOR_LEASE_RANGE_INVALID");
+export function renewLease(db: Database.Database, jobId: string, lease: Lease, leaseMs?: number, now = Date.now()) {
+  if (leaseMs !== undefined && (!Number.isInteger(leaseMs) || leaseMs < 30_000 || leaseMs > 3_600_000)) throw new Error("COORDINATOR_LEASE_RANGE_INVALID");
+  const prior = db.prepare(`SELECT payload_json,occurred_at_ms FROM coordinator_events
+    WHERE job_id=? AND worker_id=? AND fencing_token=? AND event_type IN ('JOB_CLAIMED','RECOVERY_LEASE_CLAIMED','LEASE_RENEWED')
+    ORDER BY occurred_at_ms DESC,rowid DESC LIMIT 1`).get(jobId,lease.worker_id,lease.fencing_token) as {payload_json:string;occurred_at_ms:number}|undefined;
+  const priorUntil = prior ? Number((JSON.parse(prior.payload_json) as Record<string,unknown>).lease_until_ms) : NaN;
+  const inheritedLeaseMs = prior && Number.isSafeInteger(priorUntil) && priorUntil > prior.occurred_at_ms ? priorUntil-prior.occurred_at_ms : 300_000;
+  const effectiveLeaseMs = Math.max(leaseMs ?? inheritedLeaseMs,inheritedLeaseMs);
+  if (!Number.isInteger(effectiveLeaseMs) || effectiveLeaseMs < 30_000 || effectiveLeaseMs > 3_600_000) throw new Error("COORDINATOR_LEASE_RANGE_INVALID");
   const changed = db.prepare("UPDATE coordinator_jobs SET lease_until_ms=?,updated_at_ms=? WHERE job_id=? AND status='RUNNING' AND lease_owner=? AND fencing_token=? AND lease_until_ms>?")
-    .run(now+leaseMs,now,jobId,lease.worker_id,lease.fencing_token,now).changes;
+    .run(now+effectiveLeaseMs,now,jobId,lease.worker_id,lease.fencing_token,now).changes;
   if (changed !== 1) throw new Error("COORDINATOR_LEASE_LOST");
   const row = db.prepare("SELECT workflow_id,stage,lease_until_ms FROM coordinator_jobs WHERE job_id=?").get(jobId) as {workflow_id:string;stage:string;lease_until_ms:number};
   event(db,{workflow_id:row.workflow_id,job_id:jobId,worker_id:lease.worker_id,event_type:"LEASE_RENEWED",fencing_token:lease.fencing_token,payload:{lease_until_ms:row.lease_until_ms},now});
@@ -832,6 +856,13 @@ export function reportCheckpoint(db: Database.Database, jobId: string, lease: Le
         !v3Ref(db,jobId,"asr_candidate",a.sha256,h.media)||windows.length!==Math.ceil(duration/120000)||
         windows.some((w:any,i:number)=>!w||w.window_index!==i||w.start_ms!==Math.max(0,i*120000-2000)||w.end_ms!==Math.min((i+1)*120000,duration)||
           !Number.isSafeInteger(w.decoded_ms)||w.decoded_ms<w.end_ms-w.start_ms-100||!v3Ref(db,jobId,"v3_full_asr_window",w.sha256,h.media)))throw Error("COORDINATOR_V3_FULL_ASR_REQUIRED");
+      const correction=v3Object(checkpoint.v3_transcript_correction);
+      if(correction.sha256!==undefined){
+        const original=v3Object(checkpoint.v3_original_asr_candidate),candidate=String(a.sha256??"");
+        if(!v3Ref(db,jobId,"asr_candidate",original.sha256,h.media)||original.sha256===candidate||correction.original_sha256!==original.sha256||correction.revised_sha256!==candidate||!v3Ref(db,jobId,"transcript_correction",correction.sha256,original.sha256))throw Error("COORDINATOR_V3_CORRECTION_CHAIN_INVALID");
+        const receipt=db.prepare("SELECT payload_json FROM coordinator_quality_receipts WHERE job_id=? AND stage='TRANSCRIPTION' AND receipt_type='asr_review' AND dependency_hash=? ORDER BY created_at_ms DESC,receipt_id ASC").all(jobId,h.media) as Array<{payload_json:string}>;
+        if(!receipt.some(x=>{const p=v3Object(JSON.parse(x.payload_json));return p.ok===true&&p.transcript_sha256===candidate&&typeof p.review_sha256==="string"&&v3Ref(db,jobId,"muse_asr_review",p.review_sha256,candidate);}))throw Error("COORDINATOR_V3_CORRECTED_ASR_REVIEW_REQUIRED");
+      }
       }
     }
     if(row.stage==="SUBTITLE_REVIEW"){assertV3Early(db,jobId,checkpoint);assertV3Freeze(db,jobId,checkpoint);}
@@ -1078,24 +1109,38 @@ export function listJobQualityReceipts(db:Database.Database,jobId:string) {
     .map(row=>{const value=row as Record<string,unknown>;return {...value,payload:JSON.parse(String(value.payload_json)),payload_json:undefined};});
 }
 
-export function listJobs(db: Database.Database, input: {workflow_id?:string;status?:CoordinatorStatus;limit?:number;offset?:number} = {}) {
+type JobListInput={workflow_id?:string;status?:CoordinatorStatus;limit?:number;offset?:number;today_only?:boolean};
+function jobListFilter(input:JobListInput,now=Date.now(),includeStatus=true){
+  const clauses:string[]=[],params:unknown[]=[];
+  if(input.workflow_id){clauses.push("workflow_id=?");params.push(input.workflow_id);}
+  if(includeStatus&&input.status){if(!COORDINATOR_STATUSES.includes(input.status))throw new Error("COORDINATOR_STATUS_INVALID");clauses.push("status=?");params.push(input.status);}
+  if(input.today_only){
+    if(input.workflow_id!==BBC_WORKFLOW_ID)throw new Error("COORDINATOR_TODAY_FILTER_WORKFLOW_INVALID");
+    const {from,until}=youtubeDateBounds(resolveYoutubeDateRange("today",undefined,undefined,now),now);
+    clauses.push(`json_extract(checkpoint_json,'$.source_channel_id') IN (${YOUTUBE_CHANNELS.filter(c=>c.enabled).map(()=>"?").join(",")})`);
+    params.push(...YOUTUBE_CHANNELS.filter(c=>c.enabled).map(c=>c.id));
+    clauses.push("(json_extract(checkpoint_json,'$.live_status') IS NULL OR json_extract(checkpoint_json,'$.live_status') NOT IN ('is_live','is_upcoming','post_live'))");
+    clauses.push("CAST(strftime('%s',json_extract(checkpoint_json,'$.published_at')) AS INTEGER)*1000>=? AND CAST(strftime('%s',json_extract(checkpoint_json,'$.published_at')) AS INTEGER)*1000<?");
+    params.push(from,until);
+  }
+  return {where:clauses.length?`WHERE ${clauses.join(" AND ")}`:"",params};
+}
+export function listJobs(db: Database.Database, input: JobListInput = {}) {
   const limit = input.limit ?? 50, offset = input.offset ?? 0;
   if (!Number.isInteger(limit)||limit<1||limit>500||!Number.isInteger(offset)||offset<0) throw new Error("COORDINATOR_QUERY_LIMIT_INVALID");
-  const clauses:string[]=[], params:unknown[]=[];
-  if (input.workflow_id) {clauses.push("workflow_id=?");params.push(input.workflow_id);}
-  if (input.status) {if(!COORDINATOR_STATUSES.includes(input.status))throw new Error("COORDINATOR_STATUS_INVALID");clauses.push("status=?");params.push(input.status);}
-  return db.prepare(`SELECT * FROM coordinator_jobs ${clauses.length?`WHERE ${clauses.join(" AND ")}`:""} ORDER BY updated_at_ms DESC,job_id ASC LIMIT ? OFFSET ?`)
-    .all(...params,limit,offset).map(row=>decodeJob(row as Record<string,unknown>));
+  const filter=jobListFilter(input);
+  return db.prepare(`SELECT * FROM coordinator_jobs ${filter.where} ORDER BY updated_at_ms DESC,job_id ASC LIMIT ? OFFSET ?`)
+    .all(...filter.params,limit,offset).map(row=>decodeJob(row as Record<string,unknown>));
 }
 
-export function listWorkflowJobPage(db:Database.Database,input:{workflow_id:string;status?:CoordinatorStatus;limit:number;offset:number}) {
+export function listWorkflowJobPage(db:Database.Database,input:{workflow_id:string;status?:CoordinatorStatus;limit:number;offset:number;today_only?:boolean}) {
   return db.transaction(()=>{
     const jobs=listJobs(db,input);
     const status_counts=Object.fromEntries(COORDINATOR_STATUSES.map(status=>[status,0])) as Record<CoordinatorStatus,number>;
     for(const row of db.prepare("SELECT status,COUNT(*) AS count FROM coordinator_jobs WHERE workflow_id=? GROUP BY status").all(input.workflow_id) as Array<{status:CoordinatorStatus;count:number}>)
       status_counts[row.status]=row.count;
     const total_count=Object.values(status_counts).reduce((sum,count)=>sum+count,0);
-    const matching_count=input.status?status_counts[input.status]:total_count;
+    const matching_count=input.today_only?Number((()=>{const filter=jobListFilter(input);return db.prepare(`SELECT COUNT(*) AS count FROM coordinator_jobs ${filter.where}`).get(...filter.params) as {count:number};})().count):input.status?status_counts[input.status]:total_count;
     const sources=input.workflow_id===BBC_WORKFLOW_ID?db.prepare("SELECT json_extract(checkpoint_json,'$.source_channel_id') AS channel_id,status,COUNT(*) AS count FROM coordinator_jobs WHERE workflow_id=? GROUP BY channel_id,status").all(input.workflow_id):[];
     return {jobs,source_counts:sources,offset:input.offset,limit:input.limit,next_offset:input.offset+jobs.length<matching_count?input.offset+jobs.length:null,
       summary:{total_count,matching_count,status_counts,pending_or_retryable:status_counts.PENDING+status_counts.RETRYABLE,

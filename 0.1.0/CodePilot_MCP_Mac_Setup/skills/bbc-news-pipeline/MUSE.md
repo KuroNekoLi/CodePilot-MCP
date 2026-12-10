@@ -140,8 +140,16 @@ SHA, schema muse-semantic-review-v1, kind asr, hashes {media,transcript},
 context_review and rows for every segment, indexed from zero as segment:0,
 segment:1, etc. The row SHA is canonical JSON SHA-256 of the exact segment
 object. Every accepted row requires specific evidence-based rationale; unknown
-material impact holds the job. Call yt_local_start(operation=asr-complete,
-review_sha256=...) only when review is complete. Do not fabricate coverage.
+material impact holds the job. Call yt_asr_complete_start(review_sha256=...) only
+when review is complete, then poll yt_asr_complete_status. Do not fabricate coverage.
+
+For corrections, use the shared `quality-v3` `correct` operation with an
+evidence-bound `bbc-transcript-corrections-v1` file; never edit the original
+candidate. Re-read the newly registered candidate, rebuild every review row
+against its exact segment hashes, and run `quality-v3` `revalidate` with that
+review file, or use the shared `yt_asr_complete_start` validator on the registered review.
+The Coordinator will reject TRANSCRIPTION advance until the corrected candidate
+has its matching review artifact and receipt.
 
 Use the existing subtitle generation, compare, targeted ASR (if needed),
 freeze and learning review contracts. Use yt_completion_start at

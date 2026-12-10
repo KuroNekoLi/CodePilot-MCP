@@ -2,7 +2,7 @@ import { readFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import { rm } from "node:fs/promises";
 import { bbcVideoId } from "../coordinator/job-key.js";
-import { checkpointRemote, getRemoteJob, listCategoriesRemote, listArtifactsRemote, downloadArtifactRemote, uploadArtifactRemote, listQualityReceiptsRemote, submitReceiptRemote, resolveBbcArtifactRoot, hashCanonical, renewRemote, type RemoteConfig } from "../coordinator/bbc-client.js";
+import { checkpointRemote, getRemoteJob, listCategoriesRemote, listArtifactsRemote, downloadArtifactRemote, uploadArtifactRemote, listQualityReceiptsRemote, submitReceiptRemote, resolveBbcArtifactRoot, hashCanonical, startLeaseHeartbeat, type RemoteConfig } from "../coordinator/bbc-client.js";
 import { canonicalBbcValidationPaths, validateBbcSrt, validateBbcArtifacts, validateBbcLearningSidecar } from "../workflows/bbc-quality.js";
 import { runBbcQualityV3 } from "../workflows/bbc-quality-v3.js";
 import { mkdtemp, copyFile } from "node:fs/promises";
@@ -28,6 +28,10 @@ export function checkReview(value:unknown,kind:"translation"|"learning"|"asr",ha
 }
 
 export async function completeStage(config:RemoteConfig,a:CompletionInput){
+  const heartbeat=startLeaseHeartbeat(config,a.job_id,a.fencing_token);
+  try{await heartbeat.check();return await completeStageInner(config,a,heartbeat.signal,heartbeat.check);}finally{await heartbeat.stop();}
+}
+async function completeStageInner(config:RemoteConfig,a:CompletionInput,signal:AbortSignal,checkLease:()=>Promise<void>){
   const job=(await getRemoteJob(config,a.job_id,a.fencing_token)).job, cp=obj(job.checkpoint),h=obj(cp.hashes), stage=String(job.stage);
   if(job.workflow_id!=="bbc-pipeline-v1"||job.status!=="RUNNING"||job.lease_owner!==config.workerId||cp.quality_pipeline_version!==3)throw Error("MUSE_COMPLETION_ACTIVE_V3_REQUIRED");
   if(!["CLASSIFICATION","SUBTITLE_GENERATION","LEARNING_CONTENT_GENERATION","CONTENT_VALIDATION","LOCAL_PUBLICATION"].includes(stage))throw Error("MUSE_COMPLETION_STAGE_INVALID");
@@ -46,10 +50,10 @@ export async function completeStage(config:RemoteConfig,a:CompletionInput){
     return (await downloadArtifactRemote(config,a.job_id,a.fencing_token,hash)).local_cache_path;
   }
   async function receipt(type:string,dep:string,payload:Data){
-    await renewRemote(config,a.job_id,a.fencing_token);
+    await checkLease();
     return submitReceiptRemote(config,a.job_id,a.fencing_token,{receiptType:type,dependencyHash:dep,receiptSha256:hashCanonical(payload),validatorVersion:"muse-stage-adapter-v1",payload});
   }
-  const advance=(patch?:Data)=>checkpointRemote(config,a.job_id,a.fencing_token,{stage,status:"PENDING",...(patch?{checkpoint:patch}:{})});
+  const advance=async(patch?:Data)=>{await checkLease();return checkpointRemote(config,a.job_id,a.fencing_token,{stage,status:"PENDING",...(patch?{checkpoint:patch}:{})});};
   const nonEnglish=Array.isArray(cp.non_english_cue_indexes)?cp.non_english_cue_indexes.filter((x):x is number=>Number.isSafeInteger(x)):[];
   const duration=Number(obj(cp.v3_preflight).duration_ms);
   if(!Number.isSafeInteger(duration)||duration<1000)throw Error("MUSE_COMPLETION_MEDIA_PREFLIGHT_REQUIRED");
@@ -90,16 +94,14 @@ export async function completeStage(config:RemoteConfig,a:CompletionInput){
   if(stage==="CONTENT_VALIDATION"){
     const video=bbcVideoId(String(job.job_key));if(!video)throw Error("MUSE_VIDEO_ID_INVALID");
     const paths=await canonicalBbcValidationPaths({video_id:video,library_root:root,media_path:mediaPath,subtitle_path:srt,learning_content_path:learningPath,media_hash:media,subtitle_hash:subtitle,learning_content_hash:learning});
-    let heartbeatError=false,renewal:Promise<unknown>|undefined;
-    const timer=setInterval(()=>{if(!renewal)renewal=renewRemote(config,a.job_id,a.fencing_token).catch(()=>{heartbeatError=true;}).finally(()=>{renewal=undefined;});},45000);
     try{
-      const result=await validateBbcArtifacts({video_id:video,...paths,media_hash:media,subtitle_hash:subtitle,learning_content_hash:learning,non_english_cues:nonEnglish,library_root:root});
-      if(!result.ok||result.stale||hashCanonical(result.hashes)!==combined||heartbeatError)throw Error("MUSE_CONTENT_VALIDATION_FAILED");
-      await renewRemote(config,a.job_id,a.fencing_token);
+      const result=await validateBbcArtifacts({video_id:video,...paths,media_hash:media,subtitle_hash:subtitle,learning_content_hash:learning,non_english_cues:nonEnglish,library_root:root,signal});
+      if(!result.ok||result.stale||hashCanonical(result.hashes)!==combined)throw Error("MUSE_CONTENT_VALIDATION_FAILED");
+      await checkLease();
       await uploadArtifactRemote(config,{jobId:a.job_id,fencingToken:a.fencing_token,filePath:learningPath,artifactType:"learning_content",dependencyHash:subtitle,expectedSha256:learning});
       await receipt("content_validation",combined,{ok:true,stale:false,hashes,media_sha256:media,subtitle_sha256:subtitle,learning_content_sha256:learning,media_decoded:true,kit_validation:"valid"});
       return await advance();
-    }finally{clearInterval(timer);if(renewal)await renewal;if(paths.staged)await rm(dirname(paths.media_path),{recursive:true,force:true});}
+    }finally{if(paths.staged)await rm(dirname(paths.media_path),{recursive:true,force:true});}
   }
   const receipts=(await listQualityReceiptsRemote(config,a.job_id,a.fencing_token)).receipts;
   const trusted=receipts.find(r=>r.stage==="NATIVE_VALIDATION"&&r.receipt_type==="native_validation"&&r.validator_version==="coordinator-native-dart-v1"&&r.dependency_hash===combined&&obj(r.payload).status==="PASSED"&&obj(r.payload).source==="coordinator-native-dart-v1"&&r.receipt_sha256===hashCanonical(r.payload));

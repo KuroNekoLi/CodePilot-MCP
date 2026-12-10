@@ -13,7 +13,7 @@ import { isYoutubeDiscoveryInRange, resolveYoutubeDateRange } from "../coordinat
 
 const WORKFLOW = "bbc-pipeline-v1";
 const SUPPORTED_STAGES = ["DISCOVERY","DOWNLOAD","CLASSIFICATION","SUBTITLE_GENERATION","SUBTITLE_REVIEW","LEARNING_CONTENT_GENERATION"] as const;
-const SEMANTIC_STAGES = ["SUBTITLE_GENERATION","LEARNING_CONTENT_GENERATION"] as const;
+const SEMANTIC_STAGES = ["TRANSCRIPTION","SUBTITLE_GENERATION","SUBTITLE_REVIEW","LEARNING_CONTENT_GENERATION"] as const;
 const LOCAL_STAGES = ["DISCOVERY","DOWNLOAD","CLASSIFICATION","TRANSCRIPTION","SUBTITLE_GENERATION","SUBTITLE_REVIEW","LEARNING_CONTENT_GENERATION","CONTENT_VALIDATION","NATIVE_VALIDATION","LOCAL_PUBLICATION","FIREBASE_SYNCHRONIZATION"] as const;
 const API = "/api/v1";
 const LIMIT = 256 * 1024;
@@ -25,7 +25,7 @@ const jobKey = z.string().regex(/^[A-Za-z0-9_-]{11}$/);
 const statuses = z.enum(["PENDING","RUNNING","RETRYABLE","BLOCKED","REVIEW_REQUIRED","FAILED","CANCELLED","COMPLETED"]);
 const digest = z.string().regex(/^[a-f0-9]{64}$/);
 const artifactSize = z.number().int().min(1).max(256*1024*1024);
-const candidateTypes:Record<string,string[]>={DOWNLOAD:["media"],TRANSCRIPTION:["muse_publisher_decision"],SUBTITLE_GENERATION:["bilingual_srt_candidate","muse_translation_review"],SUBTITLE_REVIEW:["muse_subtitle_decision","bilingual_srt_candidate"],LEARNING_CONTENT_GENERATION:["learning_content_candidate","muse_learning_review"]};
+const candidateTypes:Record<string,string[]>={DOWNLOAD:["media"],TRANSCRIPTION:["muse_publisher_decision","transcript_correction"],SUBTITLE_GENERATION:["bilingual_srt_candidate","muse_translation_review"],SUBTITLE_REVIEW:["muse_subtitle_decision","bilingual_srt_candidate"],LEARNING_CONTENT_GENERATION:["learning_content_candidate","muse_learning_review"]};
 const leaseArgs = {job_id:id, fencing_token:fence, agent_slot:slot};
 type RecordData = Record<string, unknown>;
 
@@ -134,6 +134,7 @@ function createMcp(o:MuseGatewayOptions,bundle:SkillBundle|undefined,execution:E
   server.registerTool("yt_task_list",{description:"List a bounded page of today's jobs in Asia/Taipei. Empty filtered pages may have next_offset.",inputSchema:z.strictObject({limit:z.number().int().min(1).max(50).default(20),offset:z.number().int().min(0).max(1000000).default(0),status:statuses.optional()}),annotations:{readOnlyHint:true}},a=>safe(async()=>{
     await verifyWorker(o,true);
     const query=new URLSearchParams({limit:String(a.limit),offset:String(a.offset)});
+    query.set("today_only","true");
     if(a.status)query.set("status",a.status);
     const data=await upstream(o,"GET",workflowPath+"?"+query.toString());
     const jobs=data.jobs;
@@ -148,7 +149,7 @@ function createMcp(o:MuseGatewayOptions,bundle:SkillBundle|undefined,execution:E
   if(o.enableLeaseWrites){
     server.registerTool("yt_task_claim",{description:"Claim one exact video ID published today in Asia/Taipei. Reuse request_id after an uncertain result; reconcile before retries.",inputSchema:z.strictObject({video_id:jobKey,agent_slot:slot,request_id:id,lease_ms:lease.default(300000),expected_stage:z.enum(LOCAL_STAGES).optional()}),annotations:{readOnlyHint:false,idempotentHint:true}},a=>safe(async()=>{const policy=await verifyWorker(o,true);if(o.localRuntime&&!a.expected_stage||!o.localRuntime&&a.expected_stage)throw new CoordinatorError("MUSE_LOCAL_EXPECTED_STAGE_REQUIRED");return leaseResult(await upstream(o,"POST",workflowPath+"/claim",{slot:a.agent_slot,key:a.request_id,body:{job_key:a.video_id,agent_slot:a.agent_slot,lease_ms:a.lease_ms,today_only:true,allowed_stages:o.localRuntime?[a.expected_stage!]:stages(o,policy),...(o.semanticOnly||o.localRuntime&&!["DISCOVERY","DOWNLOAD"].includes(a.expected_stage!)?{v3_only:true}:{}),...(o.enableExecution&&!o.localRuntime&&policy.muse_publisher_routing===1?{publisher_only:true}:{})}}),o.workerId);}));
     server.registerTool("yt_task_get",{description:"Read a job owned by this worker, using its live fencing token and agent slot.",inputSchema:z.strictObject(leaseArgs),annotations:{readOnlyHint:true}},a=>safe(async()=>{await verifyWorker(o,true);return leaseResult(await upstream(o,"GET",jobPath(a.job_id),{slot:a.agent_slot,fence:a.fencing_token}),o.workerId);}));
-    server.registerTool("yt_task_renew",{description:"Renew a live lease. On timeout reconcile with yt_task_get.",inputSchema:z.strictObject({...leaseArgs,lease_ms:lease.default(300000)}),annotations:{readOnlyHint:false,idempotentHint:false}},a=>safe(async()=>{await verifyWorker(o,true);return upstream(o,"POST",jobPath(a.job_id)+"/lease/renew",{slot:a.agent_slot,body:{fencing_token:a.fencing_token,lease_ms:a.lease_ms}});}));
+    server.registerTool("yt_task_renew",{description:"Renew a live lease without changing its negotiated duration. On timeout reconcile with yt_task_get.",inputSchema:z.strictObject({...leaseArgs,lease_ms:lease.optional()}),annotations:{readOnlyHint:false,idempotentHint:false}},a=>safe(async()=>{await verifyWorker(o,true);return upstream(o,"POST",jobPath(a.job_id)+"/lease/renew",{slot:a.agent_slot,body:{fencing_token:a.fencing_token,...(a.lease_ms===undefined?{}:{lease_ms:a.lease_ms})}});}));
     server.registerTool("yt_task_release",{description:"Release a live lease. Does not advance a stage.",inputSchema:z.strictObject(leaseArgs),annotations:{readOnlyHint:false,idempotentHint:false}},a=>safe(async()=>{await verifyWorker(o,true);return upstream(o,"POST",jobPath(a.job_id)+"/lease/release",{slot:a.agent_slot,body:{fencing_token:a.fencing_token}});}));
   }
   if(o.enableLeaseWrites&&o.enablePipelineTools){
@@ -172,7 +173,7 @@ function createMcp(o:MuseGatewayOptions,bundle:SkillBundle|undefined,execution:E
     server.registerTool("yt_artifact_transfer",{description:"Issue a five-minute method-, lease-, size- and SHA-bound HTTPS transfer URL. Upload raw bytes, not JSON; then register candidate.",inputSchema:z.strictObject({...leaseArgs,method:z.enum(["GET","PUT"]),sha256:digest,size_bytes:artifactSize,artifact_type:z.string().max(80).optional()}),annotations:{readOnlyHint:true}},a=>safe(async()=>{
       await verifyWorker(o,true);
       const job=await activeJob(o,a);
-      if(a.method==="PUT"&&!((!(o.localRuntime&&job.stage==="DOWNLOAD")&&candidateTypes[String(job.stage)]?.includes(a.artifact_type??""))||o.localRuntime&&job.stage==="TRANSCRIPTION"&&a.artifact_type==="muse_asr_review"))throw new CoordinatorError("MUSE_ARTIFACT_TYPE_NOT_ALLOWED");
+      if(a.method==="PUT"&&!((!(o.localRuntime&&job.stage==="DOWNLOAD")&&candidateTypes[String(job.stage)]?.includes(a.artifact_type??""))||job.stage==="TRANSCRIPTION"&&a.artifact_type==="muse_asr_review"))throw new CoordinatorError("MUSE_ARTIFACT_TYPE_NOT_ALLOWED");
       if(a.method==="GET"){
         const data=await upstream(o,"GET",jobPath(a.job_id)+"/artifacts",{slot:a.agent_slot,fence:a.fencing_token});
         if(!Array.isArray(data.artifacts)||!data.artifacts.some((x:RecordData)=>x.sha256===a.sha256&&x.size_bytes===a.size_bytes))throw new CoordinatorError("MUSE_ARTIFACT_NOT_REGISTERED");
@@ -184,7 +185,7 @@ function createMcp(o:MuseGatewayOptions,bundle:SkillBundle|undefined,execution:E
     server.registerTool("yt_artifact_register",{description:"Register an uploaded candidate artifact after Coordinator checks its content hash. No quality receipt or final artifact.",inputSchema:z.strictObject({...leaseArgs,sha256:digest,size_bytes:artifactSize,artifact_type:z.string().max(80),dependency_hash:digest.optional()}),annotations:{readOnlyHint:false,idempotentHint:true}},a=>safe(async()=>{
       await verifyWorker(o,true);
       const job=await activeJob(o,a);
-      if(!((!(o.localRuntime&&job.stage==="DOWNLOAD")&&candidateTypes[String(job.stage)]?.includes(a.artifact_type))||o.localRuntime&&job.stage==="TRANSCRIPTION"&&a.artifact_type==="muse_asr_review"))throw new CoordinatorError("MUSE_ARTIFACT_TYPE_NOT_ALLOWED");
+      if(!((!(o.localRuntime&&job.stage==="DOWNLOAD")&&candidateTypes[String(job.stage)]?.includes(a.artifact_type))||job.stage==="TRANSCRIPTION"&&a.artifact_type==="muse_asr_review"))throw new CoordinatorError("MUSE_ARTIFACT_TYPE_NOT_ALLOWED");
       return upstream(o,"POST",jobPath(a.job_id)+"/artifacts",{slot:a.agent_slot,body:{fencing_token:a.fencing_token,sha256:a.sha256,size_bytes:a.size_bytes,artifact_type:a.artifact_type,...(a.dependency_hash?{dependency_hash:a.dependency_hash}:{})}});
     }));
   }
@@ -198,7 +199,7 @@ function createMcp(o:MuseGatewayOptions,bundle:SkillBundle|undefined,execution:E
     server.registerTool("yt_discovery_status",{description:"Poll the existing discovery sweep adapter.",inputSchema:z.strictObject({request_id:id}),annotations:{readOnlyHint:true}},a=>safe(async()=>{
       await verifyWorker(o,true);return execution.status(runKey("discovery",a.request_id));
     }));
-    server.registerTool("yt_quality_start",{description:"Run existing V3 quality operations using registered artifact hashes. No arbitrary paths or receipt payloads. Poll request_id; FALLBACK requires ASR worker handoff.",inputSchema:z.strictObject({...leaseArgs,request_id:id,operation:z.enum(["source-probe","preflight","captions","publisher-plan","publisher-sample","publisher-accept","publisher-fallback","compare","freeze","final-preflight","full-window","full-summary","targeted"]),media_sha256:digest.optional(),subtitle_sha256:digest.optional(),learning_sha256:digest.optional(),decision_sha256:digest.optional(),window_index:z.number().int().min(0).max(179).optional(),language:z.string().regex(/^(auto|[a-z]{2,3})$/).optional(),issue_id:z.string().min(1).max(100).optional(),severity:z.enum(["P0","P1"]).optional(),start_ms:z.number().int().min(0).max(21600000).optional(),end_ms:z.number().int().min(1).max(21600000).optional(),prior_attempts:z.number().int().min(0).max(3).optional()}),annotations:{readOnlyHint:false,idempotentHint:true}},a=>safe(async()=>{
+    server.registerTool("yt_quality_start",{description:"Run existing V3 quality operations using registered artifact hashes. No arbitrary paths or receipt payloads. Poll request_id; FALLBACK requires ASR worker handoff.",inputSchema:z.strictObject({...leaseArgs,request_id:id,operation:z.enum(["source-probe","preflight","captions","publisher-plan","publisher-sample","publisher-accept","publisher-fallback","compare","freeze","final-preflight","full-window","full-summary","targeted","correct","revalidate"]),media_sha256:digest.optional(),subtitle_sha256:digest.optional(),learning_sha256:digest.optional(),decision_sha256:digest.optional(),correction_sha256:digest.optional(),window_index:z.number().int().min(0).max(179).optional(),language:z.string().regex(/^(auto|[a-z]{2,3})$/).optional(),issue_id:z.string().min(1).max(100).optional(),severity:z.enum(["P0","P1"]).optional(),start_ms:z.number().int().min(0).max(21600000).optional(),end_ms:z.number().int().min(1).max(21600000).optional(),prior_attempts:z.number().int().min(0).max(3).optional()}),annotations:{readOnlyHint:false,idempotentHint:true}},a=>safe(async()=>{
       const policy=await verifyWorker(o,true);if(policy.muse_publisher_routing!==1)throw new CoordinatorError("MUSE_COORDINATOR_UPGRADE_REQUIRED");
       await activeJob(o,a);
       if(!o.localRuntime&&(["full-window","full-summary","targeted"].includes(a.operation)||a.language!==undefined||a.issue_id!==undefined||a.severity!==undefined||a.start_ms!==undefined||a.end_ms!==undefined||a.prior_attempts!==undefined))throw new CoordinatorError("MUSE_LOCAL_RUNTIME_REQUIRED");
@@ -207,6 +208,16 @@ function createMcp(o:MuseGatewayOptions,bundle:SkillBundle|undefined,execution:E
     server.registerTool("yt_quality_status",{description:"Poll V3 operation by original lease identity. Reconcile central checkpoint before retry after lost process.",inputSchema:z.strictObject({...leaseArgs,request_id:id}),annotations:{readOnlyHint:true}},a=>safe(async()=>{
       await verifyWorker(o,true);return execution.status(runKey("quality",a.request_id,a.job_id,a.fencing_token,a.agent_slot));
     }));
+    if(o.semanticOnly||o.localRuntime){
+      const asrComplete=z.strictObject({...leaseArgs,request_id:id,review_sha256:digest});
+      server.registerTool("yt_asr_complete_start",{description:"Validate the exact full ASR candidate and registered segment review, then write its Coordinator receipt. No local ASR tool is required.",inputSchema:asrComplete,annotations:{readOnlyHint:false,idempotentHint:true}},a=>safe(async()=>{
+        await verifyWorker(o,true);await activeJob(o,a);
+        return execution.start(runKey("asr-complete",a.request_id,a.job_id,a.fencing_token,a.agent_slot),a.job_id,a,()=>completeLocalAsr(config(a.agent_slot),a,a.review_sha256));
+      }));
+      server.registerTool("yt_asr_complete_status",{description:"Poll the ASR revalidation operation using the original request ID and lease.",inputSchema:z.strictObject({...leaseArgs,request_id:id}),annotations:{readOnlyHint:true}},a=>safe(async()=>{
+        await verifyWorker(o,true);return execution.status(runKey("asr-complete",a.request_id,a.job_id,a.fencing_token,a.agent_slot));
+      }));
+    }
     }
     if(o.localRuntime){
       const localStart=z.strictObject({...leaseArgs,request_id:id,operation:z.enum(["download","asr-complete","native","final","publish"]),review_sha256:digest.optional()});

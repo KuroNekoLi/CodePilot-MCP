@@ -5,9 +5,9 @@ import { discoverRemote, getRemoteJob, listArtifactsRemote, downloadArtifactRemo
 import { runBbcQualityV3, findMediaValidationReceipt } from "../workflows/bbc-quality-v3.js";
 import { listQualityReceiptsRemote } from "../coordinator/bbc-client.js";
 
-export type QualityOp="source-probe"|"preflight"|"captions"|"publisher-plan"|"publisher-sample"|"publisher-accept"|"publisher-fallback"|"compare"|"freeze"|"final-preflight"|"full-window"|"full-summary"|"targeted";
+export type QualityOp="source-probe"|"preflight"|"captions"|"publisher-plan"|"publisher-sample"|"publisher-accept"|"publisher-fallback"|"compare"|"freeze"|"final-preflight"|"full-window"|"full-summary"|"targeted"|"correct"|"revalidate";
 type Lease={job_id:string;fencing_token:number;agent_slot:number};
-type Input=Lease&{operation:QualityOp;media_sha256?:string|undefined;subtitle_sha256?:string|undefined;learning_sha256?:string|undefined;decision_sha256?:string|undefined;window_index?:number|undefined;language?:string|undefined;issue_id?:string|undefined;severity?:string|undefined;start_ms?:number|undefined;end_ms?:number|undefined;prior_attempts?:number|undefined};
+type Input=Lease&{request_id:string;operation:QualityOp;media_sha256?:string|undefined;subtitle_sha256?:string|undefined;learning_sha256?:string|undefined;decision_sha256?:string|undefined;correction_sha256?:string|undefined;window_index?:number|undefined;language?:string|undefined;issue_id?:string|undefined;severity?:string|undefined;start_ms?:number|undefined;end_ms?:number|undefined;prior_attempts?:number|undefined};
 type Data=Record<string,unknown>;
 const hash=/^[a-f0-9]{64}$/;
 const obj=(v:unknown):Data=>v&&typeof v==="object"&&!Array.isArray(v)?v as Data:{};
@@ -31,8 +31,8 @@ export async function runQuality(config:RemoteConfig,a:Input){
   const mediaPath=await path(a.media_sha256,["media"]);
   const subtitlePath=await path(a.subtitle_sha256,["bilingual_srt_candidate","bilingual_srt"]);
   const learningPath=await path(a.learning_sha256,["learning_content_candidate","learning_content"]);
-  const decisionPath=await path(a.decision_sha256,["muse_publisher_decision","muse_subtitle_decision"]);
-  return runBbcQualityV3(config,{op:a.operation,jobId:a.job_id,fence:a.fencing_token,...(mediaPath?{mediaPath}:{}),...(subtitlePath?{subtitlePath}:{}),...(learningPath?{learningPath}:{}),...(decisionPath?{decisionPath}:{}),...(a.window_index!==undefined?{windowIndex:a.window_index}:{}),...(a.language!==undefined?{language:a.language}:{}),...(a.issue_id!==undefined?{issueId:a.issue_id}:{}),...(a.severity!==undefined?{severity:a.severity}:{}),...(a.start_ms!==undefined?{startMs:a.start_ms}:{}),...(a.end_ms!==undefined?{endMs:a.end_ms}:{}),...(a.prior_attempts!==undefined?{priorAttempts:a.prior_attempts}:{})});
+  const decisionPath=await path(a.decision_sha256,["muse_publisher_decision","muse_subtitle_decision","muse_asr_review"]),correctionPath=await path(a.correction_sha256,["transcript_correction"]);
+  return runBbcQualityV3(config,{op:a.operation,jobId:a.job_id,fence:a.fencing_token,requestId:a.request_id,...(mediaPath?{mediaPath}:{}),...(subtitlePath?{subtitlePath}:{}),...(learningPath?{learningPath}:{}),...(decisionPath?{decisionPath}:{}),...(correctionPath?{correctionPath}:{}),...(a.window_index!==undefined?{windowIndex:a.window_index}:{}),...(a.language!==undefined?{language:a.language}:{}),...(a.issue_id!==undefined?{issueId:a.issue_id}:{}),...(a.severity!==undefined?{severity:a.severity}:{}),...(a.start_ms!==undefined?{startMs:a.start_ms}:{}),...(a.end_ms!==undefined?{endMs:a.end_ms}:{}),...(a.prior_attempts!==undefined?{priorAttempts:a.prior_attempts}:{})});
 }
 
 export async function advanceVerified(config:RemoteConfig,a:Lease){
@@ -45,7 +45,16 @@ export async function advanceVerified(config:RemoteConfig,a:Lease){
   }else if(stage==="DOWNLOAD"){
     if(typeof h.media!=="string"||cp.quality_pipeline_version!==3||obj(cp.v3_preflight).status!=="READY"||!findMediaValidationReceipt((await listQualityReceiptsRemote(config,a.job_id,a.fencing_token)).receipts,h.media))throw Error("MUSE_MEDIA_VALIDATION_REQUIRED");
   }else if(stage==="TRANSCRIPTION"){
-    if(cp.v3_transcript_path!=="PUBLISHER"||obj(cp.v3_publisher_gate).status!=="ACCEPTED")throw Error("MUSE_ASR_HANDOFF_REQUIRED");
+    if(cp.v3_transcript_path==="PUBLISHER"){
+      if(obj(cp.v3_publisher_gate).status!=="ACCEPTED")throw Error("MUSE_ASR_HANDOFF_REQUIRED");
+    }else{
+      const full=obj(cp.v3_full_asr),transcript=String(full.sha256??""),media=String(obj(cp.hashes).media??"");
+      if(cp.v3_transcript_path!=="ASR"||!hash.test(transcript)||!hash.test(media)||full.decoded_coverage!=="full"||full.media_sha256!==media)throw Error("MUSE_ASR_CANDIDATE_REQUIRED");
+      const refs=(await listArtifactsRemote(config,a.job_id,a.fencing_token)).artifacts;
+      if(!refs.some(r=>r.sha256===transcript&&r.artifact_type==="asr_candidate"&&r.dependency_hash===media))throw Error("MUSE_ASR_CANDIDATE_REQUIRED");
+      const receipts=(await listQualityReceiptsRemote(config,a.job_id,a.fencing_token)).receipts;
+      if(!receipts.some(r=>r.stage==="TRANSCRIPTION"&&r.receipt_type==="asr_review"&&r.dependency_hash===media&&obj(r.payload).ok===true&&obj(r.payload).transcript_sha256===transcript))throw Error("MUSE_ASR_REVALIDATION_REQUIRED");
+    }
   }else if(stage==="SUBTITLE_REVIEW"){
     if(cp.quality_pipeline_version!==3||obj(cp.v3_freeze).decision!=="SEMANTIC_ACCEPTED")throw Error("MUSE_SUBTITLE_FREEZE_REQUIRED");
   }else throw Error("MUSE_STAGE_ADVANCE_NOT_SUPPORTED");

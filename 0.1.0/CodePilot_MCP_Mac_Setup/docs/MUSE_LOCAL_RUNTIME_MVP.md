@@ -48,6 +48,13 @@ and verify no public raw port or arbitrary forwarding. Never expose a local
 CodePilot general-purpose MCP server. Do not change existing Caddy routes
 before the dedicated relay is verified.
 
+The Local Runtime owns reconnection for its reverse SSH relay. On transport
+failure, it restarts only its own SSH child with exponential backoff capped at
+30 seconds; the MCP gateway stays available on its loopback listener while the
+relay recovers. Windows and macOS desktop launch/update entry points remain the
+runtime owners. This local behavior does not prove the VPS Caddy route or
+firewall policy is correct; verify those separately during deployment.
+
 The device must have an independent Coordinator worker with bbc.pipeline
 capability, enrolled via the approved production owner mechanism. Do not reuse
 the VPS semantic worker or existing ChatGPT worker credential. Install the

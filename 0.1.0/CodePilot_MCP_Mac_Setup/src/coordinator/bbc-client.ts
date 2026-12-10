@@ -159,26 +159,27 @@ function verifyClaimSlot(config:RemoteConfig,job:Record<string,unknown>|null) {
   if(config.agentSlot!==undefined&&job&&job.agent_slot!==config.agentSlot)throw Error("BBC_COORDINATOR_AGENT_SLOT_MISMATCH");
 }
 
-export async function runRemote(config:RemoteConfig,limit:number,requestedJobKey?:string,discover=discoverRemote,allowDiscovery=true,sourceChannelId?:string) {
+export async function runRemote(config:RemoteConfig,limit:number,requestedJobKey?:string,discover=discoverRemote,allowDiscovery=true,sourceChannelId?:string,requestId?:string) {
   await requireRemotePool(config);
   if(sourceChannelId){
     if(!YOUTUBE_CHANNELS.some(c=>c.enabled&&c.id===sourceChannelId))throw Error("BBC_SOURCE_CHANNEL_INVALID");
     if((await listRemote(config,1)).youtube_pipeline_version!==1)throw Error("YOUTUBE_COORDINATOR_UPDATE_REQUIRED");
   }
-  const claim=async(jobKey?:string)=>coordinatorRequest<{job:Record<string,unknown>|null}>(config,`/workflows/${WORKFLOW_ID}/jobs/claim`,{
-    method:"POST",headers:{"idempotency-key":`claim-${config.workerId}-${crypto.randomUUID()}`},body:JSON.stringify({lease_ms:300_000,...(config.agentSlot!==undefined?{agent_slot:config.agentSlot}:{}),...(jobKey?{job_key:jobKey}:{}),...(sourceChannelId?{source_channel_id:sourceChannelId}:{})}),
+  const request=requestId??`claim-${crypto.randomUUID()}`;
+  const claim=async(jobKey:string|undefined,phase:"initial"|"after-discovery")=>coordinatorRequest<{job:Record<string,unknown>|null}>(config,`/workflows/${WORKFLOW_ID}/jobs/claim`,{
+    method:"POST",headers:{"idempotency-key":`claim-${config.workerId}-${request}-${jobKey??"any"}-${phase}`},body:JSON.stringify({lease_ms:300_000,...(config.agentSlot!==undefined?{agent_slot:config.agentSlot}:{}),...(jobKey?{job_key:jobKey}:{}),...(sourceChannelId?{source_channel_id:sourceChannelId}:{})}),
   });
   let result:{job:Record<string,unknown>|null}={job:null};
   let discovery:RemoteDiscoveryResult={listed:0,raw_count:0,ignored_entry_count:0,created_or_known:0,newly_created_count:0,new_video_ids:[],scanned_video_ids:[],scan_complete:false,source:"existing Coordinator jobs first; discovery skipped",authority:"vps-coordinator",phase:"unknown"};
   if(requestedJobKey){
-    for(const key of videoJobKeyCandidates(requestedJobKey)){result=await claim(key);if(result.job)break;}
+    for(const key of videoJobKeyCandidates(requestedJobKey)){result=await claim(key,"initial");if(result.job)break;}
   }else{
-    result=await claim();
+    result=await claim(undefined,"initial");
     if(!result.job&&allowDiscovery){
       const page=await listRemote(config,1);
       if(!page.worker_pool||page.worker_pool.active_count===0){
         discovery=await discover(config,limit,undefined,sourceChannelId);
-        result=await claim();
+        result=await claim(undefined,"after-discovery");
       }
     }
   }
@@ -206,15 +207,15 @@ export async function getRemoteJob(config:RemoteConfig,jobId:string,fencingToken
 export async function listQualityReceiptsRemote(config:RemoteConfig,jobId:string,fencingToken:number) {
   return coordinatorRequest<{receipts:Array<Record<string,unknown>>}>(config,`/jobs/${encodeURIComponent(jobId)}/quality-receipts`,{headers:{"x-fencing-token":String(fencingToken)}});
 }
-export async function claimRemote(config:RemoteConfig,jobKey:string) {
+export async function claimRemote(config:RemoteConfig,jobKey:string,requestId?:string) {
   await requireRemotePool(config);
-  const result=await coordinatorRequest<{job:Record<string,unknown>|null}>(config,`/workflows/bbc-pipeline-v1/jobs/claim`,{method:"POST",headers:{"idempotency-key":`resume-${config.workerId}-${crypto.randomUUID()}`},body:JSON.stringify({lease_ms:300_000,job_key:jobKey,...(config.agentSlot!==undefined?{agent_slot:config.agentSlot}:{})})});
+  const result=await coordinatorRequest<{job:Record<string,unknown>|null}>(config,`/workflows/bbc-pipeline-v1/jobs/claim`,{method:"POST",headers:{"idempotency-key":`resume-${config.workerId}-${requestId??crypto.randomUUID()}-${jobKey}`},body:JSON.stringify({lease_ms:300_000,job_key:jobKey,...(config.agentSlot!==undefined?{agent_slot:config.agentSlot}:{})})});
   verifyClaimSlot(config,result.job);return result;
 }
 
-export async function claimRecoveryRemote(config:RemoteConfig,jobId:string,expectedStatus:"REVIEW_REQUIRED"|"FAILED"|"BLOCKED") {
+export async function claimRecoveryRemote(config:RemoteConfig,jobId:string,expectedStatus:"REVIEW_REQUIRED"|"FAILED"|"BLOCKED",requestId?:string) {
   await requireRemotePool(config);
-  const result=await coordinatorRequest<{job:Record<string,unknown>|null}>(config,`/jobs/${encodeURIComponent(jobId)}/recovery-claim`,{method:"POST",headers:{"idempotency-key":`recovery-${config.workerId}-${randomUUID()}`},body:JSON.stringify({expected_status:expectedStatus,lease_ms:300_000,...(config.agentSlot!==undefined?{agent_slot:config.agentSlot}:{})})});
+  const result=await coordinatorRequest<{job:Record<string,unknown>|null}>(config,`/jobs/${encodeURIComponent(jobId)}/recovery-claim`,{method:"POST",headers:{"idempotency-key":`recovery-${config.workerId}-${requestId??randomUUID()}`},body:JSON.stringify({expected_status:expectedStatus,lease_ms:300_000,...(config.agentSlot!==undefined?{agent_slot:config.agentSlot}:{})})});
   verifyClaimSlot(config,result.job);return {...result,claimed:result.job,agent_slot:config.agentSlot??1};
 }
 export async function recoverRemote(config:RemoteConfig) {
@@ -222,8 +223,30 @@ export async function recoverRemote(config:RemoteConfig) {
   return {server_managed_expiration:true,currently_leased:result.jobs.length,note:"Expired leases are recovered atomically during claim using coordinator server time."};
 }
 
-export async function renewRemote(config:RemoteConfig,jobId:string,fencingToken:number,leaseMs=300_000) {
-  return coordinatorRequest(config,`/jobs/${encodeURIComponent(jobId)}/lease/renew`,{method:"POST",body:JSON.stringify({fencing_token:fencingToken,lease_ms:leaseMs})});
+export async function renewRemote(config:RemoteConfig,jobId:string,fencingToken:number,leaseMs?:number) {
+  return coordinatorRequest(config,`/jobs/${encodeURIComponent(jobId)}/lease/renew`,{method:"POST",body:JSON.stringify({fencing_token:fencingToken,...(leaseMs===undefined?{}:{lease_ms:leaseMs})})});
+}
+
+const retryableLeaseError=(error:unknown)=>error instanceof Error&&/^BBC_COORDINATOR_(UNAVAILABLE|HTTP_(408|429|5\d\d))/.test(error.message);
+async function renewRemoteWithRetry(config:RemoteConfig,jobId:string,fencingToken:number,leaseMs?:number){
+  for(let attempt=0;;attempt++){
+    try{return await renewRemote(config,jobId,fencingToken,leaseMs);}
+    catch(error){if(!retryableLeaseError(error)||attempt>=3)throw error;await new Promise(resolve=>setTimeout(resolve,250*2**attempt));}
+  }
+}
+export function startLeaseHeartbeat(config:RemoteConfig,jobId:string,fencingToken:number,intervalMs=45_000){
+  const controller=new AbortController();let renewal:Promise<unknown>|undefined,heartbeatError:unknown,stopped=false;
+  const check=async()=>{
+    if(renewal)await renewal;
+    if(heartbeatError)throw new Error("BBC_COORDINATOR_LEASE_MAINTENANCE_FAILED",{cause:heartbeatError});
+    await renewRemoteWithRetry(config,jobId,fencingToken);
+  };
+  const beat=()=>{
+    if(stopped||renewal||heartbeatError)return;
+    renewal=renewRemoteWithRetry(config,jobId,fencingToken).catch(error=>{heartbeatError=error;controller.abort(error);}).finally(()=>{renewal=undefined;});
+  };
+  const timer=setInterval(beat,intervalMs);
+  return {signal:controller.signal,check,async stop(){stopped=true;clearInterval(timer);if(renewal)await renewal;}};
 }
 export async function releaseRemote(config:RemoteConfig,jobId:string,fencingToken:number) {
   return coordinatorRequest(config,`/jobs/${encodeURIComponent(jobId)}/lease/release`,{method:"POST",body:JSON.stringify({fencing_token:fencingToken})});

@@ -81,6 +81,7 @@ test("real Coordinator: today only, independent worker, idempotent claim, distin
     const value=async(name:string,args:unknown={})=>{const result=await tool(name,args);assert.equal(result.isError??false,false,JSON.stringify(result));return result.structuredContent;};
     assert.equal((await value("yt_worker_status")).worker_id,workerId);
     const list=await value("yt_task_list",{limit:20});assert.equal(list.jobs.length,2);
+    const empty=await value("yt_task_list",{limit:20,status:"COMPLETED"});assert.equal(empty.jobs.length,0);assert.equal(empty.next_offset,null);
     assert.equal((await value("yt_task_claim",{video_id:"yday0000001",agent_slot:1,request_id:"old-video"})).job,null);
     const args={video_id:"today000001",agent_slot:1,request_id:"claim-one"};
     const first=(await value("yt_task_claim",args)).job;
@@ -458,10 +459,10 @@ test("semantic-only profile restricts claims to V3 authoring and denies executio
     for(const name of ["yt_discovery_start","yt_quality_start","yt_stage_advance","yt_category_list","yt_native_start","yt_publication_prepare"])assert.ok(!names.includes(name),name);
     assert.ok(names.includes("yt_completion_start"));
     const value=async(name:string,args:unknown={})=>{const result=(await rpc("tools/call",{name,arguments:args})).body.result;assert.equal(result.isError??false,false,JSON.stringify(result));return result.structuredContent;};
-    const status=await value("yt_worker_status");assert.equal(status.execution_profile,"semantic-only");assert.deepEqual(status.allowed_stages,["SUBTITLE_GENERATION","LEARNING_CONTENT_GENERATION"]);
-    const page=await value("yt_task_list",{limit:50});assert.equal(page.jobs.length,2);
+    const status=await value("yt_worker_status");assert.equal(status.execution_profile,"semantic-only");assert.deepEqual(status.allowed_stages,["TRANSCRIPTION","SUBTITLE_GENERATION","SUBTITLE_REVIEW","LEARNING_CONTENT_GENERATION"]);
+    const page=await value("yt_task_list",{limit:50});assert.equal(page.jobs.length,4);
     assert.equal((await value("yt_task_claim",{video_id:"semlegacy01",agent_slot:1,request_id:"legacy-denied"})).job,null);
-    for(const f of fixtures){const r=await value("yt_task_claim",{video_id:f.job_key,agent_slot:1,request_id:"claim-"+f.job_key});if(f.stage==="SUBTITLE_GENERATION"||f.stage==="LEARNING_CONTENT_GENERATION"){assert.equal(r.job.stage,f.stage);await value("yt_task_release",{job_id:r.job.job_id,fencing_token:r.job.fencing_token,agent_slot:1});}else assert.equal(r.job,null,f.stage);}
+    for(const f of fixtures){const r=await value("yt_task_claim",{video_id:f.job_key,agent_slot:1,request_id:"claim-"+f.job_key});if(["TRANSCRIPTION","SUBTITLE_GENERATION","SUBTITLE_REVIEW","LEARNING_CONTENT_GENERATION"].includes(f.stage)){assert.equal(r.job.stage,f.stage);await value("yt_task_release",{job_id:r.job.job_id,fencing_token:r.job.fencing_token,agent_slot:1});}else assert.equal(r.job,null,f.stage);}
   }finally{await close(gateway);await close(coordinator);rmSync(root,{recursive:true,force:true});}
 });
 

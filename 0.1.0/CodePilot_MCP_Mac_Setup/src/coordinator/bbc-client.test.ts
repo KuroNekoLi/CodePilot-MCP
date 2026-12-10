@@ -5,7 +5,21 @@ import { createReadStream, mkdtempSync, rmSync, statSync, writeFileSync } from "
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { checkpointRemote, downloadArtifactRemote, listRemote, resolveBbcArtifactRoot } from "./bbc-client.js";
+import { checkpointRemote, downloadArtifactRemote, listRemote, resolveBbcArtifactRoot, startLeaseHeartbeat } from "./bbc-client.js";
+
+test("shared heartbeat retries transient Coordinator errors and omits an implicit 300-second TTL",async t=>{
+  let calls=0;const bodies:Array<Record<string,unknown>>=[];
+  const server=createServer(async(req,res)=>{
+    let raw="";for await(const chunk of req)raw+=chunk;bodies.push(JSON.parse(raw));calls++;
+    if(calls===1){res.writeHead(503).end(JSON.stringify({}));return;}
+    res.setHeader("content-type","application/json");res.end(JSON.stringify({lease_until_ms:123}));
+  });
+  await new Promise<void>(resolve=>server.listen(0,"127.0.0.1",resolve));t.after(()=>server.close());
+  const address=server.address();assert.ok(address&&typeof address!=="string");
+  const heartbeat=startLeaseHeartbeat({baseUrl:`http://127.0.0.1:${address.port}`,workerId:"worker",token:"test-token",timeoutMs:1000},"job",7);
+  try{await heartbeat.check();}finally{await heartbeat.stop();}
+  assert.equal(calls,2);assert.deepEqual(bodies,[{fencing_token:7},{fencing_token:7}]);
+});
 
 test("Coordinator artifact root resolves consistently without BBC_LIBRARY_DIRECTORY on Windows and macOS",()=>{
   const explicit=join(tmpdir(),"bbc-central-artifacts");
@@ -61,6 +75,16 @@ test("claim first resumes existing jobs even when discovery is broken", async t 
   const result=await runRemote(config,50,undefined,async()=>{throw new Error("discovery failed");});
   assert.equal(result.claimed?.job_id,"existing");
   assert.equal(claims,1);
+});
+
+test("claim retries reuse the caller operation ID for ambiguous Coordinator responses",async t=>{
+  const {runRemote}=await import("./bbc-client.js");const keys:string[]=[];
+  const server=createServer((req,res)=>{keys.push(String(req.headers["idempotency-key"]));res.setHeader("content-type","application/json");res.end(JSON.stringify({job:{job_id:"same-claim"}}));});
+  await new Promise<void>(resolve=>server.listen(0,"127.0.0.1",resolve));t.after(()=>server.close());const address=server.address();assert.ok(address&&typeof address!=="string");
+  const config={baseUrl:`http://127.0.0.1:${address.port}`,workerId:"worker",token:"test-token",timeoutMs:1000},requestId="00000000-0000-4000-8000-000000000001";
+  assert.equal((await runRemote(config,10,"7IVM3s46BHs",undefined,false,undefined,requestId)).claimed?.job_id,"same-claim");
+  assert.equal((await runRemote(config,10,"7IVM3s46BHs",undefined,false,undefined,requestId)).claimed?.job_id,"same-claim");
+  assert.equal(keys.length,2);assert.equal(keys[0],keys[1]);
 });
 
 test("pool slot claims negotiate support before mutation and backlog-only claim does not discover",async t=>{

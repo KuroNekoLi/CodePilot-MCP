@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { routeV3Target, v3FinalSizeCheck, findMediaValidationReceipt, mediaValidationPayload } from "./bbc-quality-v3.js";
+import { routeV3Target, v3FinalSizeCheck, findMediaValidationReceipt, mediaValidationPayload, applyTranscriptCorrections } from "./bbc-quality-v3.js";
 import { hashCanonical } from "../coordinator/bbc-client.js";
 test("DOWNLOAD receipt binds actual full decode to the exact media hash and is deterministic",()=>{
  const hash="a".repeat(64),other="b".repeat(64);
@@ -32,4 +32,11 @@ test("V3 final preflight uses actual coordinator and publisher minima",()=>{
  assert.equal(v3FinalSizeCheck(limits,{...sizes,learning:3*mb}).status,"BLOCKED");
  assert.equal(v3FinalSizeCheck({...limits,publisher_configured:false},sizes).status,"BLOCKED");
  assert.throws(()=>v3FinalSizeCheck({},sizes),/LIMITS_UNKNOWN/);
+});
+test("ASR correction creates a dependency-bound copy and preserves original text",()=>{
+ const sha="a".repeat(64),candidate={schema:"bbc-full-asr-summary-v3",media_sha256:"b".repeat(64),duration_ms:1000,windows:[],segments:[{start_ms:100,end_ms:300,text:"Jensen Hwang"},{start_ms:400,end_ms:600,text:"8K"}],decoded_coverage:"full",limitations:"review"};
+ const corrections={schema:"bbc-transcript-corrections-v1",media_sha256:candidate.media_sha256,original_artifact_sha256:sha,corrections:[{segment_id:"segment:0",original_text:"Jensen Hwang",corrected_text:"Jensen Huang",reason:"Official title card spelling and clear source audio confirm the name.",evidence:[{type:"proper_noun",reference:"video opening title card",observation:"The visible name is Jensen Huang."},{type:"original_audio",reference:"00:00:00.100-00:00:00.300",observation:"The spoken surname matches Huang."}]}]};
+ const fixed=applyTranscriptCorrections(candidate,corrections,sha);
+ assert.equal(fixed.schema,"bbc-full-asr-corrected-v1");assert.equal(fixed.segments[0]!.text,"Jensen Huang");assert.equal(candidate.segments[0]!.text,"Jensen Hwang");assert.equal(fixed.segments[1]!.text,"8K");
+ for(const bad of [{...corrections,original_artifact_sha256:"c".repeat(64)},{...corrections,corrections:[{...corrections.corrections[0],segment_id:"segment:00"}]},{...corrections,corrections:[{...corrections.corrections[0],original_text:"wrong"}]},{...corrections,corrections:[{...corrections.corrections[0],evidence:[]}] }])assert.throws(()=>applyTranscriptCorrections(candidate,bad,sha),/BBC_ASR_CORRECTION/);
 });

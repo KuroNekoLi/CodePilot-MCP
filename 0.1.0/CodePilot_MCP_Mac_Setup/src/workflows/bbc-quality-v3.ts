@@ -7,7 +7,7 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { assertBbcLibraryPath, assessBbcQualityPolicyV2, validateBbcSrt } from "./bbc-quality.js";
 import { bbcVideoId } from "../coordinator/job-key.js";
-import { getRemoteJob, listArtifactsRemote, downloadArtifactRemote, uploadArtifactRemote, renewRemote, checkpointRemote, submitReceiptRemote, listQualityReceiptsRemote, hashCanonical, resolveBbcArtifactRoot, type RemoteConfig } from "../coordinator/bbc-client.js";
+import { getRemoteJob, listArtifactsRemote, downloadArtifactRemote, uploadArtifactRemote, startLeaseHeartbeat, checkpointRemote, submitReceiptRemote, listQualityReceiptsRemote, hashCanonical, resolveBbcArtifactRoot, type RemoteConfig } from "../coordinator/bbc-client.js";
 
 const exec = promisify(execFile);
 const HASH = /^[a-f0-9]{64}$/;
@@ -15,8 +15,25 @@ const obj = (v:unknown):Record<string,any> => v && typeof v==="object" && !Array
 const requireHash = (v:unknown):string => {if(typeof v!=="string"||!HASH.test(v))throw Error("BBC_V3_HASH_REQUIRED");return v;};
 async function digest(path:string){const h=createHash("sha256");for await(const chunk of createReadStream(path))h.update(chunk as Buffer);return h.digest("hex");}
 function readJson(path:string){if(lstatSync(path).size>64*1024*1024)throw Error("BBC_V3_EVIDENCE_TOO_LARGE");return obj(JSON.parse(readFileSync(path,"utf8").replace(/^\uFEFF/,"")));}
-export type V3Operation = "preflight"|"captions"|"full-window"|"full-summary"|"targeted"|"compare"|"freeze"|"final-preflight"|"rewind"|"publisher-plan"|"publisher-sample"|"publisher-accept"|"publisher-fallback"|"source-probe";
-export type V3Input = {op:V3Operation;jobId:string;fence:number;mediaPath?:string;subtitlePath?:string;learningPath?:string;decisionPath?:string;windowIndex?:number;language?:string;issueId?:string;severity?:string;startMs?:number;endMs?:number;priorAttempts?:number};
+export type V3Operation = "preflight"|"captions"|"full-window"|"full-summary"|"targeted"|"correct"|"revalidate"|"compare"|"freeze"|"final-preflight"|"rewind"|"publisher-plan"|"publisher-sample"|"publisher-accept"|"publisher-fallback"|"source-probe";
+export type V3Input = {op:V3Operation;jobId:string;fence:number;requestId?:string;mediaPath?:string;subtitlePath?:string;learningPath?:string;decisionPath?:string;correctionPath?:string;windowIndex?:number;language?:string;issueId?:string;severity?:string;startMs?:number;endMs?:number;priorAttempts?:number};
+
+/** Apply evidence-bound edits to a copy; the source ASR artifact remains immutable. */
+export function applyTranscriptCorrections(candidate:Record<string,any>,corrections:Record<string,any>,candidateSha:string){
+  requireHash(candidateSha);
+  if(candidate.schema!=="bbc-full-asr-summary-v3"||!Array.isArray(candidate.segments)||!candidate.segments.length||candidate.decoded_coverage!=="full"||!HASH.test(String(candidate.media_sha256)))throw Error("BBC_ASR_CANDIDATE_INVALID");
+  if(corrections.schema!=="bbc-transcript-corrections-v1"||corrections.original_artifact_sha256!==candidateSha||corrections.media_sha256!==candidate.media_sha256||!Array.isArray(corrections.corrections)||!corrections.corrections.length)throw Error("BBC_ASR_CORRECTION_DEPENDENCY_MISMATCH");
+  const seen=new Set<number>(),rows=corrections.corrections as Array<Record<string,any>>;
+  const segments=candidate.segments.map((raw:unknown,index:number)=>({...obj(raw)}));
+  for(const row of rows){
+    const id=String(row.segment_id??""),i=/^segment:(0|[1-9]\d*)$/.test(id)?Number(id.slice(8)):NaN,original=segments[i];
+    if(!Number.isSafeInteger(i)||i<0||!original||seen.has(i)||row.original_text!==original.text||typeof row.corrected_text!=="string"||!row.corrected_text.trim()||row.corrected_text.length>2000||row.corrected_text===original.text||typeof row.reason!=="string"||row.reason.trim().length<12||row.reason.length>2000||!Array.isArray(row.evidence)||!row.evidence.length)throw Error("BBC_ASR_CORRECTION_ROW_INVALID");
+    seen.add(i);
+    for(const e0 of row.evidence){const e=obj(e0);if(!["official_caption","video_title","proper_noun","original_audio","other"].includes(e.type)||typeof e.reference!=="string"||!e.reference.trim()||e.reference.length>1000||typeof e.observation!=="string"||e.observation.trim().length<8||e.observation.length>2000)throw Error("BBC_ASR_CORRECTION_EVIDENCE_INVALID");}
+    segments[i]={...original,text:row.corrected_text};
+  }
+  return {schema:"bbc-full-asr-corrected-v1",media_sha256:candidate.media_sha256,duration_ms:candidate.duration_ms,windows:candidate.windows,segments,decoded_coverage:"full",limitations:candidate.limitations,original_artifact_sha256:candidateSha,corrections};
+}
 
 export function routeV3Target(input:{severity:unknown;priorAttempts:number;usedMethods:string[];availableMethods:string[]}){
   if(!["P0","P1"].includes(String(input.severity)))return {method:null,reason:"NON_MATERIAL_OR_UNKNOWN_IMPACT"};
@@ -49,15 +66,44 @@ export async function runBbcQualityV3(config:RemoteConfig,input:V3Input){
   const key=input.jobId;
   if(activeOperations.has(key))throw Error("BBC_V3_OPERATION_ALREADY_RUNNING");
   activeOperations.add(key);
-  try{return await runV3Operation(config,input);}finally{activeOperations.delete(key);}
+  try{return await runV3WithJournal(config,{...input,requestId:input.requestId??randomUUID()});}finally{activeOperations.delete(key);}
 }
+async function runV3WithJournal(config:RemoteConfig,input:V3Input&{requestId:string}){
+  const {jobId,fence,op,requestId}=input,loaded=await getRemoteJob(config,jobId,fence),job=loaded.job,stage=String(job.stage),cp=obj(job.checkpoint);
+  if(job.status!=="RUNNING"||job.lease_owner!==config.workerId||!ID_SAFE(requestId))throw Error("BBC_V3_ACTIVE_JOB_REQUIRED");
+  const pathHashes:Record<string,string>={};
+  for(const [key,path] of Object.entries({media:input.mediaPath,subtitle:input.subtitlePath,learning:input.learningPath,decision:input.decisionPath,correction:input.correctionPath}))if(path)pathHashes[key]=await digest(assertBbcLibraryPath(path,resolveBbcArtifactRoot()));
+  const inputHash=hashCanonical({operation:op,job_id:jobId,paths:pathHashes,window_index:input.windowIndex,language:input.language,issue_id:input.issueId,severity:input.severity,start_ms:input.startMs,end_ms:input.endMs,prior_attempts:input.priorAttempts});
+  const prior=(Array.isArray(cp.execution_history)?cp.execution_history:[]).map(obj).find(x=>x.operation_id===requestId);
+  if(prior&&prior.input_sha256!==inputHash)throw Error("BBC_V3_OPERATION_ID_CONFLICT");
+  if(prior?.status==="COMPLETED")return prior.result;
+  const attempt=prior&&Number.isSafeInteger(prior.execution_attempt)?Number(prior.execution_attempt)+1:1;
+  const entry={operation_id:requestId,request_id:requestId,operation:op,input_sha256:inputHash,stage,execution_attempt:attempt,status:"RUNNING",worker_id:config.workerId,fencing_token:fence};
+  const save=async(value:Record<string,unknown>)=>{
+    const current=await getRemoteJob(config,jobId,fence),j=current.job;
+    if(j.status!=="RUNNING"||j.lease_owner!==config.workerId||j.stage!==stage)return;
+    const latest=obj(j.checkpoint),items=(Array.isArray(latest.execution_history)?latest.execution_history:[]).map(obj).filter(x=>x.operation_id!==requestId);
+    const history=[...items,value].slice(-32);
+    await checkpointRemote(config,jobId,fence,{stage,status:"RUNNING",checkpoint:{execution_history:history}});
+  };
+  await save(entry);
+  try{
+    const result=await runV3Operation(config,input),json=JSON.stringify(result)??"null",stored=Buffer.byteLength(json)<=16*1024?result:{status:obj(result).status??null,artifact_sha256:obj(result).artifact_sha256??null,reason:obj(result).reason??"RESULT_IN_ARTIFACT"};
+    await save({...entry,status:"COMPLETED",result:stored});return result;
+  }catch(error){
+    const code=error instanceof Error&&/^(BBC|MUSE|COORDINATOR|YOUTUBE)_[A-Z0-9_]{1,150}$/.test(error.message)?error.message:"BBC_V3_OPERATION_FAILED_RECONCILE";
+    try{await save({...entry,status:"FAILED",error_code:code});}catch{}
+    throw error;
+  }
+}
+const ID_SAFE=(value:string)=>/^[A-Za-z0-9][A-Za-z0-9._:-]{0,159}$/.test(value);
 async function runV3Operation(config:RemoteConfig,input:V3Input){
   const {jobId,fence,op}=input, remote=await getRemoteJob(config,jobId,fence), job=remote.job, cp=obj(job.checkpoint), hashes=obj(cp.hashes);
   const stage=String(job.stage),video=bbcVideoId(String(job.job_key));
   if(job.status!=="RUNNING"||job.lease_owner!==config.workerId||!video||job.workflow_id!=="bbc-pipeline-v1")throw Error("BBC_V3_ACTIVE_JOB_REQUIRED");
   const allowed:Record<V3Operation,string[]>={
     "source-probe":["DISCOVERY","DOWNLOAD"],"publisher-plan":["TRANSCRIPTION"],"publisher-sample":["TRANSCRIPTION"],"publisher-accept":["TRANSCRIPTION"],"publisher-fallback":["TRANSCRIPTION","SUBTITLE_GENERATION","SUBTITLE_REVIEW"],
-    preflight:["DOWNLOAD"],captions:["DOWNLOAD","TRANSCRIPTION"],"full-window":["TRANSCRIPTION"],"full-summary":["TRANSCRIPTION"],targeted:["TRANSCRIPTION","SUBTITLE_REVIEW"],
+    preflight:["DOWNLOAD"],captions:["DOWNLOAD","TRANSCRIPTION"],"full-window":["TRANSCRIPTION"],"full-summary":["TRANSCRIPTION"],targeted:["TRANSCRIPTION","SUBTITLE_REVIEW"],correct:["TRANSCRIPTION"],revalidate:["TRANSCRIPTION"],
     compare:["SUBTITLE_REVIEW"],freeze:["SUBTITLE_REVIEW"],"final-preflight":["CONTENT_VALIDATION","LOCAL_PUBLICATION","FIREBASE_SYNCHRONIZATION"],
     rewind:["LEARNING_CONTENT_GENERATION","CONTENT_VALIDATION","NATIVE_VALIDATION","LOCAL_PUBLICATION","FIREBASE_SYNCHRONIZATION"]};
   if(!allowed[op].includes(stage))throw Error("BBC_V3_STAGE_REQUIRED");
@@ -65,18 +111,17 @@ async function runV3Operation(config:RemoteConfig,input:V3Input){
   if(!Number.isSafeInteger(limits.artifact_bytes)||limits.artifact_bytes<=0||!Number.isSafeInteger(limits.media_bytes)||!Number.isSafeInteger(limits.small_bytes)||!Number.isSafeInteger(limits.title_chars))throw Error("BBC_V3_COORDINATOR_UPDATE_REQUIRED");
   if(op!=="preflight"&&op!=="source-probe"&&cp.quality_pipeline_version!==3)throw Error("BBC_V3_PREFLIGHT_REQUIRED");
   const root=resolveBbcArtifactRoot(),scratch=join(root,"quality-v3",randomUUID());
-  // Renew throughout bounded local work; failed heartbeat cancels subprocess and prevents uploads.
-  const controller=new AbortController();let renewing:Promise<unknown>|undefined,heartbeatError:unknown;
-  await renewRemote(config,jobId,fence);
-  const heartbeat=setInterval(()=>{if(!renewing&&!heartbeatError)renewing=renewRemote(config,jobId,fence).catch(e=>{heartbeatError=e;controller.abort();}).finally(()=>{renewing=undefined;});},45_000);
-  const checkLease=async()=>{if(renewing)await renewing;if(heartbeatError)throw Error("BBC_V3_HEARTBEAT_FAILED");await renewRemote(config,jobId,fence);};
+  // The shared runtime owns bounded renewal/retry; lease loss aborts subprocesses before writes.
+  const leaseHeartbeat=startLeaseHeartbeat(config,jobId,fence);
+  const checkLease=leaseHeartbeat.check;
   try{
+    await checkLease();
     if(op==="source-probe"){
       mkdirSync(scratch,{recursive:true,mode:0o700});
       const request=join(scratch,"source-request.json"),out=join(scratch,"source-result.json");
       writeFileSync(request,JSON.stringify({op,video_id:video,scratch}),{flag:"wx",mode:0o600});
       const env={...process.env};for(const k of Object.keys(env))if(/TOKEN|SECRET|PASSWORD|CREDENTIAL|FIREBASE|AUTHORIZATION|API_KEY/i.test(k))delete env[k];
-      await exec(process.env.PYTHON_PATH??(process.platform==="win32"?"python":"python3"),[fileURLToPath(new URL("../../scripts/bbc-quality-v3.py",import.meta.url)),request,out],{env,signal:controller.signal,timeout:90_000,maxBuffer:1024*1024,windowsHide:true});
+      await exec(process.env.PYTHON_PATH??(process.platform==="win32"?"python":"python3"),[fileURLToPath(new URL("../../scripts/bbc-quality-v3.py",import.meta.url)),request,out],{env,signal:leaseHeartbeat.signal,timeout:90_000,maxBuffer:1024*1024,windowsHide:true});
       const data=readJson(out);
       if(data.video_id!==video)throw Error("YOUTUBE_SOURCE_ID_MISMATCH");
       if(data.status==="READY"&&(!YOUTUBE_CHANNELS.some(c=>c.enabled&&c.id===data.channel_id)||(cp.source_channel_id&&cp.source_channel_id!==data.channel_id))){
@@ -127,7 +172,7 @@ async function runV3Operation(config:RemoteConfig,input:V3Input){
       // Do not pass worker/admin/Firebase credentials to external subprocesses.
       const env={...process.env};
       for(const k of Object.keys(env))if(/TOKEN|SECRET|PASSWORD|CREDENTIAL|FIREBASE|AUTHORIZATION|API_KEY/i.test(k))delete env[k];
-      await exec(process.env.PYTHON_PATH??(process.platform==="win32"?"python":"python3"),[fileURLToPath(new URL("../../scripts/bbc-quality-v3.py",import.meta.url)),request,out],{env,signal:controller.signal,timeout:260_000,maxBuffer:1024*1024,windowsHide:true});
+      await exec(process.env.PYTHON_PATH??(process.platform==="win32"?"python":"python3"),[fileURLToPath(new URL("../../scripts/bbc-quality-v3.py",import.meta.url)),request,out],{env,signal:leaseHeartbeat.signal,timeout:260_000,maxBuffer:1024*1024,windowsHide:true});
       await checkLease();return {path:out,data:readJson(out)};
     };
     mkdirSync(scratch,{recursive:true,mode:0o700});
@@ -224,6 +269,7 @@ async function runV3Operation(config:RemoteConfig,input:V3Input){
       }
       const sha=await record("v3_publisher_review",review.p,existing.sha,"bbc-publisher-review-v1");
       const gate={status:"ACCEPTED",media_sha256:mediaHash,caption_sha256:caption.sha,plan_sha256:existing.sha,review_sha256:sha,duration_ms:existing.data.duration_ms,samples};
+      await checkLease();
       await submitReceiptRemote(config,jobId,fence,{receiptType:"publisher_caption_review",receiptSha256:hashCanonical(gate),dependencyHash:mediaHash,validatorVersion:"bbc-publisher-caption-v1",payload:gate});
       await checkpoint({v3_transcript_path:"PUBLISHER",v3_publisher_gate:gate});
       return {...gate,transcript_path:"PUBLISHER"};
@@ -246,6 +292,32 @@ async function runV3Operation(config:RemoteConfig,input:V3Input){
       const sha=await record("asr_candidate",r.path,mediaHash,r.data.schema);
       await checkpoint({v3_transcript_path:"ASR",v3_full_asr:{sha256:sha,media_sha256:mediaHash,duration_ms:r.data.duration_ms,windows:r.data.windows,decoded_coverage:"full"}});
       return {status:"SAVED",artifact_sha256:sha,window_count:r.data.windows.length,segments:r.data.segments.length,decoded_coverage:"full"};
+    }
+    if(op==="correct"){
+      const current=obj(cp.v3_full_asr),correctionFile=await checked(input.correctionPath),savedCorrection=obj(cp.v3_transcript_correction);
+      if(savedCorrection.sha256===correctionFile.sha&&savedCorrection.revised_sha256===current.sha256&&registered(correctionFile.sha,"transcript_correction")&&registered(String(current.sha256),"asr_candidate"))
+        return {status:"CORRECTED_REQUIRES_REVIEW",reused:true,original_artifact_sha256:savedCorrection.original_sha256,correction_artifact_sha256:correctionFile.sha,transcript_artifact_sha256:current.sha256,corrections:savedCorrection.correction_count,segments:savedCorrection.segment_count};
+      const originalSha=requireHash(current.sha256);
+      if(cp.v3_transcript_path!=="ASR"||current.media_sha256!==mediaHash||current.decoded_coverage!=="full"||!registered(originalSha,"asr_candidate"))throw Error("BBC_ASR_CANDIDATE_REQUIRED");
+      const original=readJson(await getPath(originalSha)),corrections=readJson(correctionFile.p);
+      const revised=applyTranscriptCorrections(original,corrections,originalSha),path=join(scratch,"corrected-transcript.json");
+      writeFileSync(path,JSON.stringify(revised),{flag:"wx",mode:0o600});
+      const correctionSha=await record("transcript_correction",correctionFile.p,originalSha,"bbc-transcript-corrections-v1");
+      const revisedSha=await record("asr_candidate",path,mediaHash,"bbc-full-asr-corrected-v1");
+      await checkpoint({v3_original_asr_candidate:{sha256:originalSha,media_sha256:mediaHash},v3_transcript_correction:{sha256:correctionSha,original_sha256:originalSha,revised_sha256:revisedSha,correction_count:corrections.corrections.length,segment_count:revised.segments.length},v3_full_asr:{...current,sha256:revisedSha,media_sha256:mediaHash,correction_sha256:correctionSha}});
+      return {status:"CORRECTED_REQUIRES_REVIEW",original_artifact_sha256:originalSha,correction_artifact_sha256:correctionSha,transcript_artifact_sha256:revisedSha,corrections:corrections.corrections.length,segments:revised.segments.length};
+    }
+    if(op==="revalidate"){
+      const current=obj(cp.v3_full_asr),transcript=requireHash(current.sha256);
+      if(cp.v3_transcript_path!=="ASR"||current.media_sha256!==mediaHash||current.decoded_coverage!=="full"||!registered(transcript,"asr_candidate"))throw Error("BBC_ASR_CANDIDATE_REQUIRED");
+      const candidate=readJson(await getPath(transcript)),reviewFile=await checked(input.decisionPath),review=readJson(reviewFile.p),reviewHashes={media:mediaHash,transcript};
+      if(review.schema!=="muse-semantic-review-v1"||review.kind!=="asr"||hashCanonical(review.hashes)!==hashCanonical(reviewHashes)||typeof review.context_review!=="string"||review.context_review.trim().length<12||!Array.isArray(review.rows)||review.rows.length!==candidate.segments.length||!candidate.segments.length)throw Error("BBC_ASR_REVIEW_INCOMPLETE");
+      const rows=new Map<string,Record<string,any>>();
+      for(const row0 of review.rows){const row=obj(row0);if(typeof row.id!=="string"||rows.has(row.id)||row.disposition!=="accepted"||typeof row.rationale!=="string"||row.rationale.trim().length<12)throw Error("BBC_ASR_REVIEW_BLOCKED");rows.set(row.id,row);}
+      for(const [i,segment] of candidate.segments.entries()){const row=rows.get(`segment:${i}`);if(!row||row.sha256!==hashCanonical(segment))throw Error("BBC_ASR_REVIEW_DEPENDENCY_MISMATCH");}
+      const reviewSha=await record("muse_asr_review",reviewFile.p,transcript,"muse-semantic-review-v1"),payload={ok:true,decoded_coverage:"full",review_scope:"agent_semantic_attestation",reviewed_count:candidate.segments.length,media_sha256:mediaHash,transcript_sha256:transcript,review_sha256:reviewSha};
+      await checkLease();const receipt=await submitReceiptRemote(config,jobId,fence,{receiptType:"asr_review",receiptSha256:hashCanonical(payload),dependencyHash:mediaHash,validatorVersion:"bbc-v3-asr-review-v1",payload});
+      return {status:"REVALIDATED",transcript_sha256:transcript,review_sha256:reviewSha,reviewed_count:candidate.segments.length,receipt};
     }
     if(op==="targeted"){
       if(!input.issueId||input.issueId.length>100||!Number.isInteger(input.startMs)||!Number.isInteger(input.endMs)||input.startMs!<0||input.endMs!<=input.startMs!||input.endMs!-input.startMs!>60_000)throw Error("BBC_V3_TARGET_FIELDS_REQUIRED");
@@ -291,10 +363,11 @@ async function runV3Operation(config:RemoteConfig,input:V3Input){
       await record("bilingual_srt",sub.p,mediaHash,"bilingual-srt-v1");
       const sha=await record("v3_subtitle_decision",decision.p,sub.sha,"bbc-quality-policy-v2");
       const payload={quality_pipeline_version:3,decision:"SEMANTIC_ACCEPTED",media_sha256:mediaHash,subtitle_sha256:sub.sha,comparison_sha256:comparison.sha,decision_sha256:sha,...(publisher?{transcript_path:"PUBLISHER",publisher_gate_sha256:hashCanonical(gate)}:{})};
+      await checkLease();
       const receipt=await submitReceiptRemote(config,jobId,fence,{receiptType:"subtitle_review",receiptSha256:hashCanonical(payload),dependencyHash:sub.sha,validatorVersion:"bbc-quality-v3",payload});
       await checkpoint({hashes:{media:mediaHash,subtitle:sub.sha,learning_content:null},v3_freeze:payload,v3_final_preflight:null});
       return {status:"FROZEN",...payload,receipt};
     }
     throw Error("BBC_V3_OPERATION_INVALID");
-  }finally{clearInterval(heartbeat);if(renewing)await renewing;rmSync(scratch,{recursive:true,force:true});}
+  }finally{await leaseHeartbeat.stop();rmSync(scratch,{recursive:true,force:true});}
 }

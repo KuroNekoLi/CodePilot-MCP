@@ -9,7 +9,7 @@ import { Worker } from "node:worker_threads";
 import test from "node:test";
 import { BBC_COORDINATOR_WORKFLOW } from "./bbc-client.js";
 import {
-  authenticateWorker, claimNextJob, createJobs, exportProgressCsv, getBbcWorkerToolCapabilities, hashCanonical, issueWorker, listJobArtifacts, releaseLease, getBbcWorkerPool, assertBbcAgentSlot, listWorkflowJobPage,
+  authenticateWorker, claimNextJob, createJobs, exportProgressCsv, getBbcWorkerToolCapabilities, hashCanonical, issueWorker, listJobArtifacts, releaseLease, renewLease, getBbcWorkerPool, assertBbcAgentSlot, listWorkflowJobPage,
   getCoordinatorMaintenance, getJob, openCoordinatorDatabase, deriveV3PublicationQualityReceipt, preparePublication, registerArtifact, claimPublication, finishPublication,
   registerWorkflow, reportCheckpoint, revokeWorker, setCoordinatorMaintenance, submitQualityReceipt, failPublication, type WorkerIdentity,
 } from "./store.js";
@@ -91,12 +91,38 @@ test("expired lease is recovered using coordinator time and rejects the stale wo
   }finally{f.close();}
 });
 
+test("heartbeat without an explicit TTL preserves the claimed lease duration",()=>{
+  const f=fixture();try{
+    issueWorker(f.db,worker("lease-owner"),NOW);
+    createJobs(f.db,WORKFLOW.workflow_id,[{job_key:"lease-duration",title:"Lease duration",stage:"SUBTITLE_REVIEW"}],NOW);
+    const job=claimNextJob(f.db,"lease-owner",WORKFLOW.workflow_id,3_600_000,NOW)!;
+    const lease={worker_id:"lease-owner",fencing_token:job.fencing_token};
+    assert.equal(job.lease_until_ms,NOW+3_600_000);
+    assert.equal(renewLease(f.db,job.job_id,lease,undefined,NOW+45_000).lease_until_ms,NOW+3_600_000+45_000);
+    assert.equal(renewLease(f.db,job.job_id,lease,120_000,NOW+90_000).lease_until_ms,NOW+90_000+3_600_000);
+    assert.equal(renewLease(f.db,job.job_id,lease,undefined,NOW+135_000).lease_until_ms,NOW+135_000+3_600_000);
+  }finally{f.close();}
+});
+
 test("capability routing waits for the platform that can run a required validation",()=>{
   const f=fixture();try{
     issueWorker(f.db,worker("windows",["workflow.other-workflow","asr.cpu"]),NOW);issueWorker(f.db,worker("mac",["elp.native.validate"]),NOW);
     createJobs(f.db,WORKFLOW.workflow_id,[{job_key:"bbc-video-003",title:"BBC video",stage:"NATIVE_VALIDATION"}],NOW);
     assert.equal(claimNextJob(f.db,"windows",WORKFLOW.workflow_id,30_000,NOW),null);
     const job=claimNextJob(f.db,"mac",WORKFLOW.workflow_id,30_000,NOW);assert.equal(job?.lease_owner,"mac");
+  }finally{f.close();}
+});
+
+test("V5 capability routing selects an artifact-capable semantic Worker for a saved ASR transcript",()=>{
+  const f=fixture();try{
+    registerWorkflow(f.db,BBC_COORDINATOR_WORKFLOW,NOW);
+    issueWorker(f.db,worker("cloud-transcriber",["bbc.pipeline","artifact.read","artifact.write","asr.semantic_review"]),NOW);
+    issueWorker(f.db,worker("cloud-limited",["bbc.pipeline","artifact.read","artifact.write","subtitle.translate"]),NOW);
+    const media="a".repeat(64),transcript="b".repeat(64);
+    createJobs(f.db,BBC_COORDINATOR_WORKFLOW.workflow_id,[{job_key:"semantic-stage-1",title:"Saved ASR",stage:"TRANSCRIPTION",checkpoint:{quality_pipeline_version:3,v3_transcript_path:"ASR",v3_full_asr:{sha256:transcript,media_sha256:media,decoded_coverage:"full"},hashes:{media}}}],NOW);
+    assert.equal(claimNextJob(f.db,"cloud-limited",BBC_COORDINATOR_WORKFLOW.workflow_id,30_000,NOW,undefined,1,undefined,undefined,false,["TRANSCRIPTION"],false,true),null);
+    const claimed=claimNextJob(f.db,"cloud-transcriber",BBC_COORDINATOR_WORKFLOW.workflow_id,30_000,NOW,undefined,1,undefined,undefined,false,["TRANSCRIPTION"],false,true);
+    assert.equal(claimed?.stage,"TRANSCRIPTION");
   }finally{f.close();}
 });
 
@@ -328,6 +354,22 @@ test("five parallel agent slots on one BBC Worker claim distinct jobs; duplicate
   }finally{f.close();}
 });
 
+test("today-only task pagination counts only eligible Taipei-day jobs and closes empty pages",()=>{
+  const f=fixture();try{
+    const now=Date.now(),flow=BBC_COORDINATOR_WORKFLOW.workflow_id;
+    registerWorkflow(f.db,BBC_COORDINATOR_WORKFLOW,now);
+    createJobs(f.db,flow,[
+      {job_key:"TodayJob001",title:"Today",checkpoint:{source_channel_id:"UC16niRr50-MSBwiO3YDb3RA",published_at:new Date(now).toISOString()}},
+      {job_key:"OldJob00001",title:"Old",checkpoint:{source_channel_id:"UC16niRr50-MSBwiO3YDb3RA",published_at:new Date(now-86_400_000).toISOString()}},
+      {job_key:"Unknown0001",title:"Unknown"},
+    ],now);
+    const page=listWorkflowJobPage(f.db,{workflow_id:flow,limit:1,offset:0,today_only:true});
+    assert.deepEqual(page.jobs.map(job=>job.job_key),["TodayJob001"]);assert.equal(page.summary.matching_count,1);assert.equal(page.next_offset,null);
+    const empty=listWorkflowJobPage(f.db,{workflow_id:flow,limit:1,offset:0,today_only:true,status:"COMPLETED"});
+    assert.equal(empty.jobs.length,0);assert.equal(empty.next_offset,null);
+  }finally{f.close();}
+});
+
 for(const stage of ["DOWNLOAD","TRANSCRIPTION","FIREBASE_SYNCHRONIZATION"]){
   test(`all five BBC slots may claim ${stage}; expiration frees capacity`,async()=>{
     const f=fixture();try{
@@ -426,7 +468,10 @@ test("V3 adoption is sticky, requires early evidence, full window coverage, exac
   advance();claim();assert.equal(job.stage,"TRANSCRIPTION");
   artifact("v3_full_asr_window",win,media);artifact("asr_candidate",sum,media);receipt("asr_review",media,{ok:true});
   assert.throws(()=>advance(),/COORDINATOR_V3_FULL_ASR_REQUIRED/);
-  patch({v3_full_asr:{sha256:sum,media_sha256:media,duration_ms:2000,decoded_coverage:"full",windows:[{window_index:0,start_ms:0,end_ms:2000,decoded_ms:2000,sha256:win}]}});
+  const corrected="9".repeat(64),correction="8".repeat(64);artifact("asr_candidate",corrected,media);artifact("transcript_correction",correction,sum);
+  patch({v3_original_asr_candidate:{sha256:sum},v3_transcript_correction:{sha256:correction,original_sha256:sum,revised_sha256:corrected},v3_full_asr:{sha256:corrected,media_sha256:media,duration_ms:2000,decoded_coverage:"full",windows:[{window_index:0,start_ms:0,end_ms:2000,decoded_ms:2000,sha256:win}]}});
+  assert.throws(()=>advance(),/COORDINATOR_V3_CORRECTED_ASR_REVIEW_REQUIRED/);
+  const asrReview="7".repeat(64);artifact("muse_asr_review",asrReview,corrected);receipt("asr_review",media,{ok:true,transcript_sha256:corrected,review_sha256:asrReview});
   advance();claim();assert.equal(job.stage,"SUBTITLE_GENERATION");
   artifact("bilingual_srt_candidate",sub,media);receipt("translation_review",sub,{ok:true});advance({hashes:{media,subtitle:sub}});claim();
   assert.equal(job.stage,"SUBTITLE_REVIEW");

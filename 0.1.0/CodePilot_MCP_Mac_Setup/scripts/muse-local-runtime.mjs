@@ -3,6 +3,7 @@ import {createHash} from "node:crypto";
 import {existsSync,readFileSync,lstatSync} from "node:fs";
 import {join,isAbsolute} from "node:path";
 import {fileURLToPath,pathToFileURL} from "node:url";
+import {setTimeout as delay} from "node:timers/promises";
 import {loadConfig,platformPaths,runtimeEnvironment,secretCommand} from "./codepilot.mjs";
 
 const fail=code=>{throw Error(code);};
@@ -26,6 +27,23 @@ export function relayArgs(config,platform=process.platform){
   validateLocalConfig(config,platform);
   if(!config.relay)fail("MUSE_LOCAL_RELAY_NOT_CONFIGURED");
   return ["-F",platform==="win32"?"NUL":"/dev/null","-N","-T","-i",config.relay.identityFile,"-o","BatchMode=yes","-o","IdentitiesOnly=yes","-o","StrictHostKeyChecking=yes","-o","ExitOnForwardFailure=yes","-o","ServerAliveInterval=20","-o","ServerAliveCountMax=3","-R","127.0.0.1:"+config.relay.remotePort+":127.0.0.1:"+config.port,config.relay.target];
+}
+export async function superviseRelay({spawnChild=spawn,args,platform=process.platform,wait=delay,stopped=()=>false,log=()=>{},onChild=()=>{}}){
+  let backoff=1000;
+  while(!stopped()){
+    let child;
+    try{child=spawnChild(platform==="win32"?"ssh.exe":"/usr/bin/ssh",args,{windowsHide:true,stdio:"ignore"});}
+    catch{child=undefined;}
+    if(child){
+      onChild(child);
+      await new Promise(resolve=>{let done=false;const finish=value=>{if(done)return;done=true;resolve(value);};child.once("error",()=>finish("error"));child.once("exit",code=>finish(code??"exit"));});
+      onChild(undefined);
+      if(stopped())break;
+      log("MUSE_LOCAL_RELAY_RECONNECT");
+    }
+    if(stopped())break;
+    await wait(backoff);backoff=Math.min(backoff*2,30000);
+  }
 }
 function loadLocal(paths){
   const file=join(paths.configDir,"muse-local-runtime.json");
@@ -75,9 +93,7 @@ export async function main(args=process.argv.slice(2)){
   console.log(JSON.stringify({status:"LOCAL_GATEWAY_READY",port:config.port,worker_id:config.workerId,profile:"local-runtime",relay_configured:Boolean(config.relay)}));
   if(config.relay){
     if(!existsSync(config.relay.identityFile)){stop();fail("MUSE_LOCAL_RELAY_IDENTITY_MISSING");}
-    relay=spawn(process.platform==="win32"?"ssh.exe":"/usr/bin/ssh",relayArgs(config),{windowsHide:true,stdio:"ignore"});
-    const exited=()=>{if(!stopping){console.error("MUSE_LOCAL_RELAY_EXIT");process.exitCode=1;stop();}};
-    relay.once("error",exited);relay.once("exit",exited);
+    void superviseRelay({args:relayArgs(config),stopped:()=>stopping,log:code=>console.error(code),onChild:child=>{relay=child;}});
   }
 }
 if(process.argv[1]&&pathToFileURL(process.argv[1]).href===import.meta.url)main().catch(e=>{console.error(/^MUSE_[A-Z0-9_]+$/.test(e?.message??"")?e.message:"MUSE_LOCAL_RUNTIME_FAILED");process.exitCode=1;});

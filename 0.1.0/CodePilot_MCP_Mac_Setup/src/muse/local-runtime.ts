@@ -5,7 +5,7 @@ import {join, relative, isAbsolute, sep} from "node:path";
 import {fileURLToPath} from "node:url";
 import {bbcVideoId} from "../coordinator/job-key.js";
 import {isYoutubeDiscoveryInRange,resolveYoutubeDateRange} from "../coordinator/bbc-retention.js";
-import {getRemoteJob,listArtifactsRemote,downloadArtifactRemote,uploadArtifactRemote,resolveBbcArtifactRoot,renewRemote,checkpointRemote,submitReceiptRemote,listQualityReceiptsRemote,hashCanonical,preparePublicationRemote,type RemoteConfig} from "../coordinator/bbc-client.js";
+import {getRemoteJob,listArtifactsRemote,downloadArtifactRemote,uploadArtifactRemote,resolveBbcArtifactRoot,startLeaseHeartbeat,checkpointRemote,submitReceiptRemote,listQualityReceiptsRemote,hashCanonical,preparePublicationRemote,type RemoteConfig} from "../coordinator/bbc-client.js";
 import {runBbcQualityV3} from "../workflows/bbc-quality-v3.js";
 import {checkReview} from "./completion.js";
 
@@ -33,11 +33,8 @@ async function jobFor(config:RemoteConfig,a:LocalLease,stage:string){
   return {job,cp:assertLocalJob(job,config.workerId,stage)};
 }
 async function withLease<T>(config:RemoteConfig,a:LocalLease,fn:(signal:AbortSignal,check:()=>Promise<void>)=>Promise<T>){
-  await renewRemote(config,a.job_id,a.fencing_token);
-  const controller=new AbortController();let renewal:Promise<unknown>|undefined,lost=false;
-  const check=async()=>{if(renewal)await renewal;if(lost)throw Error("MUSE_LOCAL_LEASE_LOST");await renewRemote(config,a.job_id,a.fencing_token);};
-  const timer=setInterval(()=>{if(!renewal&&!lost)renewal=renewRemote(config,a.job_id,a.fencing_token).catch(()=>{lost=true;controller.abort();}).finally(()=>{renewal=undefined;});},45_000);
-  try{return await fn(controller.signal,check);}finally{clearInterval(timer);if(renewal)await renewal;}
+  const heartbeat=startLeaseHeartbeat(config,a.job_id,a.fencing_token);
+  try{await heartbeat.check();return await fn(heartbeat.signal,heartbeat.check);}finally{await heartbeat.stop();}
 }
 async function registered(config:RemoteConfig,a:LocalLease,hash:string,type:string,dependency?:string,max=256*1024*1024){
   const refs=(await listArtifactsRemote(config,a.job_id,a.fencing_token)).artifacts;
