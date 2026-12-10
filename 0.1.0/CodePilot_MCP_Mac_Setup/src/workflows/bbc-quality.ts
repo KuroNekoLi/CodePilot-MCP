@@ -1,5 +1,8 @@
 import { createHash } from "node:crypto";
-import { execFileSync } from "node:child_process";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+const exec=promisify(execFile);
+function safeEnvironment(){const env={...process.env};for(const key of Object.keys(env))if(/TOKEN|SECRET|PASSWORD|CREDENTIAL|FIREBASE|AUTHORIZATION|API_KEY/i.test(key))delete env[key];return env;}
 import { lstatSync, readFileSync, realpathSync, mkdtempSync, copyFileSync, constants, rmSync } from "node:fs";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -120,11 +123,11 @@ export async function validateBbcArtifacts(input: { video_id: string; media_path
   if (!input.media_path || !input.subtitle_path || !input.learning_content_path) throw new Error("BBC_ARTIFACT_PATHS_INCOMPLETE");
   const mediaPath = assertBbcLibraryPath(input.media_path,input.library_root), subtitlePath = assertBbcLibraryPath(input.subtitle_path,input.library_root), learningPath = assertBbcLibraryPath(input.learning_content_path,input.library_root);
   for (const path of [mediaPath, subtitlePath, learningPath]) if (!basename(path).includes(`[${input.video_id}]`)) throw new Error("BBC_VIDEO_ID_PATH_MISMATCH");
-  const formatRaw = execFileSync(process.env.FFPROBE_PATH ?? "ffprobe", ["-v", "error", "-show_entries", "format=duration,format_name", "-show_entries", "stream=codec_type", "-of", "json", mediaPath], { encoding: "utf8", timeout: 60_000, maxBuffer: 1024 * 1024, windowsHide: true });
+  const {stdout:formatRaw} = await exec(process.env.FFPROBE_PATH ?? "ffprobe", ["-v", "error", "-show_entries", "format=duration,format_name", "-show_entries", "stream=codec_type", "-of", "json", mediaPath], { env:safeEnvironment(),encoding: "utf8", timeout: 60_000, maxBuffer: 1024 * 1024, windowsHide: true });
   const probe = JSON.parse(formatRaw) as { format?: { duration?: string; format_name?: string }; streams?: Array<{codec_type?: string}> };
   const durationMs = Math.round(Number(probe.format?.duration) * 1000);
   if (!Number.isSafeInteger(durationMs) || durationMs < 1000 || durationMs > 6 * 60 * 60 * 1000 || !probe.streams?.some(stream => stream.codec_type === "audio")) throw new Error("BBC_MEDIA_METADATA_INVALID");
-  execFileSync(process.env.FFMPEG_PATH ?? "ffmpeg", ["-v", "error", "-xerror", "-i", mediaPath, "-map", "0:a:0", "-f", "null", "-"], { encoding: "utf8", timeout: 15 * 60_000, maxBuffer: 1024 * 1024, windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
+  await exec(process.env.FFMPEG_PATH ?? "ffmpeg", ["-v", "error", "-xerror", "-i", mediaPath, "-map", "0:a:0", "-f", "null", "-"], { env:safeEnvironment(),encoding: "utf8", timeout: 15 * 60_000, maxBuffer: 1024 * 1024, windowsHide: true });
   const mediaHash = await sha256(mediaPath), subtitleHash = await sha256(subtitlePath);
   const subtitleText = readFileSync(subtitlePath, "utf8");
   const subtitles = validateBbcSrt(subtitleText, durationMs, input.non_english_cues ?? []);
@@ -143,7 +146,7 @@ export async function validateBbcLearningSidecar(srtPath: string, documentPath: 
   if (dirname(srt) !== dirname(document) || basename(srt).replace(/\.srt$/i, "") !== basename(document).replace(/\.learning\.json$/i, "")) throw new Error("BBC_SIDECAR_STEM_MISMATCH");
   const kit = fileURLToPath(new URL("../../skills/learning-content/chatgpt-learning-kit/learning_kit.py", import.meta.url));
   const python=process.env.PYTHON_PATH??(process.platform==="win32"?"python":"python3");
-  const output = execFileSync(python, [kit, "validate", "--srt", srt, "--document", document], { encoding: "utf8", timeout: 120_000, maxBuffer: 2 * 1024 * 1024, windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
+  const {stdout:output} = await exec(python, [kit, "validate", "--srt", srt, "--document", document], { env:safeEnvironment(),encoding: "utf8", timeout: 120_000, maxBuffer: 2 * 1024 * 1024, windowsHide: true });
   const report = JSON.parse(output) as Array<Record<string, unknown>>;
   return { status: "valid", srt_path: srt, learning_content_path: document, srt_sha256: await sha256(srt), learning_content_sha256: await sha256(document), kit_report: report };
 }

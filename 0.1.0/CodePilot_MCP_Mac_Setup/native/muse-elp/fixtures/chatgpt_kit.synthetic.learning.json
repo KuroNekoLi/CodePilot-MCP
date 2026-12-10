@@ -1,0 +1,169 @@
+{
+  "generation": {
+    "analysisProfile": "chatgpt-general-v1",
+    "engineVersion": "codepilot-batch-v1",
+    "generatedAt": "2026-12-02T00:00:00Z",
+    "promptVersion": "learning-prompt-v1"
+  },
+  "items": [
+    {
+      "cefrEstimate": "B2",
+      "details": {
+        "alternatives": [
+          "face criticism"
+        ],
+        "usage": "受到批評。"
+      },
+      "displayText": "come under fire",
+      "explanationZhTw": "合成教材範例。",
+      "generatedExamples": [],
+      "itemId": "0fe32a5a519395a01b206dc1b07fb08319af63bb30f2f950084e5381c814adcd",
+      "key": "come-under-fire",
+      "kind": "expression",
+      "meaningZhTw": "受到批評",
+      "occurrences": [
+        {
+          "end": 28,
+          "matchedText": "come under fire",
+          "sentenceId": "s0",
+          "start": 13
+        }
+      ],
+      "subtype": "idiom"
+    },
+    {
+      "cefrEstimate": "B2",
+      "details": {
+        "collocations": [],
+        "lemma": "fire",
+        "partOfSpeech": "noun",
+        "sense": "criticism",
+        "wordFamily": []
+      },
+      "displayText": "fire",
+      "explanationZhTw": "合成教材範例。",
+      "generatedExamples": [],
+      "itemId": "ec08a688dc57999d97bb0b25389eb98f8baf18452634a4eb6c2fde362e447558",
+      "key": "fire-criticism",
+      "kind": "vocabulary",
+      "meaningZhTw": "批評",
+      "occurrences": [
+        {
+          "end": 28,
+          "matchedText": "fire",
+          "sentenceId": "s0",
+          "start": 24
+        }
+      ],
+      "subtype": "word"
+    },
+    {
+      "cefrEstimate": "B2",
+      "details": {
+        "commonMistakes": [],
+        "rewrite": "Dr. Lee is going to come under fire today.",
+        "rule": "will + 原形動詞",
+        "structure": "主詞 + will + 動詞"
+      },
+      "displayText": "will + verb",
+      "explanationZhTw": "合成教材範例。",
+      "generatedExamples": [],
+      "itemId": "261a6879fb32a51688e3d0d16637e5285e1664c02bef44b83a438ebe2fe58f2f",
+      "key": "will-future",
+      "kind": "grammar",
+      "meaningZhTw": "未來式",
+      "occurrences": [
+        {
+          "end": 17,
+          "matchedText": "will come",
+          "sentenceId": "s0",
+          "start": 8
+        }
+      ],
+      "subtype": "tense"
+    },
+    {
+      "cefrEstimate": "B2",
+      "details": {
+        "mainClause": "Dr. Lee will come under fire today.",
+        "steps": [
+          {
+            "explanationZhTw": "未來式。",
+            "text": "will come"
+          }
+        ]
+      },
+      "displayText": "句型解析",
+      "explanationZhTw": "合成教材範例。",
+      "generatedExamples": [],
+      "itemId": "e8a581eb860da839e174e412af75d8c718106847198cf9ffbf524bc0ea30f8e0",
+      "key": "synthetic-sentence",
+      "kind": "sentenceAnalysis",
+      "meaningZhTw": "句型拆解",
+      "occurrences": [
+        {
+          "end": 35,
+          "matchedText": "Dr. Lee will come under fire today.",
+          "sentenceId": "s0",
+          "start": 0
+        }
+      ],
+      "subtype": "complexSentence"
+    }
+  ],
+  "schemaVersion": 1,
+  "sentences": [
+    {
+      "sentenceId": "s0",
+      "sourceSpans": [
+        {
+          "cueOrdinal": 0,
+          "cueTextHash": "1d391d9aff934c9f55383f208a6dbf7618b6296221d7c76f6204d519175af9f9",
+          "end": 17,
+          "rawEndMs": 3000,
+          "rawStartMs": 1000,
+          "start": 0
+        },
+        {
+          "cueOrdinal": 1,
+          "cueTextHash": "57a42375194382dabf01e7e78aac98143260d63263d60e984e5e3dee8da29c8b",
+          "end": 17,
+          "rawEndMs": 6000,
+          "rawStartMs": 3000,
+          "start": 0
+        }
+      ],
+      "text": "Dr. Lee will come under fire today.",
+      "uncertain": false
+    },
+    {
+      "sentenceId": "s1",
+      "sourceSpans": [
+        {
+          "cueOrdinal": 1,
+          "cueTextHash": "57a42375194382dabf01e7e78aac98143260d63263d60e984e5e3dee8da29c8b",
+          "end": 27,
+          "rawEndMs": 6000,
+          "rawStartMs": 3000,
+          "start": 18
+        }
+      ],
+      "text": "We agree.",
+      "uncertain": false
+    }
+  ],
+  "source": {
+    "chineseAnchorHash": "5187a10f3ce916385dcc3de9e8f0a3969f58e193085b87b76f5d9b0dd4d3fc94",
+    "englishAnchorHash": "1e4947fd92fec58438fab1ad88bbdf01e7de5ba8678639f53c5d1c9445cd576a",
+    "englishContentHash": "71c3e4790532b4e1ac9f55b5cddb1d9043b9464aeef2a2149bfade1a16a610f2",
+    "originalBytesHash": "1d40da4a40cd9fafc02106594042704f9ee31a215732eaa9b311f45ae1f231cd",
+    "sourceLanguage": "en",
+    "targetLanguage": "zh-TW"
+  },
+  "summary": {
+    "estimatedLevel": null,
+    "topics": [
+      "synthetic"
+    ]
+  }
+}

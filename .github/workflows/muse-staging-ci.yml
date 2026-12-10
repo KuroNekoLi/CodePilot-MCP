@@ -1,0 +1,36 @@
+name: Muse staging build and validation
+on:
+  push:
+    branches: [feat/muse-autonomous-worker]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: muse-staging-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: 0.1.0/CodePilot_MCP_Mac_Setup
+        shell: bash
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Verify pinned Linux images and native fixture
+        run: bash scripts/muse-linux-smoke.sh
+      - name: Compile and run existing regression tests
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: 0.1.0/CodePilot_MCP_Mac_Setup/package-lock.json
+      - name: Regression tests
+        run: |
+          npm ci
+          npx --no-install tsc -p tsconfig.json
+          node --test --test-concurrency=1 dist/muse/gateway.test.js dist/coordinator/store.test.js dist/coordinator/server.test.js dist/coordinator/maintenance.test.js dist/coordinator/bbc-client.test.js dist/workflows/bbc-agent-execution.test.js dist/workflows/bbc-quality-v3.test.js dist/workflows/bbc-quality.test.js
+          python3 scripts/bbc-quality-v3.test.py

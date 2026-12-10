@@ -1,0 +1,434 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { execFileSync } from "node:child_process";
+import { createHash, randomBytes } from "node:crypto";
+import { mkdtempSync, rmSync, readFileSync, mkdirSync, writeFileSync, chmodSync } from "node:fs";
+import { setTimeout as delay } from "node:timers/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createServer, request, type Server } from "node:http";
+import { createMuseGateway } from "./gateway.js";
+import { createCoordinatorServer } from "../coordinator/server.js";
+import { openCoordinatorDatabase, registerWorkflow, issueWorker, createJobs, revokeWorker, claimNextJob, registerArtifact, hashCanonical, submitQualityReceipt, reportCheckpoint } from "../coordinator/store.js";
+import { checkReview } from "./completion.js";
+import { validateBbcSrt } from "../workflows/bbc-quality.js";
+import { BBC_COORDINATOR_WORKFLOW } from "../coordinator/bbc-client.js";
+import { ExecutionRegistry } from "./execution.js";
+import { loadSkillBundle, signTicket, verifyTicket } from "./transfer.js";
+import { BBC_CHANNEL_ID } from "../coordinator/bbc-retention.js";
+const hash=(v:string)=>createHash("sha256").update(v).digest("hex");
+const random=()=>randomBytes(32).toString("base64url");
+const host="muse.test";
+async function listen(server:Server){await new Promise<void>(r=>server.listen(0,"127.0.0.1",r));const a=server.address();assert.ok(a&&typeof a!=="string");return "http://127.0.0.1:"+a.port;}
+async function close(server:Server){server.closeAllConnections();await new Promise<void>((resolve,reject)=>server.close(e=>e?reject(e):resolve()));}
+const versions=["2025-11-25","2025-06-18","2025-03-26"];
+function client(base:string,key:string){
+  let serial=0;
+  return async(method:string,params:unknown={},options:{version?:string;auth?:string;origin?:string;host?:string}={})=>{
+    const version=options.version??versions[0]!;
+    const body=JSON.stringify({jsonrpc:"2.0",...(method.startsWith("notifications/")?{}:{id:++serial}),method,params});
+    return new Promise<{status:number;body:any}>((resolve,reject)=>{
+      const req=request(base+"/mcp",{method:"POST",headers:{host:options.host??host,authorization:"Bearer "+(options.auth??key),accept:"application/json, text/event-stream","content-type":"application/json","mcp-protocol-version":version,"content-length":Buffer.byteLength(body),...(options.origin?{origin:options.origin}:{})}},res=>{
+        const chunks:Buffer[]=[];res.on("data",chunk=>chunks.push(Buffer.from(chunk)));
+        res.on("end",()=>{try{const text=Buffer.concat(chunks).toString("utf8");resolve({status:res.statusCode??0,body:text?JSON.parse(text):null});}catch(e){reject(e);}});
+        res.on("error",reject);
+      });
+      req.on("error",reject);req.end(body);
+    });
+  };
+}
+
+test("Muse contract: negotiate all three versions; default read only; deny unknown tools, auth and origins",async()=>{
+  const key=random(),worker=random();
+  const gateway=createMuseGateway({coordinatorBase:"http://127.0.0.1:9",workerId:"muse-test",workerCredential:worker,clientKeySha256:hash(key),allowedHost:host});
+  const base=await listen(gateway);try{
+    const rpc=client(base,key);
+    for(const version of versions){
+      const init=await rpc("initialize",{protocolVersion:version,capabilities:{},clientInfo:{name:"muse-fixture",version:"1"}},{version});
+      assert.equal(init.status,200);assert.equal(init.body.result.protocolVersion,version);assert.equal(typeof init.body.result.capabilities.tools,"object");
+      const notice=await rpc("notifications/initialized",{},{version});assert.equal(notice.status,202);
+      const list=await rpc("tools/list",{},{version});assert.equal(list.status,200);
+      assert.deepEqual(list.body.result.tools.map((t:any)=>t.name).sort(),["yt_task_list","yt_worker_status"]);
+    }
+    assert.equal((await rpc("tools/list",{},{auth:random()})).status,401);
+    assert.equal((await rpc("tools/list",{},{origin:"https://unexpected.test"})).status,403);
+    assert.equal((await rpc("tools/list",{},{host:"other.test"})).status,403);
+    const forbidden=await rpc("tools/call",{name:"computer_shell",arguments:{}});assert.ok(forbidden.body.error||forbidden.body.result.isError);
+    assert.equal((await rpc("resources/list")).status,400);
+    assert.equal((await fetch(base+"/api/v1/admin/jobs",{headers:{host}})).status,404);
+  }finally{await close(gateway);}
+});
+
+test("real Coordinator: today only, independent worker, idempotent claim, distinct slots, wrong fence and revoke",async()=>{
+  const root=mkdtempSync(join(tmpdir(),"muse-gateway-"));
+  const dbPath=join(root,"state.sqlite3"),worker=random(),key=random();
+  const db=openCoordinatorDatabase(dbPath);
+  const now=Date.now(),workflow="bbc-pipeline-v1",workerId="muse-fixture";
+  registerWorkflow(db,{workflow_id:workflow,version:"1.0",stages:[{id:"DISCOVERY"}]});
+  const identity={worker_id:workerId,device_id:"muse-vm",runtime_id:"muse",session_id:"muse-fixture-session",instance_id:"muse-fixture-instance",platform:"linux",capabilities:["bbc.pipeline"]};
+  issueWorker(db,identity,now,worker);
+  const meta=(at:number)=>({source_channel_id:BBC_CHANNEL_ID,published_at:new Date(at).toISOString()});
+  createJobs(db,workflow,[{job_key:"today000001",title:"Today one",checkpoint:meta(now)},{job_key:"today000002",title:"Today two",checkpoint:meta(now)},{job_key:"yday0000001",title:"Yesterday",checkpoint:meta(now-86400000)}],now);
+  db.close();
+  const coordinator=createCoordinatorServer({databasePath:dbPath,artifactDirectory:join(root,"artifacts"),adminToken:random()});
+  const base=await listen(coordinator);
+  const gateway=createMuseGateway({coordinatorBase:base,workerId,workerCredential:worker,clientKeySha256:hash(key),allowedHost:host,enableLeaseWrites:true});
+  const gatewayBase=await listen(gateway);
+  try{
+    const rpc=client(gatewayBase,key);
+    const tool=async(name:string,args:unknown={})=>(await rpc("tools/call",{name,arguments:args})).body.result;
+    const value=async(name:string,args:unknown={})=>{const result=await tool(name,args);assert.equal(result.isError??false,false,JSON.stringify(result));return result.structuredContent;};
+    assert.equal((await value("yt_worker_status")).worker_id,workerId);
+    const list=await value("yt_task_list",{limit:20});assert.equal(list.jobs.length,2);
+    assert.equal((await value("yt_task_claim",{video_id:"yday0000001",agent_slot:1,request_id:"old-video"})).job,null);
+    const args={video_id:"today000001",agent_slot:1,request_id:"claim-one"};
+    const first=(await value("yt_task_claim",args)).job;
+    assert.ok(first?.job_id);assert.equal((await value("yt_task_claim",args)).job.fencing_token,first.fencing_token);
+    const second=(await value("yt_task_claim",{video_id:"today000002",agent_slot:2,request_id:"claim-two"})).job;
+    assert.ok(second?.job_id);assert.notEqual(first.job_id,second.job_id);
+    const access={job_id:first.job_id,agent_slot:1,fencing_token:first.fencing_token};
+    assert.equal((await value("yt_task_get",access)).job.job_id,first.job_id);
+    assert.equal((await tool("yt_task_get",{...access,agent_slot:2})).isError,true);
+    assert.equal((await tool("yt_task_renew",{...access,fencing_token:first.fencing_token+1})).isError,true);
+    assert.equal((await tool("yt_task_renew",access)).isError??false,false);
+    assert.equal((await tool("yt_task_release",access)).isError??false,false);
+    assert.equal((await tool("yt_task_get",access)).isError,true);
+    assert.equal((await tool("yt_task_claim",{...args,request_id:"another",today_only:false})).isError,true);
+    const check=openCoordinatorDatabase(dbPath);revokeWorker(check,workerId);check.close();
+    assert.equal((await tool("yt_worker_status")).isError,true);
+  }finally{await close(gateway);await close(coordinator);rmSync(root,{recursive:true,force:true});}
+});
+
+test("older Coordinator lacks explicit Today-only policy: no mutation is sent",async()=>{
+  const key=random();let writes=0;
+  const old=createServer((req,res)=>{if(req.method!=="GET")writes++;res.writeHead(200,{"content-type":"application/json"});res.end(JSON.stringify({worker_id:"muse-fixture",capabilities:["bbc.pipeline"]}));});
+  const base=await listen(old);
+  const gateway=createMuseGateway({coordinatorBase:base,workerId:"muse-fixture",workerCredential:random(),clientKeySha256:hash(key),allowedHost:host,enableLeaseWrites:true});
+  const gatewayBase=await listen(gateway);
+  try{
+    const rpc=client(gatewayBase,key);
+    const result=(await rpc("tools/call",{name:"yt_task_claim",arguments:{video_id:"today000001",agent_slot:1,request_id:"old-policy"}})).body.result;
+    assert.equal(result.isError,true);assert.equal(result.structuredContent.code,"MUSE_COORDINATOR_UPGRADE_REQUIRED");assert.equal(writes,0);
+  }finally{await close(gateway);await close(old);}
+});
+
+function transferRequest(base:string,url:string,method="GET",body?:Buffer){
+  return new Promise<{status:number;body:Buffer}>((resolve,reject)=>{
+    const req=request(base+new URL(url).pathname,{method,headers:{host,...(body?{"content-length":body.length}:{})}},res=>{
+      const chunks:Buffer[]=[];res.on("data",c=>chunks.push(Buffer.from(c)));res.on("end",()=>resolve({status:res.statusCode??0,body:Buffer.concat(chunks)}));res.on("error",reject);
+    });req.on("error",reject);req.end(body);
+  });
+}
+
+test("skill bundle verifies the pinned Kit and signs short-lived file capabilities",async()=>{
+  const root=process.cwd(),bundle=loadSkillBundle(root);
+  assert.equal(bundle.distribution_version,"1.2");
+  assert.ok(bundle.entries.some(e=>e.name.endsWith("learning-v1.schema.json")));
+  const key=random(),credential=random();
+  const old=createServer((_req,res)=>{res.writeHead(200,{"content-type":"application/json"});res.end(JSON.stringify({worker_id:"muse-fixture",capabilities:["bbc.pipeline"],muse_today_claim_policy:2}));});
+  const upstream=await listen(old);
+  const gateway=createMuseGateway({coordinatorBase:upstream,workerId:"muse-fixture",workerCredential:credential,clientKeySha256:hash(key),allowedHost:host,skillRoot:root});
+  const base=await listen(gateway);
+  try{
+    const rpc=client(base,key);
+    const reply=await rpc("tools/call",{name:"yt_skill_manifest",arguments:{}});
+    assert.equal(reply.body.result.isError??false,false);
+    const manifest=reply.body.result.structuredContent;
+    assert.equal(manifest.version,bundle.version);
+    const entry=manifest.files.find((f:any)=>f.name.endsWith("learning-v1.schema.json"));
+    const file=await transferRequest(base,entry.url);
+    assert.equal(file.status,200);assert.equal(createHash("sha256").update(file.body).digest("hex"),entry.sha256);
+    const path=new URL(entry.url).pathname;
+    const bad=path.slice(0,-3)+(path.slice(-3)==="AAA"?"BBB":"AAA");
+    assert.equal((await transferRequest(base,"https://"+host+bad)).status,403);
+    assert.equal((await transferRequest(base,entry.url,"PUT",Buffer.from("x"))).status,403);
+    const expired=signTicket({kind:"skill",name:entry.name,sha256:entry.sha256,exp:Date.now()-1},credential);
+    assert.throws(()=>verifyTicket(expired,credential),/EXPIRED/);
+  }finally{await close(gateway);await close(old);}
+});
+
+test("artifact upload/download uses real Coordinator SHA, size, stage and fencing checks; recovery and checkpoint remain bounded",async()=>{
+  const root=mkdtempSync(join(tmpdir(),"muse-artifact-"));
+  const dbPath=join(root,"state.sqlite3"),credential=random(),key=random(),now=Date.now(),workerId="muse-fixture";
+  const db=openCoordinatorDatabase(dbPath);
+  registerWorkflow(db,{workflow_id:"bbc-pipeline-v1",version:"1.0",stages:[{id:"DOWNLOAD"},{id:"NATIVE_VALIDATION"}]});
+  issueWorker(db,{worker_id:workerId,device_id:"muse-vm",runtime_id:"muse",session_id:"session",instance_id:"instance",platform:"linux",capabilities:["bbc.pipeline"]},now,credential);
+  const checkpoint={source_channel_id:BBC_CHANNEL_ID,published_at:new Date(now).toISOString()};
+  createJobs(db,"bbc-pipeline-v1",[{job_key:"today000001",title:"Today",checkpoint},{job_key:"today000002",title:"Native",stage:"NATIVE_VALIDATION",checkpoint}],now);
+  db.close();
+  const coordinator=createCoordinatorServer({databasePath:dbPath,artifactDirectory:join(root,"artifacts"),adminToken:random()});
+  const upstream=await listen(coordinator);
+  const gateway=createMuseGateway({coordinatorBase:upstream,workerId,workerCredential:credential,clientKeySha256:hash(key),allowedHost:host,enableLeaseWrites:true,enablePipelineTools:true});
+  const base=await listen(gateway);
+  try{
+    const rpc=client(base,key);
+    const tool=async(name:string,args:unknown={})=>(await rpc("tools/call",{name,arguments:args})).body.result;
+    const value=async(name:string,args:unknown={})=>{const result=await tool(name,args);assert.equal(result.isError??false,false,JSON.stringify(result));return result.structuredContent;};
+    assert.equal((await value("yt_task_claim",{video_id:"today000002",agent_slot:1,request_id:"native-denied"})).job,null);
+    const job=(await value("yt_task_claim",{video_id:"today000001",agent_slot:1,request_id:"claim"})).job;
+    const access={job_id:job.job_id,agent_slot:1,fencing_token:job.fencing_token};
+    const bytes=Buffer.from("test artifact bytes"),sha256=createHash("sha256").update(bytes).digest("hex");
+    const arg={...access,sha256,size_bytes:bytes.length,artifact_type:"media"};
+    const upload=await value("yt_artifact_transfer",{...arg,method:"PUT"});
+    assert.equal((await transferRequest(base,upload.url,"GET")).status,403);
+    assert.equal((await transferRequest(base,upload.url,"PUT",Buffer.from("wrong length"))).status,400);
+    assert.notEqual((await transferRequest(base,upload.url,"PUT",Buffer.alloc(bytes.length,65))).status,201);
+    assert.equal((await transferRequest(base,upload.url,"PUT",bytes)).status,201);
+    assert.equal((await tool("yt_artifact_register",{...arg,artifact_type:"learning_content"})).isError,true);
+    assert.equal((await value("yt_artifact_register",arg)).sha256,sha256);
+    assert.equal((await value("yt_artifact_list",access)).artifacts.length,1);
+    const download=await value("yt_artifact_transfer",{...arg,method:"GET"});
+    const returned=await transferRequest(base,download.url);
+    assert.equal(returned.status,200);assert.deepEqual(returned.body,bytes);
+    assert.equal((await tool("yt_checkpoint",{...access,status:"PENDING",progress:"advance denied"})).isError,true);
+    await value("yt_checkpoint",{...access,status:"REVIEW_REQUIRED",progress:"fixture review"});
+    assert.notEqual((await transferRequest(base,download.url)).status,200);
+    const recovery=(await value("yt_task_recovery_claim",{job_id:job.job_id,expected_status:"REVIEW_REQUIRED",agent_slot:2,request_id:"recover"})).job;
+    assert.ok(recovery.fencing_token>job.fencing_token);
+    assert.equal(recovery.checkpoint.muse_progress,"fixture review");
+  }finally{await close(gateway);await close(coordinator);rmSync(root,{recursive:true,force:true});}
+});
+
+test("native validation tools fail closed if the Coordinator has no configured native engine",async()=>{
+  const key=random();let writes=0;
+  const old=createServer((req,res)=>{if(req.method!=="GET")writes++;res.writeHead(200,{"content-type":"application/json"});res.end(JSON.stringify({worker_id:"muse-fixture",capabilities:["bbc.pipeline"],muse_today_claim_policy:2,muse_native_validation:false}));});
+  const upstream=await listen(old);
+  const gateway=createMuseGateway({coordinatorBase:upstream,workerId:"muse-fixture",workerCredential:random(),clientKeySha256:hash(key),allowedHost:host,enableLeaseWrites:true,enablePipelineTools:true,enableNativeValidation:true,enablePublication:true});
+  const base=await listen(gateway);
+  try{
+    const rpc=client(base,key);
+    const args={job_id:"fixture-job",agent_slot:1,fencing_token:1,request_id:"fixture-run"};
+    const native=(await rpc("tools/call",{name:"yt_native_start",arguments:args})).body.result;
+    assert.equal(native.isError,true);assert.equal(native.structuredContent.code,"MUSE_NATIVE_VALIDATOR_UNAVAILABLE");
+    const pub=(await rpc("tools/call",{name:"yt_publication_prepare",arguments:{...args,manifest_hash:"a".repeat(64)}})).body.result;
+    assert.equal(pub.isError,true);assert.equal(writes,0);
+  }finally{await close(gateway);await close(old);}
+});
+
+const nativeEnv=["MUSE_TEST_NATIVE_BUNDLE","MUSE_TEST_NATIVE_PYTHON","MUSE_TEST_NATIVE_DART","MUSE_TEST_NATIVE_WRAPPER"].map(n=>process.env[n]);
+test("actual Dart VM via Coordinator: exact artifact receipt, no forged receipt, async polling and gated advance",{skip:!nativeEnv.every(Boolean)},async()=>{
+  const [bundle,python,dart,wrapper]=nativeEnv as string[];
+  const root=mkdtempSync(join(tmpdir(),"muse-native-real-")),dbPath=join(root,"state.sqlite3"),artifacts=join(root,"artifacts");
+  const credential=random(),key=random(),now=Date.now(),workerId="muse-fixture";
+  const data=[{type:"media",bytes:Buffer.from("synthetic media identity only; this is not a decode test")},{type:"bilingual_srt",bytes:readFileSync(join(bundle!,"fixtures/synthetic.srt"))},{type:"learning_content",bytes:readFileSync(join(bundle!,"fixtures/chatgpt_kit.synthetic.learning.json"))}].map(a=>({...a,sha:createHash("sha256").update(a.bytes).digest("hex")}));
+  const hashes={media:data[0]!.sha,subtitle:data[1]!.sha,learning_content:data[2]!.sha};
+  const db=openCoordinatorDatabase(dbPath);
+  registerWorkflow(db,{workflow_id:"bbc-pipeline-v1",version:"1.0",stages:[{id:"NATIVE_VALIDATION",completion_receipts:["native_validation"]},{id:"LOCAL_PUBLICATION"}]});
+  issueWorker(db,{worker_id:workerId,device_id:"muse-vm",runtime_id:"muse",session_id:"session",instance_id:"instance",platform:"linux",capabilities:["bbc.pipeline"]},now,credential);
+  createJobs(db,"bbc-pipeline-v1",[{job_key:"today000001",title:"Native synthetic",checkpoint:{source_channel_id:BBC_CHANNEL_ID,published_at:new Date(now).toISOString(),hashes}}],now);
+  const job=claimNextJob(db,workerId,"bbc-pipeline-v1",300000,now,"today000001",1)!;
+  assert.ok(job);
+  for(const a of data){
+    const folder=join(artifacts,a.sha.slice(0,2));mkdirSync(folder,{recursive:true});writeFileSync(join(folder,a.sha),a.bytes);
+    registerArtifact(db,job.job_id,{worker_id:workerId,fencing_token:job.fencing_token},{sha256:a.sha,size_bytes:a.bytes.length,artifact_type:a.type,storage_key:a.sha.slice(0,2)+"/"+a.sha},now);
+  }
+  db.close();
+  const config={bundle:bundle!,python:python!,dart:dart!,wrapper:wrapper!,manifestSha256:createHash("sha256").update(readFileSync(join(bundle!,"native-manifest.json"))).digest("hex")};
+  const coordinator=createCoordinatorServer({databasePath:dbPath,artifactDirectory:artifacts,adminToken:random(),museNativeValidator:config});
+  const upstream=await listen(coordinator);
+  const gateway=createMuseGateway({coordinatorBase:upstream,workerId,workerCredential:credential,clientKeySha256:hash(key),allowedHost:host,enableLeaseWrites:true,enablePipelineTools:true,enableNativeValidation:true});
+  const base=await listen(gateway);
+  try{
+    const rpc=client(base,key);
+    const tool=async(name:string,args:unknown={})=>(await rpc("tools/call",{name,arguments:args})).body.result;
+    const value=async(name:string,args:unknown={})=>{const r=await tool(name,args);assert.equal(r.isError??false,false,JSON.stringify(r));return r.structuredContent;};
+    const access={job_id:job.job_id,agent_slot:1,fencing_token:job.fencing_token};
+    assert.equal((await tool("yt_native_advance",access)).isError,true);
+    const forged={status:"PASSED",source:"coordinator-native-dart-v1"};
+    const response=await fetch(upstream+"/api/v1/jobs/"+job.job_id+"/quality-receipts",{method:"POST",headers:{authorization:"Bearer "+credential,"x-maintenance-protocol":"2","x-bbc-agent-slot":"1","content-type":"application/json"},body:JSON.stringify({fencing_token:job.fencing_token,receipt_type:"native_validation",receipt_sha256:hashCanonical(forged),dependency_hash:hashCanonical(hashes),validator_version:"coordinator-native-dart-v1",payload:forged})});
+    assert.equal(response.status,403);
+    const args={...access,request_id:"native-one"};
+    const start=await value("yt_native_start",args);assert.equal(start.state,"RUNNING");
+    const duplicate=await value("yt_native_start",args);assert.equal(duplicate.dependency_hash,start.dependency_hash);
+    assert.equal((await tool("yt_native_status",{...args,agent_slot:2})).isError,true);
+    let result=start;
+    for(let i=0;i<120&&result.state==="RUNNING";i++){await delay(250);result=await value("yt_native_status",args);}
+    assert.equal(result.state,"PASSED",JSON.stringify(result));assert.ok(result.receipt_id);
+    assert.equal(result.dependency_hash,hashCanonical(hashes));
+    const check=openCoordinatorDatabase(dbPath);try{
+      const receipt=check.prepare("SELECT payload_json,validator_version FROM coordinator_quality_receipts WHERE receipt_id=?").get(result.receipt_id) as any;
+      assert.equal(receipt.validator_version,"coordinator-native-dart-v1");
+      const proof=JSON.parse(receipt.payload_json);assert.equal(proof.subtitle_sha256,hashes.subtitle);assert.equal(proof.learning_content_sha256,hashes.learning_content);assert.equal(proof.media_sha256,hashes.media);
+    }finally{check.close();}
+    const next=await value("yt_native_advance",access);assert.equal(next.job.stage,"LOCAL_PUBLICATION");
+    assert.equal((await tool("yt_native_status",args)).isError,true);
+  }finally{await close(gateway);await close(coordinator);rmSync(root,{recursive:true,force:true});}
+});
+
+test("execution registry is bounded, nonblocking, request-idempotent and scope exclusive",async()=>{
+  const registry=new ExecutionRegistry();
+  let finish!: (v:unknown)=>void;
+  const work=new Promise(resolve=>{finish=resolve;});
+  assert.equal(registry.start("id","job",{"a":1},()=>work).state,"RUNNING");
+  assert.equal(registry.start("id","job",{"a":1},()=>Promise.reject(Error("SHOULD_NOT_EXECUTE"))).state,"RUNNING");
+  assert.throws(()=>registry.start("id","job",{"a":2},()=>work),/CONFLICT/);
+  assert.throws(()=>registry.start("id2","job",{},()=>work),/BUSY/);
+  finish({status:"READY"});await delay(10);
+  assert.deepEqual(registry.status("id"),{state:"FINISHED",result:{status:"READY"}});
+});
+
+test("publisher-only Muse claims do not take ASR or unsupported stages; desktop claims remain compatible",async()=>{
+  const root=mkdtempSync(join(tmpdir(),"muse-routing-")),dbPath=join(root,"state.sqlite3"),now=Date.now(),credential=random(),key=random(),workerId="muse-fixture";
+  const db=openCoordinatorDatabase(dbPath);
+  registerWorkflow(db,{workflow_id:"bbc-pipeline-v1",version:"1.0",stages:[{id:"DISCOVERY"},{id:"CLASSIFICATION"},{id:"TRANSCRIPTION"},{id:"SUBTITLE_GENERATION"}]});
+  issueWorker(db,{worker_id:workerId,device_id:"muse-vm",runtime_id:"muse",session_id:"session",instance_id:"instance",platform:"linux",capabilities:["bbc.pipeline"]},now,credential);
+  issueWorker(db,{worker_id:"desktop-fixture",device_id:"desktop",runtime_id:"codepilot",session_id:"session",instance_id:"instance",platform:"win32",capabilities:["bbc.pipeline"]},now,random());
+  const meta={source_channel_id:BBC_CHANNEL_ID,published_at:new Date(now).toISOString(),quality_pipeline_version:3};
+  const jobs=createJobs(db,"bbc-pipeline-v1",[
+    {job_key:"today000001",title:"Official",stage:"TRANSCRIPTION",checkpoint:{...meta,v3_source_caption:{source_state:"PROVIDED_EN",status:"AVAILABLE"}}},
+    {job_key:"today000002",title:"ASR",stage:"TRANSCRIPTION",checkpoint:{...meta,v3_source_caption:{source_state:"AUTO_EN_ONLY",status:"AVAILABLE"}}},
+    {job_key:"today000003",title:"Fallback",stage:"TRANSCRIPTION",checkpoint:{...meta,v3_source_caption:{source_state:"PROVIDED_EN",status:"AVAILABLE"},v3_publisher_fallback:true,v3_transcript_path:"ASR"}},
+    {job_key:"today000004",title:"Classification",stage:"CLASSIFICATION",checkpoint:meta},
+    {job_key:"today000005",title:"Discovery",stage:"DISCOVERY",checkpoint:meta}
+  ],now);
+  db.close();
+  const coordinator=createCoordinatorServer({databasePath:dbPath,artifactDirectory:join(root,"artifacts"),adminToken:random()});
+  const upstream=await listen(coordinator);
+  const gateway=createMuseGateway({coordinatorBase:upstream,workerId,workerCredential:credential,clientKeySha256:hash(key),allowedHost:host,enableLeaseWrites:true,enablePipelineTools:true,enableExecution:true});
+  const base=await listen(gateway);
+  try{
+    const rpc=client(base,key);
+    const tool=async(name:string,args:unknown={})=>(await rpc("tools/call",{name,arguments:args})).body.result;
+    const value=async(name:string,args:unknown={})=>{const r=await tool(name,args);assert.equal(r.isError??false,false,JSON.stringify(r));return r.structuredContent;};
+    for(const id of ["today000002","today000003","today000004"])assert.equal((await value("yt_task_claim",{video_id:id,agent_slot:1,request_id:id})).job,null);
+    const job=(await value("yt_task_claim",{video_id:"today000001",agent_slot:1,request_id:"publisher"})).job;
+    assert.equal(job.stage,"TRANSCRIPTION");
+    assert.equal((await tool("yt_stage_advance",{job_id:job.job_id,agent_slot:1,fencing_token:job.fencing_token})).isError,true);
+    const disc=(await value("yt_task_claim",{video_id:"today000005",agent_slot:2,request_id:"discovery"})).job;
+    assert.equal((await tool("yt_stage_advance",{job_id:disc.job_id,agent_slot:2,fencing_token:disc.fencing_token})).isError,true);
+    const check=openCoordinatorDatabase(dbPath);
+    try{assert.equal(claimNextJob(check,"desktop-fixture","bbc-pipeline-v1",300000,Date.now(),"today000002")?.job_key,"today000002");}finally{check.close();}
+  }finally{await close(gateway);await close(coordinator);rmSync(root,{recursive:true,force:true});}
+});
+
+test("existing source-probe subprocess through Muse async gateway: fixture official caption and guarded stage advance",{skip:process.platform==="win32"},async()=>{
+  const root=mkdtempSync(join(tmpdir(),"muse-probe-")),dbPath=join(root,"state.sqlite3"),now=Date.now(),credential=random(),key=random(),workerId="muse-fixture";
+  const fixture=join(root,"yt-dlp-fixture"),cache=join(root,"cache");
+  const info={id:"today000001",channel_id:BBC_CHANNEL_ID,live_status:"not_live",availability:"public",subtitles:{en:[{ext:"json3",url:"https://www.youtube.com/api/timedtext?v=today000001&lang=en"}]},automatic_captions:{}};
+  writeFileSync(fixture,"#!/bin/sh\nprintf '%s\\n' '"+JSON.stringify(info)+"'\n");chmodSync(fixture,0o700);
+  const oldTool=process.env.YT_DLP_PATH,oldCache=process.env.BBC_WORKFLOW_ARTIFACT_DIRECTORY;
+  process.env.YT_DLP_PATH=fixture;process.env.BBC_WORKFLOW_ARTIFACT_DIRECTORY=cache;
+  const db=openCoordinatorDatabase(dbPath);
+  registerWorkflow(db,{workflow_id:"bbc-pipeline-v1",version:"1.0",stages:[{id:"DISCOVERY"},{id:"DOWNLOAD"}]});
+  issueWorker(db,{worker_id:workerId,device_id:"muse-vm",runtime_id:"muse",session_id:"session",instance_id:"instance",platform:"linux",capabilities:["bbc.pipeline"]},now,credential);
+  createJobs(db,"bbc-pipeline-v1",[{job_key:"today000001",title:"Probe fixture",checkpoint:{source_channel_id:BBC_CHANNEL_ID,published_at:new Date(now).toISOString()}}],now);db.close();
+  const coordinator=createCoordinatorServer({databasePath:dbPath,artifactDirectory:join(root,"artifacts"),adminToken:random()});
+  const upstream=await listen(coordinator);
+  const gateway=createMuseGateway({coordinatorBase:upstream,workerId,workerCredential:credential,clientKeySha256:hash(key),allowedHost:host,enableLeaseWrites:true,enablePipelineTools:true,enableExecution:true});
+  const base=await listen(gateway);
+  try{
+    const rpc=client(base,key);
+    const tool=async(name:string,args:unknown={})=>(await rpc("tools/call",{name,arguments:args})).body.result;
+    const value=async(name:string,args:unknown={})=>{const r=await tool(name,args);assert.equal(r.isError??false,false,JSON.stringify(r));return r.structuredContent;};
+    const job=(await value("yt_task_claim",{video_id:"today000001",agent_slot:1,request_id:"probe-claim"})).job;
+    const access={job_id:job.job_id,agent_slot:1,fencing_token:job.fencing_token};
+    assert.equal((await tool("yt_stage_advance",access)).isError,true);
+    const args={...access,request_id:"probe-run"};
+    assert.equal((await value("yt_quality_start",{...args,operation:"source-probe"})).state,"RUNNING");
+    let run=await value("yt_quality_status",args);
+    for(let i=0;i<100&&run.state==="RUNNING";i++){await delay(100);run=await value("yt_quality_status",args);}
+    assert.equal(run.state,"FINISHED",JSON.stringify(run));assert.equal(run.result.status,"READY");assert.equal(run.result.source_state,"PROVIDED_EN");
+    const refreshed=(await value("yt_task_get",access)).job;
+    assert.equal(refreshed.checkpoint.v3_caption_hint.source_state,"PROVIDED_EN");
+    assert.equal((await value("yt_stage_advance",access)).job.stage,"DOWNLOAD");
+  }finally{
+    await close(gateway);await close(coordinator);rmSync(root,{recursive:true,force:true});
+    if(oldTool===undefined)delete process.env.YT_DLP_PATH;else process.env.YT_DLP_PATH=oldTool;
+    if(oldCache===undefined)delete process.env.BBC_WORKFLOW_ARTIFACT_DIRECTORY;else process.env.BBC_WORKFLOW_ARTIFACT_DIRECTORY=oldCache;
+  }
+});
+
+test("semantic evidence contract rejects missing, altered and unresolved review rows",()=>{
+  const hashes={media:hash("m"),subtitle:hash("s"),transcript:hash("t")};
+  const expected=[{id:"1",sha256:hash("one")},{id:"2",sha256:hash("two")}];
+  const review={schema:"muse-semantic-review-v1",kind:"translation",hashes,context_review:"Synthetic contextual review fixture",rows:expected.map(x=>({...x,disposition:"accepted",rationale:"Synthetic review rationale only"}))};
+  assert.equal(checkReview(review,"translation",hashes,expected).reviewed_count,2);
+  assert.throws(()=>checkReview({...review,rows:review.rows.slice(0,1)},"translation",hashes,expected),/INCOMPLETE/);
+  assert.throws(()=>checkReview({...review,rows:[{...review.rows[0],sha256:hash("wrong")},review.rows[1]]},"translation",hashes,expected),/DEPENDENCY_MISMATCH/);
+  assert.throws(()=>checkReview({...review,rows:[{...review.rows[0],disposition:"unresolved"},review.rows[1]]},"translation",hashes,expected),/BLOCKED/);
+});
+
+test("completion adapters: actual Kit, media decode, Dart native and local preflight with isolated Coordinator fixtures",{skip:!nativeEnv.every(Boolean)},async()=>{
+  const [bundle,python,dart,wrapper]=nativeEnv as string[];
+  const root=mkdtempSync(join(tmpdir(),"muse-completion-")),dbPath=join(root,"state.sqlite3"),artifacts=join(root,"artifacts"),cache=join(root,"cache");
+  const oldCache=process.env.BBC_WORKFLOW_ARTIFACT_DIRECTORY;process.env.BBC_WORKFLOW_ARTIFACT_DIRECTORY=cache;
+  const key=random(),credential=random(),now=Date.now(),workerId="muse-fixture",uid="fixture";
+  const raw=readFileSync(join(bundle!,"fixtures/synthetic.srt"),"utf8");let ordinal=0;
+  const srt=Buffer.from(raw.replace(/^7(?=\r?$)/gm,()=>String(++ordinal)));
+  const doc=JSON.parse(readFileSync(join(bundle!,"fixtures/chatgpt_kit.synthetic.learning.json"),"utf8"));const subHash=createHash("sha256").update(srt).digest("hex");doc.source.originalBytesHash=subHash;
+  const learning=Buffer.from(JSON.stringify(doc)),learningHash=createHash("sha256").update(learning).digest("hex");
+  const m4a=join(root,"fixture.m4a");execFileSync("ffmpeg",["-nostdin","-v","error","-f","lavfi","-i","anullsrc=r=44100:cl=mono","-t","7","-c:a","aac",m4a]);const media=readFileSync(m4a),mediaHash=createHash("sha256").update(media).digest("hex");
+  const transcript=hash("fixture-transcript");
+  const metadata={source_channel_id:BBC_CHANNEL_ID,published_at:new Date(now).toISOString(),quality_pipeline_version:3,hashes:{media:mediaHash},v3_preflight:{status:"READY",duration_ms:7000,media_sha256:mediaHash},v3_transcript_path:"ASR",v3_full_asr:{sha256:transcript}};
+  const db=openCoordinatorDatabase(dbPath);registerWorkflow(db,BBC_COORDINATOR_WORKFLOW,now);
+  issueWorker(db,{worker_id:workerId,device_id:"muse-vm",runtime_id:"muse",session_id:"session",instance_id:"instance",platform:"linux",capabilities:["bbc.pipeline"]},now,credential);
+  const jobs=createJobs(db,"bbc-pipeline-v1",[{job_key:"today000001",title:"Synthetic learning fixture",stage:"SUBTITLE_GENERATION",checkpoint:metadata},{job_key:"today000002",title:"Classification fixture",stage:"CLASSIFICATION",checkpoint:metadata}],now).jobs;
+  const first=jobs[0]!;
+  function seed(artifactType:string,bytes:Buffer,dep?:string){
+    const d=openCoordinatorDatabase(dbPath);
+    try{
+      const row=d.prepare("SELECT lease_owner,fencing_token FROM coordinator_jobs WHERE job_id=?").get(first.job_id) as {lease_owner:string;fencing_token:number};
+      const sha=createHash("sha256").update(bytes).digest("hex"),folder=join(artifacts,sha.slice(0,2));mkdirSync(folder,{recursive:true});writeFileSync(join(folder,sha),bytes);
+      registerArtifact(d,first.job_id,{worker_id:row.lease_owner,fencing_token:row.fencing_token},{sha256:sha,size_bytes:bytes.length,artifact_type:artifactType,storage_key:sha.slice(0,2)+"/"+sha,...(dep?{dependency_hash:dep}:{})});
+      return sha;
+    }finally{d.close();}
+  }
+  db.close();
+  const row=(field:string,id:string,value:string)=>({name:"projects/demo-test/databases/(default)/documents/users/"+uid+"/libraryChanges/"+field+"_"+id,fields:{ownerId:{stringValue:uid},field:{stringValue:field},entityId:{stringValue:id},value:{stringValue:value}}});
+  const firestore=createServer((req,res)=>{if(req.method!=="POST"||!req.url?.endsWith("/users/"+uid+":runQuery")){res.writeHead(405).end();return;}req.resume();req.on("end",()=>res.writeHead(200,{"content-type":"application/json"}).end(JSON.stringify([row("folderName","root","英文學習"),row("folderName","cat","科技與人工智慧"),row("folderParent","cat","root")].map(document=>({document})))));});
+  const firebaseBase=await listen(firestore);
+  const native={bundle:bundle!,python:python!,dart:dart!,wrapper:wrapper!,manifestSha256:createHash("sha256").update(readFileSync(join(bundle!,"native-manifest.json"))).digest("hex")};
+  const coordinator=createCoordinatorServer({databasePath:dbPath,artifactDirectory:artifacts,adminToken:random(),museNativeValidator:native,firebasePublisher:{target:{project:"demo-test",bucket:"demo-test.appspot.com",uid,firestoreBase:firebaseBase,storageBase:"http://127.0.0.1:1/"},publisherId:"fixture",credentialProvider:()=>"test-only"}});
+  const upstream=await listen(coordinator);
+  const gateway=createMuseGateway({coordinatorBase:upstream,workerId,workerCredential:credential,clientKeySha256:hash(key),allowedHost:host,enableLeaseWrites:true,enablePipelineTools:true,enableExecution:true,enableCompletion:true,enableNativeValidation:true});
+  const base=await listen(gateway);
+  try{
+    const rpc=client(base,key);
+    const tool=async(name:string,args:unknown={})=>(await rpc("tools/call",{name,arguments:args})).body.result;
+    const value=async(name:string,args:unknown={})=>{const r=await tool(name,args);assert.equal(r.isError??false,false,JSON.stringify(r));return r.structuredContent;};
+    const claim=async(video_id:string,request_id:string)=>(await value("yt_task_claim",{video_id,agent_slot:1,request_id})).job;
+    const access=(j:any)=>({job_id:j.job_id,agent_slot:1,fencing_token:j.fencing_token});
+    async function finish(j:any,request_id:string,extra:Record<string,unknown>={}){
+      const a={...access(j),request_id};let state=await value("yt_completion_start",{...a,...extra});
+      for(let i=0;i<200&&state.state==="RUNNING";i++){await delay(100);state=await value("yt_completion_status",a);}
+      return state;
+    }
+    const taxonomy=await value("yt_category_list");
+    const classification=await claim("today000002","class");
+    assert.equal((await finish(classification,"stale-category",{category:"科技與人工智慧",taxonomy_hash:hash("stale"),reason:"Synthetic classification evidence"})).state,"FAILED");
+    assert.equal((await finish(classification,"category",{category:"科技與人工智慧",taxonomy_hash:taxonomy.taxonomy_hash,reason:"Synthetic classification evidence"})).result.job.stage,"TRANSCRIPTION");
+    let j=await claim("today000001","translation");
+    seed("media",media);seed("bilingual_srt_candidate",srt,mediaHash);
+    const review=(kind:string,hashes:Record<string,unknown>,rows:Array<{id:string;sha256:string}>)=>Buffer.from(JSON.stringify({schema:"muse-semantic-review-v1",kind,hashes,context_review:"Test-only semantic review of synthetic fixtures",rows:rows.map(r=>({...r,disposition:"accepted",rationale:"Test-only semantic review fixture"}))}));
+    const cues=validateBbcSrt(srt.toString("utf8"),7000);assert.ok(cues.ok);
+    const reviewHash=seed("muse_translation_review",review("translation",{media:mediaHash,subtitle:subHash,transcript},cues.cues.map(c=>({id:String(c.index),sha256:hashCanonical(c)}))),subHash);
+    assert.equal((await finish(j,"missing-review",{candidate_sha256:subHash,review_sha256:hash("missing")})).state,"FAILED");
+    assert.equal((await finish(j,"translation-ok",{candidate_sha256:subHash,review_sha256:reviewHash})).result.job.stage,"SUBTITLE_REVIEW");
+    j=await claim("today000001","freeze-fixture");
+    // Isolated prior-stage evidence fixture, NOT a real audio/semantic freeze.
+    const comp=seed("v3_full_comparison",Buffer.from("fixture comparison"),hashCanonical({media:mediaHash,subtitle:subHash}));
+    const dec=seed("v3_subtitle_decision",Buffer.from("fixture decision"),subHash);seed("bilingual_srt",srt,mediaHash);
+    const freeze={quality_pipeline_version:3,decision:"SEMANTIC_ACCEPTED",media_sha256:mediaHash,subtitle_sha256:subHash,comparison_sha256:comp,decision_sha256:dec};
+    const d=openCoordinatorDatabase(dbPath);try{
+      const lease={worker_id:workerId,fencing_token:j.fencing_token};
+      submitQualityReceipt(d,j.job_id,lease,{receipt_type:"subtitle_review",dependency_hash:subHash,receipt_sha256:hashCanonical(freeze),validator_version:"bbc-quality-v3",payload:freeze});
+      // Rehydrate existing freeze and advance in this isolated fixture only.
+      const cp={...j.checkpoint,v3_freeze:freeze};d.prepare("UPDATE coordinator_jobs SET stage='LEARNING_CONTENT_GENERATION',status='PENDING',lease_owner=NULL,lease_until_ms=NULL,checkpoint_json=? WHERE job_id=?").run(JSON.stringify(cp),j.job_id);
+    }finally{d.close();}
+    j=await claim("today000001","learning");
+    seed("learning_content_candidate",learning,subHash);
+    const items=[{id:"summary",sha256:hashCanonical(doc.summary)},...doc.sentences.map((x:any)=>({id:"sentence:"+x.sentenceId,sha256:hashCanonical(x)})),...doc.items.map((x:any)=>({id:"item:"+x.itemId,sha256:hashCanonical(x)}))];
+    const lreview=seed("muse_learning_review",review("learning",{media:mediaHash,subtitle:subHash,learning_content:learningHash},items),learningHash);
+    let state=await finish(j,"learning-ok",{candidate_sha256:learningHash,review_sha256:lreview});assert.equal(state.state,"FINISHED",JSON.stringify(state));assert.equal(state.result.job.stage,"CONTENT_VALIDATION");
+    j=await claim("today000001","content");
+    state=await finish(j,"content-ok");assert.equal(state.state,"FINISHED",JSON.stringify(state));assert.equal(state.result.job.stage,"NATIVE_VALIDATION");
+    j=await claim("today000001","native");
+    const args={...access(j),request_id:"native-final"};
+    state=await value("yt_native_start",args);
+    for(let i=0;i<200&&state.state==="RUNNING";i++){await delay(100);state=await value("yt_native_status",args);}
+    assert.equal(state.state,"PASSED",JSON.stringify(state));
+    assert.equal((await value("yt_native_advance",access(j))).job.stage,"LOCAL_PUBLICATION");
+    j=await claim("today000001","local");
+    state=await finish(j,"local-ok");assert.equal(state.state,"FINISHED",JSON.stringify(state));assert.equal(state.result.job.stage,"FIREBASE_SYNCHRONIZATION");
+  }finally{await close(gateway);await close(coordinator);await close(firestore);rmSync(root,{recursive:true,force:true});if(oldCache===undefined)delete process.env.BBC_WORKFLOW_ARTIFACT_DIRECTORY;else process.env.BBC_WORKFLOW_ARTIFACT_DIRECTORY=oldCache;}
+});

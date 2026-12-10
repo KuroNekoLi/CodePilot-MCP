@@ -1,0 +1,20 @@
+{
+  "elpRevision": "15b44cb7c55ec8c44ce40243bb5936f6dc2c1183",
+  "kitVersion": "chatgpt-learning-kit-v1",
+  "distributionVersion": "1.2",
+  "sha256": {
+    "lib/features/learning_content/domain/learning_document.dart": "62c8b312cf44ee07c5cdf3a10c6f2a543b78ef55b1c810bbea59a1e6f5c67288",
+    "lib/features/learning_content/domain/learning_schema.dart": "f1515d8be3e4d55de1cfe4b3230f857ebea2271e9532613dbca1d6cd73192353",
+    "lib/features/learning_content/domain/learning_source.dart": "ad81fbabe8cdf5087b0a774cb790c0509131fc422be330b781e59cd57523234d",
+    "lib/features/subtitles/domain/bilingual_subtitle_splitter.dart": "3349473c5ce8e4c9714137be8dca8ad93f89544d01e16156e21075cfbfa2ae16",
+    "lib/features/subtitles/domain/srt_parser.dart": "0464bbbb9ce0740350feb30bc53f254dd107a97793e80fa5858f34ca9c042841",
+    "lib/features/subtitles/domain/subtitle_models.dart": "a423bfcbb12706d8399a5f8ed0175c2fafef62ffd61948819a4a2780c85d5b3a",
+    "lib/features/subtitles/domain/subtitle_time.dart": "78e7a9d5fff3e4ae98938c5de2ffbaf113881ad8411017be3c0eaddb85403528",
+    "tool/chatgpt_learning_kit/engine.dart": "53642a1828c2131ca534a0c595436a5eb8af8729d81a42ab538d8cc9ed3a9804",
+    "tool/chatgpt_learning_kit/engine_vm.dart": "703f1a7b5f0effa57a3de460fa617b8b2261bfdd7860169535e994a081710cff",
+    "tool/learning_batch/batch_contract.dart": "08de84e544261c4a2a7832d2d00841237ba1b9b9c570973e045db953ea4f7c72",
+    "fixtures/synthetic.srt": "1d40da4a40cd9fafc02106594042704f9ee31a215732eaa9b311f45ae1f231cd",
+    "fixtures/chatgpt_kit.synthetic.learning.json": "e33df0caa8869ee72c015f736ba60da201faf764688c8ab7943e60ef73dd3925",
+    "pubspec.yaml": "6748f4809dd0d4c4b0fe47dfcd7c2c4e6bb497910a5c2e79cc8b477d07829361"
+  }
+}

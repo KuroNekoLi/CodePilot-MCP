@@ -1,7 +1,8 @@
 import { isYoutubeDiscoveryInRange, youtubeDateBounds, type YoutubeDateRange, YOUTUBE_CHANNELS, isRecentBbcDiscovery, youtubeDiscoveryDays, type YoutubeChannel } from "./bbc-retention.js";
 import { bbcVideoId } from "./job-key.js";
 import { validateAgentSlot, type WorkerPoolSnapshot } from "./worker-pool.js";
-import { execFileSync } from "node:child_process";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 import { createHash, randomUUID } from "node:crypto";
 import { createReadStream, createWriteStream, mkdirSync, realpathSync, lstatSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
@@ -63,11 +64,13 @@ export async function coordinatorRequest<T>(config: RemoteConfig, path: string, 
 }
 
 type MetadataEntry={id:string;title:string;source_url:string;published_at?:string;source_channel_id:string;live_status?:string};
-function metadata(channel:YoutubeChannel,limit: number,start=1): {entries:MetadataEntry[];raw_count:number} {
+type MetadataPage={entries:MetadataEntry[];raw_count:number};
+async function metadata(channel:YoutubeChannel,limit: number,start=1): Promise<MetadataPage> {
   let payload: {channel_id?:string;entries?:Array<{id?:string;title?:string;timestamp?:number|null;live_status?:string;channel_id?:string}>};
   try {
-    const output = execFileSync(process.env.YT_DLP_PATH ?? "yt-dlp", ["--flat-playlist","--extractor-args","youtubetab:approximate_date","--dump-single-json","--playlist-start",String(start),"--playlist-end",String(start+limit-1),"--no-warnings",`https://www.youtube.com/channel/${channel.id}/videos`],
-      {encoding:"utf8",timeout:120_000,maxBuffer:32*1024*1024,windowsHide:true,stdio:["ignore","pipe","pipe"]});
+    const env={...process.env};for(const k of Object.keys(env))if(/TOKEN|SECRET|PASSWORD|CREDENTIAL|FIREBASE|AUTHORIZATION|API_KEY/i.test(k))delete env[k];
+    const {stdout:output} = await promisify(execFile)(process.env.YT_DLP_PATH ?? "yt-dlp", ["--flat-playlist","--extractor-args","youtubetab:approximate_date","--dump-single-json","--playlist-start",String(start),"--playlist-end",String(start+limit-1),"--no-warnings",`https://www.youtube.com/channel/${channel.id}/videos`],
+      {env,encoding:"utf8",timeout:120_000,maxBuffer:32*1024*1024,windowsHide:true});
     payload = JSON.parse(output);
   } catch { throw new Error("BBC_DISCOVERY_SOURCE_UNAVAILABLE"); }
   if(payload.channel_id!==channel.id)throw new Error("BBC_DISCOVERY_CHANNEL_MISMATCH");
@@ -96,7 +99,7 @@ export async function finishDiscoverySweep(config:RemoteConfig,sweepId:string,sc
 }
 
 export type RemoteDiscoveryResult={listed:number;raw_count:number;ignored_entry_count:number;created_or_known:number;newly_created_count:number;new_video_ids:string[];scanned_video_ids:string[];scan_complete:boolean;source:string;authority:string;phase:string;reason?:string;date_range?:YoutubeDateRange;target_scan_complete?:boolean;channels?:Array<{channel_id:string;raw_count:number;scan_complete:boolean;error?:string}>};
-export async function discoverRemote(config:RemoteConfig,limit:number,readMetadata=metadata,sourceChannelId?:string,dateRange?:YoutubeDateRange):Promise<RemoteDiscoveryResult> {
+export async function discoverRemote(config:RemoteConfig,limit:number,readMetadata:(channel:YoutubeChannel,limit:number,start?:number)=>MetadataPage|Promise<MetadataPage>=metadata,sourceChannelId?:string,dateRange?:YoutubeDateRange):Promise<RemoteDiscoveryResult> {
   if(!Number.isInteger(limit)||limit<1||limit>200)throw new Error("BBC_DISCOVERY_LIMIT_INVALID");
   if(sourceChannelId&&!YOUTUBE_CHANNELS.some(c=>c.enabled&&c.id===sourceChannelId))throw Error("BBC_SOURCE_CHANNEL_INVALID");
   if(dateRange)youtubeDateBounds(dateRange,Date.now());
@@ -116,8 +119,8 @@ export async function discoverRemote(config:RemoteConfig,limit:number,readMetada
       for(const state of states){
         if(state.done)continue;
         await renewDiscoverySweep(config,sweepId);
-        let page:ReturnType<typeof metadata>;
-        try{page=readMetadata(state.channel,limit,state.start);}
+        let page:MetadataPage;
+        try{page=await readMetadata(state.channel,limit,state.start);}
         catch{state.done=true;state.error="BBC_DISCOVERY_SOURCE_UNAVAILABLE";continue;}
         const listed=page.entries.filter(x=>x.source_channel_id===state.channel.id&&(dateRange?isYoutubeDiscoveryInRange(x,now,dateRange):isRecentBbcDiscovery(x,now,days)));
         const cutoff=dateRange?youtubeDateBounds(dateRange,now).from:now-days*86400000;

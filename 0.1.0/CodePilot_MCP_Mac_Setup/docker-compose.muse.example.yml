@@ -1,0 +1,56 @@
+# Opt-in staging example. Requires a separately authorized Coordinator worker.
+# Keep lease writes disabled until the staging test and owner approval are complete.
+services:
+  muse-worker-gateway:
+    image: codepilot/muse-worker-gateway:staging
+    build:
+      context: .
+      dockerfile: Dockerfile.muse-gateway
+    restart: unless-stopped
+    environment:
+      MUSE_COORDINATOR_BASE: http://migration-workflow-coordinator:8090
+      MUSE_WORKER_ID: ${MUSE_WORKER_ID:?dedicated Muse worker identity}
+      MUSE_ALLOWED_HOST: ${MUSE_ALLOWED_HOST:?exact public hostname}
+      MUSE_WORKER_CREDENTIAL_FILE: /run/secrets/muse_worker_credential
+      MUSE_CLIENT_KEY_SHA256_FILE: /run/secrets/muse_client_key_sha256
+      MUSE_ENABLE_LEASE_WRITES: "0"
+      MUSE_ENABLE_PIPELINE_TOOLS: "0"
+      MUSE_ENABLE_NATIVE_VALIDATION: "0"
+      MUSE_ENABLE_PUBLICATION: "0"
+      MUSE_ENABLE_EXECUTION: "0"
+      MUSE_ENABLE_COMPLETION: "0"
+      BBC_WORKFLOW_ARTIFACT_DIRECTORY: /tmp/muse-artifacts
+      BBC_WHISPER_MODEL: /models/ggml-large-v3-turbo.bin
+    secrets:
+      - muse_worker_credential
+      - muse_client_key_sha256
+    # Mount a verified model only for the real publisher-sample canary.
+    # Increase CPU/memory only after VPS capacity checks; current read-only staging has no model.
+    # volumes:
+    #   - /owner-managed/models/ggml-large-v3-turbo.bin:/models/ggml-large-v3-turbo.bin:ro
+    expose:
+      - "8091"
+    networks:
+      - migration
+    read_only: true
+    tmpfs:
+      - /tmp:size=512m,nosuid,nodev
+    init: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 192m
+    cpus: 0.25
+    pids_limit: 64
+    logging:
+      driver: json-file
+      options:
+        max-size: "5m"
+        max-file: "2"
+secrets:
+  muse_worker_credential:
+    file: ${MUSE_WORKER_CREDENTIAL_FILE:?owner-managed secret file}
+  muse_client_key_sha256:
+    file: ${MUSE_CLIENT_KEY_SHA256_FILE:?owner-managed hash file}
+networks:
+  migration:
+    external: true

@@ -7,8 +7,11 @@ from urllib.parse import urlsplit, parse_qs
 from datetime import datetime, timezone
 
 def sha(path):
+    digest = hashlib.sha256()
     with Path(path).open("rb") as f:
-        return hashlib.file_digest(f, "sha256").hexdigest()
+        for chunk in iter(lambda: f.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
 
 def run(args, timeout=150):
     r=subprocess.run([str(a) for a in args], capture_output=True, timeout=timeout)

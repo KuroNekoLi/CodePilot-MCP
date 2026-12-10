@@ -20,7 +20,10 @@ const firebaseTarget:BbcFirebaseTarget|undefined=publisherConfigured?{project:ta
 const elpSyncProtocolRaw=process.env.COORDINATOR_ELP_SYNC_PROTOCOL??"2";
 if(elpSyncProtocolRaw!=="2"&&elpSyncProtocolRaw!=="3")throw new Error("Invalid COORDINATOR_ELP_SYNC_PROTOCOL");
 const elpSyncProtocol:2|3=elpSyncProtocolRaw==="3"?3:2;
-const server=createCoordinatorServer({databasePath:resolve(dataDirectory,"coordinator.sqlite3"),artifactDirectory:resolve(dataDirectory,"artifacts"),adminToken,
+const nativeEnv=["MUSE_NATIVE_PYTHON","MUSE_NATIVE_WRAPPER","MUSE_NATIVE_BUNDLE","MUSE_NATIVE_MANIFEST_SHA256","MUSE_NATIVE_DART"].map(name=>process.env[name]);
+if(nativeEnv.some(Boolean)&&!nativeEnv.every(Boolean))throw Error("COORDINATOR_NATIVE_CONFIG_INCOMPLETE");
+const server=createCoordinatorServer({
+  ...(nativeEnv.every(Boolean)?{museNativeValidator:{python:nativeEnv[0]!,wrapper:nativeEnv[1]!,bundle:nativeEnv[2]!,manifestSha256:nativeEnv[3]!,dart:nativeEnv[4]!}}:{}),databasePath:resolve(dataDirectory,"coordinator.sqlite3"),artifactDirectory:resolve(dataDirectory,"artifacts"),adminToken,
   ...(process.env.WORKFLOW_COORDINATOR_DASHBOARD_TOKEN?{dashboardToken:process.env.WORKFLOW_COORDINATOR_DASHBOARD_TOKEN}:{}),
   ...(process.env.WORKFLOW_COORDINATOR_MIGRATION_TOKEN?{migrationToken:process.env.WORKFLOW_COORDINATOR_MIGRATION_TOKEN}:{}),
   maxArtifactBytes:Number(process.env.WORKFLOW_COORDINATOR_MAX_ARTIFACT_BYTES??256*1024*1024),

@@ -17,7 +17,7 @@
     "lib/features/learning_content/domain/learning_schema.dart": "f1515d8be3e4d55de1cfe4b3230f857ebea2271e9532613dbca1d6cd73192353",
     "lib/features/subtitles/domain/srt_parser.dart": "0464bbbb9ce0740350feb30bc53f254dd107a97793e80fa5858f34ca9c042841",
     "lib/features/subtitles/domain/bilingual_subtitle_splitter.dart": "3349473c5ce8e4c9714137be8dca8ad93f89544d01e16156e21075cfbfa2ae16",
-    "lib/features/subtitles/domain/subtitle_models.dart": "47b66421945fb84d583b07083d0f7dae3185058173d03e704754e0c162f63ab2",
+    "lib/features/subtitles/domain/subtitle_models.dart": "a423bfcbb12706d8399a5f8ed0175c2fafef62ffd61948819a4a2780c85d5b3a",
     "lib/features/subtitles/domain/subtitle_time.dart": "78e7a9d5fff3e4ae98938c5de2ffbaf113881ad8411017be3c0eaddb85403528"
   },
   "distributionSha256": {

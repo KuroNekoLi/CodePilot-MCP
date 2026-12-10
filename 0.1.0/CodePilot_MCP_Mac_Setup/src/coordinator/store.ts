@@ -1,6 +1,6 @@
 import { getSession, type Principal } from "./maintenance.js";
 import { ADMIN, activeSession, assertAdmission, beginMaintenance, drainCounts, effectiveSession, globalMaintenanceProjection, initializeMaintenance, transitionMaintenance } from "./maintenance.js";
-import { isYoutubeDiscoveryInRange, youtubeDateBounds, type YoutubeDateRange, isRecentBbcDiscovery, youtubeDiscoveryPolicy, YOUTUBE_CHANNELS } from "./bbc-retention.js";
+import { isYoutubeDiscoveryInRange, resolveYoutubeDateRange, youtubeDateBounds, type YoutubeDateRange, isRecentBbcDiscovery, youtubeDiscoveryPolicy, YOUTUBE_CHANNELS } from "./bbc-retention.js";
 import { BBC_PUBLICATION_MAX_TITLE_LENGTH } from "../workflows/bbc-publication-limits.js";
 import { BBC_WORKER_POOL, poolSlotAvailable, saturatedPoolStages, validateAgentSlot, type LiveAgentLease, type WorkerPoolSnapshot } from "./worker-pool.js";
 import { JOB_KEY_PATTERN, bbcVideoId } from "./job-key.js";
@@ -572,7 +572,8 @@ export function assertBbcAgentSlot(db:Database.Database,jobId:string,workerId:st
   if(row?.workflow_id===BBC_WORKFLOW_ID && (row.agent_slot??1)!==agentSlot) throw new Error("COORDINATOR_AGENT_SLOT_CONFLICT");
 }
 
-export function claimNextJob(db: Database.Database, workerId: string, workflowId: string, leaseMs = 300_000, now = Date.now(), jobKey?: string, agentSlot=1, recovery?:RecoveryClaim, sourceChannelId?:string): CoordinatorJob | null {
+export function claimNextJob(db: Database.Database, workerId: string, workflowId: string, leaseMs = 300_000, now = Date.now(), jobKey?: string, agentSlot=1, recovery?:RecoveryClaim, sourceChannelId?:string, todayOnly=false, allowedStages?:readonly string[], publisherOnly=false): CoordinatorJob | null {
+  if(todayOnly&&(workflowId!==BBC_WORKFLOW_ID||(!jobKey&&!recovery)))throw Error("COORDINATOR_TODAY_CLAIM_TARGET_REQUIRED");
   if(recovery&&(workflowId!==BBC_WORKFLOW_ID||jobKey||!["REVIEW_REQUIRED","FAILED","BLOCKED"].includes(recovery.expectedStatus)))throw new Error("COORDINATOR_RECOVERY_TARGET_INVALID");
   if (!Number.isInteger(leaseMs) || leaseMs < 30_000 || leaseMs > 3_600_000) throw new Error("COORDINATOR_LEASE_RANGE_INVALID");
   const worker = db.prepare("SELECT capabilities_json FROM coordinator_workers WHERE worker_id=? AND revoked_at_ms IS NULL").get(workerId) as {capabilities_json:string}|undefined;
@@ -610,7 +611,14 @@ export function claimNextJob(db: Database.Database, workerId: string, workflowId
       : db.prepare(`SELECT * FROM coordinator_jobs WHERE workflow_id=? AND status IN ('PENDING','RETRYABLE') AND available_at_ms<=?${stageFilter}${deferredFilter}${sourceFilter}
         ORDER BY ${startedFirstOrder}${ageOrder}priority DESC,CASE stage ${stageRank} ELSE 0 END DESC,${captionOrder}CASE status WHEN 'RETRYABLE' THEN 0 ELSE 1 END,updated_at_ms ASC,job_id ASC LIMIT 100`).all(workflowId,now,...saturated,...sourceParams) as Array<Record<string,unknown>>;
     const job = candidates.find(row => {
+      if(allowedStages&&!allowedStages.includes(String(row.stage)))return false;
       const checkpoint=JSON.parse(String(row.checkpoint_json)) as Record<string,unknown>;
+      if(publisherOnly&&row.stage==="TRANSCRIPTION"){
+        const hint=v3Object(checkpoint.v3_caption_hint),caption=v3Object(checkpoint.v3_source_caption);
+        if(checkpoint.quality_pipeline_version!==3||checkpoint.v3_publisher_fallback===true||checkpoint.v3_transcript_path==="ASR"||
+          !(caption.source_state==="PROVIDED_EN"&&caption.status==="AVAILABLE"||!checkpoint.v3_source_caption&&hint.source_state==="PROVIDED_EN"&&hint.status==="READY"))return false;
+      }
+      if(todayOnly&&!isYoutubeDiscoveryInRange(checkpoint,now,resolveYoutubeDateRange("today",undefined,undefined,now)))return false;
       const migration=checkpoint.migration_provenance as Record<string,unknown>|undefined;
       if(checkpoint.reconciliation_required===true||migration?.reconciliation_required===true)return false;
       return isBbcWorkflow || JSON.parse(String(row.required_capabilities_json)).every((capability:string)=>capabilities.includes(capability));

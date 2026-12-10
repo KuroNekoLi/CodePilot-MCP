@@ -1,0 +1,71 @@
+import { bbcVideoId } from "../coordinator/job-key.js";
+import { createHash } from "node:crypto";
+import { resolveYoutubeDateRange } from "../coordinator/bbc-retention.js";
+import { discoverRemote, getRemoteJob, listArtifactsRemote, downloadArtifactRemote, checkpointRemote, type RemoteConfig } from "../coordinator/bbc-client.js";
+import { runBbcQualityV3, findMediaValidationReceipt } from "../workflows/bbc-quality-v3.js";
+import { listQualityReceiptsRemote } from "../coordinator/bbc-client.js";
+
+export type QualityOp="source-probe"|"preflight"|"captions"|"publisher-plan"|"publisher-sample"|"publisher-accept"|"publisher-fallback"|"compare"|"freeze"|"final-preflight";
+type Lease={job_id:string;fencing_token:number;agent_slot:number};
+type Input=Lease&{operation:QualityOp;media_sha256?:string|undefined;subtitle_sha256?:string|undefined;learning_sha256?:string|undefined;decision_sha256?:string|undefined;window_index?:number|undefined};
+type Data=Record<string,unknown>;
+const hash=/^[a-f0-9]{64}$/;
+const obj=(v:unknown):Data=>v&&typeof v==="object"&&!Array.isArray(v)?v as Data:{};
+
+export async function discoverToday(config:RemoteConfig,limit:number){
+  return discoverRemote(config,limit,undefined,undefined,resolveYoutubeDateRange("today",undefined,undefined));
+}
+export async function runQuality(config:RemoteConfig,a:Input){
+  const job=(await getRemoteJob(config,a.job_id,a.fencing_token)).job;
+  if(job.workflow_id!=="bbc-pipeline-v1"||job.lease_owner!==config.workerId||job.status!=="RUNNING")throw Error("MUSE_QUALITY_ACTIVE_JOB_REQUIRED");
+  const cp=obj(job.checkpoint);
+  if(a.operation==="publisher-plan"||a.operation==="publisher-sample"||a.operation==="publisher-accept"){
+    if(cp.v3_publisher_fallback===true||cp.v3_transcript_path==="ASR")throw Error("MUSE_ASR_HANDOFF_REQUIRED");
+  }
+  const refs=(await listArtifactsRemote(config,a.job_id,a.fencing_token)).artifacts;
+  async function path(sha:string|undefined,types:string[]){
+    if(!sha)return undefined;
+    if(!hash.test(sha)||!refs.some(r=>r.sha256===sha&&types.includes(String(r.artifact_type))))throw Error("MUSE_QUALITY_ARTIFACT_NOT_REGISTERED");
+    return (await downloadArtifactRemote(config,a.job_id,a.fencing_token,sha)).local_cache_path;
+  }
+  const mediaPath=await path(a.media_sha256,["media"]);
+  const subtitlePath=await path(a.subtitle_sha256,["bilingual_srt_candidate","bilingual_srt"]);
+  const learningPath=await path(a.learning_sha256,["learning_content_candidate","learning_content"]);
+  const decisionPath=await path(a.decision_sha256,["muse_publisher_decision","muse_subtitle_decision"]);
+  return runBbcQualityV3(config,{op:a.operation,jobId:a.job_id,fence:a.fencing_token,...(mediaPath?{mediaPath}:{}),...(subtitlePath?{subtitlePath}:{}),...(learningPath?{learningPath}:{}),...(decisionPath?{decisionPath}:{}),...(a.window_index!==undefined?{windowIndex:a.window_index}:{})});
+}
+
+export async function advanceVerified(config:RemoteConfig,a:Lease){
+  const job=(await getRemoteJob(config,a.job_id,a.fencing_token)).job,cp=obj(job.checkpoint);
+  if(job.workflow_id!=="bbc-pipeline-v1"||job.lease_owner!==config.workerId||job.status!=="RUNNING")throw Error("MUSE_QUALITY_ACTIVE_JOB_REQUIRED");
+  const stage=String(job.stage),h=obj(cp.hashes);
+  if(stage==="DISCOVERY"){
+    const hint=obj(cp.v3_caption_hint);
+    if(hint.status!=="READY"||hint.video_id!==bbcVideoId(String(job.job_key))||hint.channel_id!==cp.source_channel_id)throw Error("MUSE_SOURCE_PROBE_REQUIRED");
+  }else if(stage==="DOWNLOAD"){
+    if(typeof h.media!=="string"||cp.quality_pipeline_version!==3||obj(cp.v3_preflight).status!=="READY"||!findMediaValidationReceipt((await listQualityReceiptsRemote(config,a.job_id,a.fencing_token)).receipts,h.media))throw Error("MUSE_MEDIA_VALIDATION_REQUIRED");
+  }else if(stage==="TRANSCRIPTION"){
+    if(cp.v3_transcript_path!=="PUBLISHER"||obj(cp.v3_publisher_gate).status!=="ACCEPTED")throw Error("MUSE_ASR_HANDOFF_REQUIRED");
+  }else if(stage==="SUBTITLE_REVIEW"){
+    if(cp.quality_pipeline_version!==3||obj(cp.v3_freeze).decision!=="SEMANTIC_ACCEPTED")throw Error("MUSE_SUBTITLE_FREEZE_REQUIRED");
+  }else throw Error("MUSE_STAGE_ADVANCE_NOT_SUPPORTED");
+  return checkpointRemote(config,a.job_id,a.fencing_token,{stage,status:"PENDING"});
+}
+
+type Run={fingerprint:string;state:"RUNNING"|"FINISHED"|"FAILED";result?:unknown;error_code?:string;finishedAt?:number};
+export class ExecutionRegistry{
+  private runs=new Map<string,Run>();
+  private busy=new Set<string>();
+  start(key:string,scope:string,input:unknown,task:()=>Promise<unknown>){
+    const fingerprint=createHash("sha256").update(JSON.stringify(input)).digest("hex");
+    for(const [k,r] of this.runs)if(r.finishedAt!==undefined&&Date.now()-r.finishedAt>15*60_000)this.runs.delete(k);
+    const old=this.runs.get(key);
+    if(old){if(old.fingerprint!==fingerprint)throw Error("MUSE_EXECUTION_REQUEST_CONFLICT");return this.view(old);}
+    if(this.runs.size>=64||this.busy.has(scope)||this.busy.size>=2)throw Error("MUSE_EXECUTION_BUSY");
+    const run:Run={fingerprint,state:"RUNNING"};this.runs.set(key,run);this.busy.add(scope);
+    void Promise.resolve().then(task).then(result=>{const data=obj(result);run.result=Buffer.byteLength(JSON.stringify(result)??"null")<=256*1024?result:{status:data.status??null,artifact_sha256:data.artifact_sha256??null,result_truncated:true,reason:"READ_REGISTERED_ARTIFACT"};run.state="FINISHED";},err=>{run.state="FAILED";const code=err instanceof Error?err.message:"";run.error_code=/^(BBC|MUSE|COORDINATOR|YOUTUBE)_[A-Z0-9_]{1,150}$/.test(code)?code:"MUSE_EXECUTION_FAILED_RECONCILE";}).finally(()=>{run.finishedAt=Date.now();this.busy.delete(scope);});
+    return this.view(run);
+  }
+  status(key:string){const run=this.runs.get(key);if(!run)throw Error("MUSE_EXECUTION_NOT_FOUND_RECONCILE");return this.view(run);}
+  private view(r:Run){return {state:r.state,...(r.result!==undefined?{result:r.result}:{}),...(r.error_code?{error_code:r.error_code}:{})};}
+}

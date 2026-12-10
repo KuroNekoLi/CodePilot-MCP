@@ -1,3 +1,4 @@
+import { runCoordinatorNativeValidation, type NativeValidatorConfig } from "./muse-native-validator.js";
 import { ADMIN, MAINTENANCE_PROTOCOL, maintenanceStatus, scanStaleMaintenance } from "./maintenance.js";
 import { maintenanceRoute, maintenanceHttpStatus } from "./maintenance-api.js";
 import { youtubeDiscoveryPolicy } from "./bbc-retention.js";
@@ -23,7 +24,7 @@ import {
 import { listBbcCategoryTaxonomy, publishBbcArtifacts, type BbcFirebaseTarget, type BbcPublicationJob } from "../workflows/bbc-firebase-sync.js";
 import { BBC_PUBLICATION_MAX_MEDIA, BBC_PUBLICATION_MAX_SMALL, BBC_PUBLICATION_MAX_TITLE_LENGTH } from "../workflows/bbc-publication-limits.js";
 
-export type CoordinatorServerOptions = { databasePath: string; artifactDirectory: string; adminToken: string; migrationToken?:string; dashboardToken?: string; maxArtifactBytes?: number; maxArtifactStorageBytes?: number; maxConcurrentUploads?: number; firebasePublisher?:{target:BbcFirebaseTarget;credentialProvider:()=>Promise<string>|string;publisherId:string;catalogProtocol?:2|3}; publisherTestHooks?:NonNullable<Parameters<typeof publishBbcArtifacts>[1]["hooks"]> };
+export type CoordinatorServerOptions = { museNativeValidator?:NativeValidatorConfig; databasePath: string; artifactDirectory: string; adminToken: string; migrationToken?:string; dashboardToken?: string; maxArtifactBytes?: number; maxArtifactStorageBytes?: number; maxConcurrentUploads?: number; firebasePublisher?:{target:BbcFirebaseTarget;credentialProvider:()=>Promise<string>|string;publisherId:string;catalogProtocol?:2|3}; publisherTestHooks?:NonNullable<Parameters<typeof publishBbcArtifacts>[1]["hooks"]> };
 const API = "/api/v1";
 const JSON_LIMIT = 256 * 1024;
 const HASH = /^[a-f0-9]{64}$/;
@@ -42,7 +43,7 @@ const jobsSchema = z.object({jobs:z.array(jobSchema).min(1).max(500),discovery_s
 const checkpointSchema = z.object({fencing_token:z.number().int().positive(),stage:idSchema,status:statusSchema,patch:z.record(z.string(),z.unknown()).optional(),checkpoint:z.record(z.string(),z.unknown()).optional()});
 const artifactSchema = z.object({fencing_token:z.number().int().positive(),sha256:z.string().regex(HASH),size_bytes:z.number().int().min(0),artifact_type:z.string().regex(/^[a-z][a-z0-9._-]{0,79}$/),schema_version:z.string().max(100).optional(),validator_version:z.string().max(100).optional(),dependency_hash:z.string().regex(HASH).optional()});
 const receiptSchema = z.object({fencing_token:z.number().int().positive(),receipt_type:z.string().regex(/^[a-z][a-z0-9._-]{0,79}$/),receipt_sha256:z.string().regex(HASH),dependency_hash:z.string().regex(HASH),validator_version:z.string().min(1).max(100),payload:z.record(z.string(),z.unknown())});
-const publicationSchema=z.object({fencing_token:z.number().int().positive(),idempotency_key:idSchema,manifest_hash:z.string().regex(HASH)});
+const publicationSchema=z.object({fencing_token:z.number().int().positive(),idempotency_key:idSchema,manifest_hash:z.string().regex(HASH),require_server_native:z.literal(true).optional()});
 
 function send(res: ServerResponse, status: number, body: unknown, headers: Record<string,string> = {}) {
   const bytes = Buffer.from(JSON.stringify(body));
@@ -245,6 +246,31 @@ export function createCoordinatorServer(options:CoordinatorServerOptions):Server
   const maxConcurrentUploads=options.maxConcurrentUploads??4;if(!Number.isSafeInteger(maxConcurrentUploads)||maxConcurrentUploads<1||maxConcurrentUploads>16)throw new Error("COORDINATOR_UPLOAD_CONCURRENCY_INVALID");
   let reservedArtifactBytes=0,activeUploads=0;const activeTemps=new Set<string>();const inFlightArtifacts=new Map<string,number>(),artifactUploadLocks=new Map<string,Promise<void>>();
   let migrationCredentialActive=Boolean(options.migrationToken);
+  // Ephemeral execution state only. The existing Coordinator receipt remains the
+  // durable authority; a restarted request can revalidate the same exact inputs.
+  type NativeRun={workerId:string;jobId:string;fence:number;slot:number;dependency:string;state:"RUNNING"|"PASSED"|"FAILED";receipt_id?:string;error_code?:string;finishedAt?:number};
+  const nativeRuns=new Map<string,NativeRun>();
+  let nativeBusy=false,nativeStopping=false;
+  function nativeInputs(jobId:string){
+    const job=getJob(db,jobId);
+    if(!job||job.workflow_id!=="bbc-pipeline-v1"||job.stage!=="NATIVE_VALIDATION")throw Error("COORDINATOR_NATIVE_STAGE_INVALID");
+    const hashes=job.checkpoint.hashes as Record<string,unknown>|undefined;
+    if(!hashes||![hashes.media,hashes.subtitle,hashes.learning_content].every(v=>typeof v==="string"&&HASH.test(v)))throw Error("COORDINATOR_NATIVE_HASHES_REQUIRED");
+    const refs=listJobArtifacts(db,jobId) as Array<Record<string,any>>;
+    const media=selectPublicationArtifactByRole(refs,"media",hashes.media),subtitle=selectPublicationArtifactByRole(refs,"subtitle",hashes.subtitle),learning=selectPublicationArtifactByRole(refs,"learning_content",hashes.learning_content);
+    if(Number(subtitle.size_bytes)>8*1024*1024||Number(learning.size_bytes)>2*1024*1024)throw Error("COORDINATOR_NATIVE_INPUT_LIMIT");
+    return {media,subtitle,learning,dependency:hashCanonical({media:hashes.media,subtitle:hashes.subtitle,learning_content:hashes.learning_content})};
+  }
+  function requireTrustedNative(jobId:string,dependency:string,manifestSha:string){
+    const receipts=db.prepare("SELECT receipt_id,receipt_sha256,payload_json FROM coordinator_quality_receipts WHERE job_id=? AND stage='NATIVE_VALIDATION' AND receipt_type='native_validation' AND dependency_hash=? AND validator_version='coordinator-native-dart-v1'").all(jobId,dependency) as Array<{receipt_id:string;receipt_sha256:string;payload_json:string}>;
+    for(const receipt of receipts){
+      const payload=JSON.parse(receipt.payload_json);
+      if(payload.status==="PASSED"&&payload.source==="coordinator-native-dart-v1"&&payload.native_manifest_sha256===manifestSha&&hashCanonical(payload)===receipt.receipt_sha256)return receipt.receipt_id;
+    }
+    throw Error("COORDINATOR_NATIVE_TRUSTED_RECEIPT_REQUIRED");
+  }
+  const nativeView=(run:NativeRun)=>({state:run.state,dependency_hash:run.dependency,...(run.receipt_id?{receipt_id:run.receipt_id}:{}),...(run.error_code?{error_code:run.error_code}:{})});
+
   mkdirSync(artifactRoot,{recursive:true,mode:0o700});
   cleanupAbandonedArtifactTemps(artifactRoot);
   const server=createServer(async(req,res)=>{
@@ -366,7 +392,7 @@ export function createCoordinatorServer(options:CoordinatorServerOptions):Server
       const cap=path.match(new RegExp(`^${API}/workers/([^/]+)/capabilities$`));
       if(method==="PUT"&&cap){const workerId=decodeURIComponent(cap[1]!);if(workerId!==worker.worker_id)return fail(res,403,"COORDINATOR_WORKER_FORBIDDEN",requestId);const input=parsed(z.object({capabilities:capabilitiesSchema}),await jsonBody(req));if(hasBbcWorkflowAccess(worker.capabilities)){const requested=input.capabilities.filter(capability=>capability!=="bbc.pipeline");try{return send(res,200,updateBbcWorkerToolCapabilities(db,workerId,requested));}catch(error){if(error instanceof Error&&error.message==="COORDINATOR_BBC_TOOL_CAPABILITY_INVALID")return fail(res,403,error.message,requestId);throw error;}}if(!canUpdateWorkerCapabilities(worker.capabilities,input.capabilities))return fail(res,403,"COORDINATOR_CAPABILITY_ESCALATION_FORBIDDEN",requestId);return send(res,200,updateWorkerCapabilities(db,workerId,input.capabilities));}
       const workerStatus=path.match(new RegExp(`^${API}/workers/([^/]+)$`));
-      if(method==="GET"&&workerStatus){const workerId=decodeURIComponent(workerStatus[1]!);if(workerId!==worker.worker_id)return fail(res,403,"COORDINATOR_WORKER_FORBIDDEN",requestId);return send(res,200,{worker_id:worker.worker_id,capabilities:worker.capabilities,...(hasBbcWorkflowAccess(worker.capabilities)?{tool_capabilities:getBbcWorkerToolCapabilities(db,workerId)}:{})});}
+      if(method==="GET"&&workerStatus){const workerId=decodeURIComponent(workerStatus[1]!);if(workerId!==worker.worker_id)return fail(res,403,"COORDINATOR_WORKER_FORBIDDEN",requestId);return send(res,200,{worker_id:worker.worker_id,muse_today_claim_policy:2,muse_publisher_routing:1,muse_native_validation:!!options.museNativeValidator,muse_publication_policy:1,capabilities:worker.capabilities,...(hasBbcWorkflowAccess(worker.capabilities)?{tool_capabilities:getBbcWorkerToolCapabilities(db,workerId)}:{})});}
       const heartbeat=path.match(new RegExp(`^${API}/workers/([^/]+)/heartbeat$`));
       if(method==="POST"&&heartbeat){const workerId=decodeURIComponent(heartbeat[1]!);if(workerId!==worker.worker_id)return fail(res,403,"COORDINATOR_WORKER_FORBIDDEN",requestId);return send(res,200,{worker_id:worker.worker_id,capabilities:worker.capabilities,...(hasBbcWorkflowAccess(worker.capabilities)?{tool_capabilities:getBbcWorkerToolCapabilities(db,workerId)}:{}),server_time_ms:Date.now()});}
       const discoverySweep=path.match(new RegExp(`^${API}/workflows/([^/]+)/discovery-sweeps(?:/([0-9a-f-]+)(?:/(renew|finish))?)?$`));
@@ -383,7 +409,7 @@ export function createCoordinatorServer(options:CoordinatorServerOptions):Server
         return fail(res,404,"COORDINATOR_DISCOVERY_SWEEP_ROUTE_NOT_FOUND",requestId);
       }
       const workflowJobs=path.match(new RegExp(`^${API}/workflows/([^/]+)/jobs$`));
-      if(method==="GET"&&workflowJobs){const workflowId=decodeURIComponent(workflowJobs[1]!);if(!workerCanAccessWorkflow(db,worker.capabilities,workflowId))return fail(res,403,"COORDINATOR_WORKFLOW_FORBIDDEN",requestId);const rawStatus=url.searchParams.get("status"),status=rawStatus as CoordinatorStatus|null;const page=listWorkflowJobPage(db,{workflow_id:workflowId,...(status?{status}:{}),limit:Number(url.searchParams.get("limit")??50),offset:Number(url.searchParams.get("offset")??0)});const maintenance=getCoordinatorMaintenance(db);return send(res,200,{...page,jobs:page.jobs.map(({checkpoint,...job})=>({...job,source_channel_id:checkpoint.source_channel_id??null,caption_source_state:(checkpoint.v3_source_caption as Record<string,unknown>|undefined)?.source_state??(checkpoint.v3_caption_hint as Record<string,unknown>|undefined)?.source_state??"UNKNOWN",transcript_path:checkpoint.v3_transcript_path??null})),coordinator_maintenance:{enabled:maintenance.enabled,generation:maintenance.generation},maintenance_control:maintenanceStatus(db,{type:"WORKER",id:worker.worker_id}),...(workflowId==="bbc-pipeline-v1"?{worker_pool:getBbcWorkerPool(db,worker.worker_id),bbc_batch:getBbcBatchState(db),discovery_policy:youtubeDiscoveryPolicy(),youtube_pipeline_version:1}:{})});}
+      if(method==="GET"&&workflowJobs){const workflowId=decodeURIComponent(workflowJobs[1]!);if(!workerCanAccessWorkflow(db,worker.capabilities,workflowId))return fail(res,403,"COORDINATOR_WORKFLOW_FORBIDDEN",requestId);const rawStatus=url.searchParams.get("status"),status=rawStatus as CoordinatorStatus|null;const page=listWorkflowJobPage(db,{workflow_id:workflowId,...(status?{status}:{}),limit:Number(url.searchParams.get("limit")??50),offset:Number(url.searchParams.get("offset")??0)});const maintenance=getCoordinatorMaintenance(db);return send(res,200,{...page,jobs:page.jobs.map(({checkpoint,...job})=>({...job,source_channel_id:checkpoint.source_channel_id??null,published_at:checkpoint.published_at??null,live_status:checkpoint.live_status??null,caption_source_state:(checkpoint.v3_source_caption as Record<string,unknown>|undefined)?.source_state??(checkpoint.v3_caption_hint as Record<string,unknown>|undefined)?.source_state??"UNKNOWN",transcript_path:checkpoint.v3_transcript_path??null})),coordinator_maintenance:{enabled:maintenance.enabled,generation:maintenance.generation},maintenance_control:maintenanceStatus(db,{type:"WORKER",id:worker.worker_id}),...(workflowId==="bbc-pipeline-v1"?{worker_pool:getBbcWorkerPool(db,worker.worker_id),bbc_batch:getBbcBatchState(db),discovery_policy:youtubeDiscoveryPolicy(),youtube_pipeline_version:1}:{})});}
       if(method==="POST"&&workflowJobs){
         const workflowId=decodeURIComponent(workflowJobs[1]!);const input=parsed(jobsSchema,await jsonBody(req));
         if(!workerCanAccessWorkflow(db,worker.capabilities,workflowId))return fail(res,403,"COORDINATOR_JOB_CREATION_FORBIDDEN",requestId);
@@ -396,14 +422,14 @@ export function createCoordinatorServer(options:CoordinatorServerOptions):Server
         return send(res,200,idempotent(db,`jobs-${hashCanonical([worker.worker_id,workflowId]).slice(0,40)}`,key,input,Date.now(),()=>createJobs(db,workflowId,jobs,Date.now(),sweep,true,input.discovery_date_range,worker.worker_id)));
       }
       const claim=path.match(new RegExp(`^${API}/workflows/([^/]+)/jobs/claim$`));
-      if(method==="POST"&&claim){const workflowId=decodeURIComponent(claim[1]!);const input=parsed(z.object({lease_ms:z.number().int().min(30_000).max(3_600_000).optional(),job_key:jobKeySchema.optional(),source_channel_id:z.string().regex(/^UC[A-Za-z0-9_-]{22}$/).optional(),agent_slot:z.number().int().min(1).max(5).optional()}),await jsonBody(req));if(rawSlot!==undefined&&input.agent_slot!==undefined&&input.agent_slot!==agentSlot)throw new Error("COORDINATOR_AGENT_SLOT_CONFLICT");const key=req.headers["idempotency-key"];if(typeof key!=="string")throw new Error("COORDINATOR_IDEMPOTENCY_KEY_REQUIRED");const result=idempotent(db,`claim-${hashCanonical([worker.worker_id,workflowId]).slice(0,40)}`,key,input,Date.now(),()=>({job:claimNextJob(db,worker.worker_id,workflowId,input.lease_ms,Date.now(),input.job_key,input.agent_slot??agentSlot,undefined,input.source_channel_id)}));if(result.job){assertWorkerLease(db,result.job.job_id,worker.worker_id,result.job.fencing_token);assertBbcAgentSlot(db,result.job.job_id,worker.worker_id,result.job.fencing_token,input.agent_slot??agentSlot);}return send(res,200,{job:result.job?{...getJob(db,result.job.job_id),agent_slot:result.job.agent_slot}:null});}
+      if(method==="POST"&&claim){const workflowId=decodeURIComponent(claim[1]!);const input=parsed(z.object({lease_ms:z.number().int().min(30_000).max(3_600_000).optional(),job_key:jobKeySchema.optional(),source_channel_id:z.string().regex(/^UC[A-Za-z0-9_-]{22}$/).optional(),agent_slot:z.number().int().min(1).max(5).optional(),today_only:z.literal(true).optional(),allowed_stages:z.array(idSchema).min(1).max(12).optional(),publisher_only:z.literal(true).optional()}),await jsonBody(req));if(rawSlot!==undefined&&input.agent_slot!==undefined&&input.agent_slot!==agentSlot)throw new Error("COORDINATOR_AGENT_SLOT_CONFLICT");const key=req.headers["idempotency-key"];if(typeof key!=="string")throw new Error("COORDINATOR_IDEMPOTENCY_KEY_REQUIRED");const result=idempotent(db,`claim-${hashCanonical([worker.worker_id,workflowId]).slice(0,40)}`,key,input,Date.now(),()=>({job:claimNextJob(db,worker.worker_id,workflowId,input.lease_ms,Date.now(),input.job_key,input.agent_slot??agentSlot,undefined,input.source_channel_id,input.today_only===true,input.allowed_stages,input.publisher_only===true)}));if(result.job){assertWorkerLease(db,result.job.job_id,worker.worker_id,result.job.fencing_token);assertBbcAgentSlot(db,result.job.job_id,worker.worker_id,result.job.fencing_token,input.agent_slot??agentSlot);}return send(res,200,{job:result.job?{...getJob(db,result.job.job_id),agent_slot:result.job.agent_slot}:null});}
       const recoveryClaim=path.match(new RegExp(`^${API}/jobs/([^/]+)/recovery-claim$`));
       if(method==="POST"&&recoveryClaim){
         const jobId=decodeURIComponent(recoveryClaim[1]!);
-        const input=parsed(z.object({expected_status:z.enum(["REVIEW_REQUIRED","FAILED","BLOCKED"]),lease_ms:z.number().int().min(30_000).max(3_600_000).optional(),agent_slot:z.number().int().min(1).max(5).optional()}),await jsonBody(req));
+        const input=parsed(z.object({expected_status:z.enum(["REVIEW_REQUIRED","FAILED","BLOCKED"]),lease_ms:z.number().int().min(30_000).max(3_600_000).optional(),agent_slot:z.number().int().min(1).max(5).optional(),today_only:z.literal(true).optional(),allowed_stages:z.array(idSchema).min(1).max(12).optional(),publisher_only:z.literal(true).optional()}),await jsonBody(req));
         if(rawSlot!==undefined&&input.agent_slot!==undefined&&input.agent_slot!==agentSlot)throw new Error("COORDINATOR_AGENT_SLOT_CONFLICT");
         const key=req.headers["idempotency-key"];if(typeof key!=="string")throw new Error("COORDINATOR_IDEMPOTENCY_KEY_REQUIRED");
-        const result=idempotent(db,`recovery-${hashCanonical([worker.worker_id,jobId]).slice(0,40)}`,key,input,Date.now(),()=>({job:claimNextJob(db,worker.worker_id,"bbc-pipeline-v1",input.lease_ms,Date.now(),undefined,input.agent_slot??agentSlot,{jobId,expectedStatus:input.expected_status})}));if(result.job){assertWorkerLease(db,result.job.job_id,worker.worker_id,result.job.fencing_token);assertBbcAgentSlot(db,result.job.job_id,worker.worker_id,result.job.fencing_token,input.agent_slot??agentSlot);}return send(res,200,{job:result.job?{...getJob(db,result.job.job_id),agent_slot:result.job.agent_slot}:null});
+        const result=idempotent(db,`recovery-${hashCanonical([worker.worker_id,jobId]).slice(0,40)}`,key,input,Date.now(),()=>({job:claimNextJob(db,worker.worker_id,"bbc-pipeline-v1",input.lease_ms,Date.now(),undefined,input.agent_slot??agentSlot,{jobId,expectedStatus:input.expected_status},undefined,input.today_only===true,input.allowed_stages,input.publisher_only===true)}));if(result.job){assertWorkerLease(db,result.job.job_id,worker.worker_id,result.job.fencing_token);assertBbcAgentSlot(db,result.job.job_id,worker.worker_id,result.job.fencing_token,input.agent_slot??agentSlot);}return send(res,200,{job:result.job?{...getJob(db,result.job.job_id),agent_slot:result.job.agent_slot}:null});
       }
       const artifactPut=path.match(new RegExp(`^${API}/jobs/([^/]+)/artifacts/([a-f0-9]{64})/content$`));
       if(method==="PUT"&&artifactPut){
@@ -434,19 +460,86 @@ export function createCoordinatorServer(options:CoordinatorServerOptions):Server
       if(jobMatch){const jobId=decodeURIComponent(jobMatch[1]!),action=jobMatch[2]??"";if(method==="GET"&&!action){const fencingToken=Number(req.headers["x-fencing-token"]);if(!Number.isSafeInteger(fencingToken)||fencingToken<1)throw new Error("COORDINATOR_FENCING_TOKEN_REQUIRED");assertRequestLease(jobId,fencingToken);const job=getJob(db,jobId);if(!job)return fail(res,404,"COORDINATOR_JOB_NOT_FOUND",requestId);return send(res,200,{job,publication_limits:{artifact_bytes:maxArtifactBytes,media_bytes:BBC_PUBLICATION_MAX_MEDIA,small_bytes:BBC_PUBLICATION_MAX_SMALL,title_chars:BBC_PUBLICATION_MAX_TITLE_LENGTH,publisher_configured:!!options.firebasePublisher}});}
         if(method==="GET"&&action==="artifacts"){const fencingToken=Number(req.headers["x-fencing-token"]);assertRequestLease(jobId,fencingToken);const artifacts=listJobArtifacts(db,jobId) as Array<Record<string,any>>;const job=getJob(db,jobId)!;return send(res,200,{artifacts,manifest_hash:coordinatorPublicationManifestHash(job,artifacts)});}
         if(method==="GET"&&action==="quality-receipts"){const fencingToken=Number(req.headers["x-fencing-token"]);assertRequestLease(jobId,fencingToken);return send(res,200,{receipts:listJobQualityReceipts(db,jobId)});}
+        if(method==="POST"&&action==="native-validation/start"){
+          if(!options.museNativeValidator)return fail(res,503,"COORDINATOR_NATIVE_VALIDATOR_UNAVAILABLE",requestId,true);
+          if(!worker.capabilities.includes("bbc.pipeline"))return fail(res,403,"COORDINATOR_NATIVE_FORBIDDEN",requestId);
+          const input=parsed(leaseSchema.extend({request_id:idSchema}).strict(),await jsonBody(req));
+          assertRequestLease(jobId,input.fencing_token);
+          const selected=nativeInputs(jobId);
+          const runKey=hashCanonical([worker.worker_id,jobId,input.request_id]);
+          const prior=nativeRuns.get(runKey);
+          if(prior){if(prior.fence!==input.fencing_token||prior.slot!==agentSlot||prior.dependency!==selected.dependency)throw Error("COORDINATOR_NATIVE_REQUEST_CONFLICT");return send(res,202,nativeView(prior));}
+          for(const [key,item] of nativeRuns)if(item.finishedAt!==undefined&&Date.now()-item.finishedAt>15*60_000)nativeRuns.delete(key);
+          if(nativeBusy||nativeRuns.size>=64)return fail(res,503,"COORDINATOR_NATIVE_BUSY",requestId,true);
+          const run:NativeRun={workerId:worker.worker_id,jobId,fence:input.fencing_token,slot:agentSlot,dependency:selected.dependency,state:"RUNNING"};
+          nativeRuns.set(runKey,run);nativeBusy=true;
+          const config=options.museNativeValidator;
+          void (async()=>{
+            try{
+              for(const ref of [selected.media,selected.subtitle,selected.learning]){
+                const size=await verifyStoredArtifact(artifactPath(artifactRoot,String(ref.sha256)).path,String(ref.sha256),maxArtifactBytes);
+                if(size!==Number(ref.size_bytes))throw Error("COORDINATOR_ARTIFACT_SIZE_MISMATCH");
+              }
+              const evidence=await runCoordinatorNativeValidation(config,{subtitlePath:artifactPath(artifactRoot,String(selected.subtitle.sha256)).path,learningPath:artifactPath(artifactRoot,String(selected.learning.sha256)).path,subtitleSha256:String(selected.subtitle.sha256),learningSha256:String(selected.learning.sha256)});
+              if(nativeStopping)throw Error("COORDINATOR_NATIVE_STOPPING");
+              const currentWorker=authenticateWorker(db,token);
+              if(currentWorker.worker_id!==run.workerId||!currentWorker.capabilities.includes("bbc.pipeline"))throw Error("COORDINATOR_NATIVE_FORBIDDEN");
+              assertRequestLease(jobId,input.fencing_token);
+              if(nativeInputs(jobId).dependency!==selected.dependency)throw Error("COORDINATOR_NATIVE_DEPENDENCY_CHANGED");
+              const payload={...evidence,source:"coordinator-native-dart-v1",media_sha256:selected.media.sha256};
+              const receipt=submitQualityReceipt(db,jobId,{worker_id:run.workerId,fencing_token:run.fence},{receipt_type:"native_validation",receipt_sha256:hashCanonical(payload),dependency_hash:run.dependency,validator_version:"coordinator-native-dart-v1",payload});
+              run.receipt_id=receipt.receipt_id;run.state="PASSED";
+            }catch(error){run.state="FAILED";const code=error instanceof Error?error.message:"";run.error_code=/^COORDINATOR_[A-Z0-9_]{1,100}$/.test(code)?code:"COORDINATOR_NATIVE_VALIDATION_FAILED";}
+            finally{run.finishedAt=Date.now();nativeBusy=false;}
+          })();
+          return send(res,202,nativeView(run));
+        }
+        if(method==="POST"&&action==="native-validation/advance"){
+          if(!options.museNativeValidator)return fail(res,503,"COORDINATOR_NATIVE_VALIDATOR_UNAVAILABLE",requestId,true);
+          if(!worker.capabilities.includes("bbc.pipeline"))return fail(res,403,"COORDINATOR_NATIVE_FORBIDDEN",requestId);
+          const input=parsed(leaseSchema.strict(),await jsonBody(req));
+          assertRequestLease(jobId,input.fencing_token);
+          const selected=nativeInputs(jobId);
+          requireTrustedNative(jobId,selected.dependency,options.museNativeValidator.manifestSha256);
+          return send(res,200,{job:reportCheckpoint(db,jobId,{worker_id:worker.worker_id,fencing_token:input.fencing_token},{stage:"NATIVE_VALIDATION",status:"PENDING"})});
+        }
+        if(method==="GET"&&action.startsWith("native-validation/status/")){
+          const requestKey=decodeURIComponent(action.slice("native-validation/status/".length));
+          if(!idSchema.safeParse(requestKey).success)throw Error("COORDINATOR_NATIVE_REQUEST_INVALID");
+          const fence=Number(req.headers["x-fencing-token"]);
+          if(!Number.isSafeInteger(fence)||fence<1)throw Error("COORDINATOR_FENCING_TOKEN_REQUIRED");
+          assertRequestLease(jobId,fence);
+          const run=nativeRuns.get(hashCanonical([worker.worker_id,jobId,requestKey]));
+          if(!run||run.fence!==fence||run.slot!==agentSlot)return fail(res,404,"COORDINATOR_NATIVE_REQUEST_NOT_FOUND",requestId);
+          if(nativeInputs(jobId).dependency!==run.dependency)throw Error("COORDINATOR_NATIVE_DEPENDENCY_CHANGED");
+          return send(res,200,nativeView(run));
+        }
+        if(method==="GET"&&action.startsWith("publication-request/")){
+          const key=decodeURIComponent(action.slice("publication-request/".length));
+          if(!idSchema.safeParse(key).success)throw Error("COORDINATOR_PUBLICATION_REQUEST_INVALID");
+          const row=db.prepare("SELECT publication_id,state,publication_generation,manifest_hash,last_error_code FROM coordinator_publications WHERE job_id=? AND idempotency_key=? AND request_worker_id=?").get(jobId,key,worker.worker_id) as Record<string,unknown>|undefined;
+          if(!row)return fail(res,404,"COORDINATOR_PUBLICATION_NOT_FOUND",requestId);
+          return send(res,200,{publication_id:row.publication_id,state:row.state,publication_generation:row.publication_generation,manifest_hash:row.manifest_hash,completed:row.state==="COMPLETED"});
+        }
         const publicationStatus=action.match(/^publications\/([^/]+)$/);
         if(method==="GET"&&publicationStatus){const row=db.prepare("SELECT publication_id,state,publication_generation,request_worker_id,last_error_code FROM coordinator_publications WHERE publication_id=? AND job_id=?").get(decodeURIComponent(publicationStatus[1]!),jobId) as {publication_id:string;state:string;publication_generation:number;request_worker_id:string|null;last_error_code:string|null}|undefined;if(!row||row.request_worker_id!==worker.worker_id)return fail(res,404,"COORDINATOR_PUBLICATION_NOT_FOUND",requestId);return send(res,200,{publication_id:row.publication_id,state:row.state,publication_generation:row.publication_generation,completed:row.state==="COMPLETED",...(row.last_error_code?{last_error_code:/^(COORDINATOR|BBC)_[A-Z0-9_]{1,100}$/.test(row.last_error_code)?row.last_error_code:"COORDINATOR_PUBLICATION_FAILED"}:{})});}
         if(method==="POST"&&action==="lease/renew"){const input=parsed(leaseSchema.extend({lease_ms:z.number().int().min(30_000).max(3_600_000).optional()}),await jsonBody(req));assertRequestSlot(jobId,input.fencing_token);return send(res,200,renewLease(db,jobId,{worker_id:worker.worker_id,fencing_token:input.fencing_token},input.lease_ms));}
         if(method==="POST"&&action==="lease/release"){const input=parsed(leaseSchema,await jsonBody(req));assertRequestSlot(jobId,input.fencing_token);return send(res,200,releaseLease(db,jobId,{worker_id:worker.worker_id,fencing_token:input.fencing_token}));}
         if(method==="PUT"&&action==="checkpoint"){const input=parsed(checkpointSchema,await jsonBody(req));assertRequestSlot(jobId,input.fencing_token);return send(res,200,{job:reportCheckpoint(db,jobId,{worker_id:worker.worker_id,fencing_token:input.fencing_token},{stage:input.stage,status:input.status,...(input.patch?{patch:input.patch}:{}),...(input.checkpoint?{checkpoint:input.checkpoint}:{})})});}
         if(method==="POST"&&action==="artifacts"){const input=parsed(artifactSchema,await jsonBody(req));assertRequestSlot(jobId,input.fencing_token);const target=artifactPath(artifactRoot,input.sha256);if(!existsSync(target.path))throw new Error("COORDINATOR_ARTIFACT_NOT_UPLOADED");const size=await verifyStoredArtifact(target.path,input.sha256,maxArtifactBytes);if(size!==input.size_bytes)throw new Error("COORDINATOR_ARTIFACT_SIZE_MISMATCH");return send(res,201,registerArtifact(db,jobId,{worker_id:worker.worker_id,fencing_token:input.fencing_token},{sha256:input.sha256,size_bytes:input.size_bytes,artifact_type:input.artifact_type,storage_key:target.key,...(input.schema_version?{schema_version:input.schema_version}:{}),...(input.validator_version?{validator_version:input.validator_version}:{}),...(input.dependency_hash?{dependency_hash:input.dependency_hash}:{})}));}
-        if(method==="POST"&&action==="quality-receipts"){const input=parsed(receiptSchema,await jsonBody(req));assertRequestSlot(jobId,input.fencing_token);return send(res,201,submitQualityReceipt(db,jobId,{worker_id:worker.worker_id,fencing_token:input.fencing_token},input));}
+        if(method==="POST"&&action==="quality-receipts"){const input=parsed(receiptSchema,await jsonBody(req));if(input.validator_version==="coordinator-native-dart-v1"||input.payload.source==="coordinator-native-dart-v1")return fail(res,403,"COORDINATOR_NATIVE_RECEIPT_FORBIDDEN",requestId);assertRequestSlot(jobId,input.fencing_token);return send(res,201,submitQualityReceipt(db,jobId,{worker_id:worker.worker_id,fencing_token:input.fencing_token},input));}
         if(method==="POST"&&action==="publications/prepare"){
           if(!options.firebasePublisher)return fail(res,503,"COORDINATOR_SERVER_PUBLISHER_UNAVAILABLE",requestId,true);
           const input=parsed(publicationSchema,await jsonBody(req));assertRequestSlot(jobId,input.fencing_token);
           // Resolve credentials before making a durable request so missing configuration remains an explicit fail-closed 503.
           let probe="";try{probe=await options.firebasePublisher.credentialProvider();}catch{return fail(res,503,"COORDINATOR_SERVER_PUBLISHER_CREDENTIAL_UNAVAILABLE",requestId,true);}if(!probe||typeof probe!=="string")return fail(res,503,"COORDINATOR_SERVER_PUBLISHER_CREDENTIAL_UNAVAILABLE",requestId,true);
           const savedJob=getJob(db,jobId);if(!savedJob)return fail(res,404,"COORDINATOR_JOB_NOT_FOUND",requestId);
+          if(input.require_server_native){
+            if(!options.museNativeValidator||savedJob.checkpoint.quality_pipeline_version!==3)throw Error("COORDINATOR_NATIVE_PUBLICATION_POLICY_REQUIRED");
+            const h=savedJob.checkpoint.hashes as Record<string,unknown>|undefined;
+            if(!h||![h.media,h.subtitle,h.learning_content].every(v=>typeof v==="string"&&HASH.test(v)))throw Error("COORDINATOR_NATIVE_HASHES_REQUIRED");
+            requireTrustedNative(jobId,hashCanonical({media:h.media,subtitle:h.subtitle,learning_content:h.learning_content}),options.museNativeValidator.manifestSha256);
+          }
           const refs=db.prepare(`SELECT r.sha256,a.size_bytes,r.stage,r.artifact_type,r.dependency_hash FROM coordinator_artifact_refs r JOIN coordinator_artifacts a USING(sha256) WHERE r.job_id=?`).all(jobId) as Array<Record<string,any>>;
           const manifestHash=coordinatorPublicationManifestHash({job_id:savedJob.job_id,job_key:savedJob.job_key,title:savedJob.title,checkpoint:savedJob.checkpoint},refs);
           if(manifestHash!==input.manifest_hash)throw new Error("COORDINATOR_PUBLICATION_MANIFEST_MISMATCH");
@@ -481,6 +574,6 @@ export function createCoordinatorServer(options:CoordinatorServerOptions):Server
   const maintenanceTimer=setInterval(recoveryScan,15_000);maintenanceTimer.unref();
   const publisherTimer=setInterval(()=>void publisherPump(),2_000);publisherTimer.unref();
   void publisherPump();
-  server.on("close",()=>{clearInterval(maintenanceTimer);clearInterval(publisherTimer);publisherStopping=true;if(!publisherBusy&&!databaseClosed){databaseClosed=true;db.close();}});
+  server.on("close",()=>{clearInterval(maintenanceTimer);clearInterval(publisherTimer);publisherStopping=true;nativeStopping=true;if(!publisherBusy&&!databaseClosed){databaseClosed=true;db.close();}});
   return server;
 }

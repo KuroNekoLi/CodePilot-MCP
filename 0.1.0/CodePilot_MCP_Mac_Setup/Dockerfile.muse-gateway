@@ -1,0 +1,39 @@
+FROM node:22-bookworm-slim AS whisper-build
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates git cmake g++ make && rm -rf /var/lib/apt/lists/*
+WORKDIR /whisper
+RUN git init && git remote add origin https://github.com/ggml-org/whisper.cpp.git && git fetch --depth=1 origin d1be6fde11ac6e0407606b4e42fe72d34add8037 && git checkout --detach FETCH_HEAD && test "$(git rev-parse HEAD)" = d1be6fde11ac6e0407606b4e42fe72d34add8037
+RUN cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF -DGGML_NATIVE=OFF -DWHISPER_BUILD_TESTS=OFF -DWHISPER_BUILD_EXAMPLES=ON && cmake --build build --target whisper-cli -j2
+
+FROM node:22-bookworm-slim AS build
+WORKDIR /app
+COPY package.json package-lock.json ./
+RUN npm ci --ignore-scripts
+COPY tsconfig.json tsconfig.muse.json ./
+COPY src/muse/gateway.ts src/muse/main.ts src/muse/transfer.ts src/muse/execution.ts src/muse/completion.ts ./src/muse/
+COPY src/coordinator/bbc-retention.ts src/coordinator/bbc-client.ts src/coordinator/job-key.ts src/coordinator/worker-pool.ts ./src/coordinator/
+COPY src/workflows/bbc-quality-v3.ts src/workflows/bbc-quality.ts ./src/workflows/
+RUN ./node_modules/.bin/tsc -p tsconfig.muse.json && npm prune --omit=dev --ignore-scripts
+
+FROM node:22-bookworm-slim
+ENV NODE_ENV=production
+ENV MUSE_BIND_HOST=0.0.0.0
+ENV MUSE_GATEWAY_PORT=8091
+WORKDIR /app
+RUN apt-get update && apt-get install -y --no-install-recommends python3 python3-venv ffmpeg ca-certificates libgomp1 libstdc++6 && rm -rf /var/lib/apt/lists/*
+RUN python3 -m venv /opt/yt-dlp && /opt/yt-dlp/bin/pip install --no-cache-dir yt-dlp==2026.12.06
+COPY --from=whisper-build /whisper/build/bin/whisper-cli /usr/local/bin/whisper-cli
+ENV YT_DLP_PATH=/opt/yt-dlp/bin/yt-dlp
+ENV BBC_WHISPER_PATH=/usr/local/bin/whisper-cli
+COPY scripts/bbc-quality-v3.py ./scripts/
+COPY package.json ./
+COPY skills/bbc-news-pipeline/SKILL.md skills/bbc-news-pipeline/MUSE.md ./skills/bbc-news-pipeline/
+COPY skills/youtube-download/SKILL.md ./skills/youtube-download/
+COPY skills/learning-content/WORKFLOW.md ./skills/learning-content/
+COPY skills/learning-content/chatgpt-learning-kit ./skills/learning-content/chatgpt-learning-kit
+COPY docs/BBC_PIPELINE_V3.md docs/BBC_QUALITY_POLICY_V2.md ./docs/
+ENV MUSE_SKILL_ROOT=/app
+COPY --from=build /app/node_modules ./node_modules
+COPY --from=build /app/dist ./dist
+USER node
+EXPOSE 8091
+CMD ["node","dist/muse/main.js"]

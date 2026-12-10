@@ -1,0 +1,20 @@
+# Opt-in image layered over the verified Coordinator; default Coordinator remains unchanged.
+ARG COORDINATOR_BASE_IMAGE=codepilot/coordinator:muse-staging
+FROM dart:3.14.0-sdk AS native-build
+ENV PUB_CACHE=/opt/muse-pub-cache
+WORKDIR /opt/muse-native
+COPY native/muse-elp/ ./
+RUN dart pub get --enforce-lockfile
+FROM ${COORDINATOR_BASE_IMAGE}
+USER root
+COPY --from=native-build /usr/lib/dart /usr/lib/dart
+COPY --from=native-build /opt/muse-native /opt/muse-native
+COPY --from=native-build /opt/muse-pub-cache /opt/muse-pub-cache
+COPY scripts/muse-native-validate.py /opt/muse-native-validate.py
+ENV MUSE_NATIVE_PYTHON=/usr/bin/python3
+ENV MUSE_NATIVE_WRAPPER=/opt/muse-native-validate.py
+ENV MUSE_NATIVE_BUNDLE=/opt/muse-native
+ENV MUSE_NATIVE_MANIFEST_SHA256=5e4557ca123ad71c3c90d052ce0d14ee73c44360352f261f62a8e88c404ee80b
+ENV MUSE_NATIVE_DART=/usr/lib/dart/bin/dart
+RUN chmod -R a+rX /opt/muse-native /opt/muse-pub-cache /usr/lib/dart && chmod a+r /opt/muse-native-validate.py
+USER node

@@ -1,0 +1,12 @@
+# Example only. Add a dedicated DNS hostname after staging acceptance.
+# Keep existing Coordinator and local MCP routes unchanged.
+muse-worker.example.invalid {
+    # Do not enable access logs of signed transfer paths.
+    @muse path /mcp /transfer/*
+    handle @muse {
+        reverse_proxy muse-worker-gateway:8091
+    }
+    handle {
+        respond "Not found" 404
+    }
+}
