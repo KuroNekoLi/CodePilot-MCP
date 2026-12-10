@@ -69,11 +69,13 @@ export function registerAdapterTools(server: McpServer) {
               enabled: c.enabled,
               allowlisted_tools: Object.keys(c.tools),
             })),
+            desktop_adapter_id: registry.adapters.filter(c => c.enabled && c.kind === "desktop").length === 1 ? registry.adapters.find(c => c.enabled && c.kind === "desktop")!.id : null,
             shell_commands: Object.keys(registry.shell_commands),
             proxy_registration: "stable_tools_no_dynamic_tools_list_required",
           });
         }
         if (!adapter_id) throw new Error("MCP_ADAPTER_ID_REQUIRED");
+        adapter_id = await manager.resolveAdapterId(adapter_id);
         if (action === "tools")
           return data({
             ok: true,
@@ -110,7 +112,7 @@ export function registerAdapterTools(server: McpServer) {
     {
       title: "Shared browser, desktop and Shell session",
       description:
-        "Create an ephemeral working session under the persistent central permission; session start is not a new human approval. Full Trust overrides legacy workspace approvals inside its scope and can authorize native Terminal commands, Chrome and Mac interaction together. In Restricted mode, central workspace routine trust and registered-command limits apply. Query trust_manage status first. Use mode=interactive and scope={} for a Terminal-only session. Specify origins or desktop targets only for browser or desktop tasks. Observe mode is read-only. Browser/App scopes and expiry still apply. stop closes this session/upstreams; emergency_stop activates the persistent global Emergency Stop. Native OS/provider authentication remains required.",
+        "Create an ephemeral working session under the persistent central permission; session start is not a new human approval. Full Trust overrides legacy workspace approvals inside its scope and can authorize native Terminal commands, Chrome and native desktop interaction together. In Restricted mode, central workspace routine trust and registered-command limits apply. Query trust_manage status first. Use mode=interactive and scope={} for a Terminal-only session. Specify origins or desktop targets only for browser or desktop tasks. Observe mode is read-only. Browser/App scopes and expiry still apply. stop closes this session/upstreams; emergency_stop activates the persistent global Emergency Stop. Native OS/provider authentication remains required.",
       inputSchema: z.strictObject({
         project_id: project,
         action: z.enum(["start", "status", "stop", "emergency_stop"]),
@@ -191,10 +193,10 @@ export function registerAdapterTools(server: McpServer) {
       }),
     },
     async (input, context) =>
-      safe(() =>
+      safe(async () =>
         manager.call(
           input.project_id,
-          input.adapter_id,
+          await manager.resolveAdapterId(input.adapter_id),
           input.tool,
           input.arguments,
           input.session_id,

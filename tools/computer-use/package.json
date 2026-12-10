@@ -6,8 +6,10 @@
   "author": "",
   "license": "ISC",
   "dependencies": {
-    "chrome-devtools-mcp": "1.12.0",
-    "mac-use-mcp": "1.1.1"
+    "chrome-devtools-mcp": "1.12.0"
   },
-  "private": true
+  "private": true,
+  "optionalDependencies": {
+    "mac-use-mcp": "1.1.1"
+  }
 }

@@ -169,6 +169,24 @@ export function builtinRegistry() {
           "click",
         ],
       },
+      {
+        id: "windows",
+        label: "Scoped Windows desktop",
+        kind: "desktop",
+        enabled: process.platform === "win32",
+        command: process.execPath,
+        args: [fileURLToPath(new URL("./windows-upstream.js", import.meta.url))],
+        tools: {
+          ...rules(
+            ["screenshot", "list_windows", "get_ui_elements", "check_permissions", "get_screen_info", "get_cursor_position"],
+            ["click", "type_text", "scroll", "press_key", "drag", "move_mouse", "focus_window", "open_application"],
+          ),
+          type_text: { effect: "interactive", arguments_schema: { type: "object", properties: { text: { type: "string", minLength: 1, maxLength: 5000 }, target_app: { type: "string", maxLength: 150 }, target_window_id: { type: "integer", minimum: 1 } }, required: ["text"], additionalProperties: false } },
+          screenshot: { effect: "observe", arguments_schema: { type: "object", properties: { mode: { const: "window", default: "window" }, target_app: { type: "string", maxLength: 150 }, target_window_id: { type: "integer", minimum: 1 }, max_dimension: { type: "integer", minimum: 256, maximum: 1280 }, format: { const: "jpeg" }, ruler: { const: false } }, additionalProperties: false } },
+          double_click: { effect: "interactive", upstream: "click", defaults: { click_count: 2 } },
+        },
+        internal_tools: ["list_windows", "get_ui_elements", "focus_window", "click"],
+      },
     ],
   });
 }

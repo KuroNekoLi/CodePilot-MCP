@@ -232,6 +232,18 @@ export function connectRuntime(config, { tunnel, npm, root = projectRoot, env = 
       if (!existsSync(join(root, 'dist', 'index.js'))) throw new Error('Build completed without dist/index.js. The runtime was not stopped.');
     }
     if (!existsSync(join(root, 'dist', 'index.js'))) throw new Error('Release build missing; runtime was not stopped.');
+    // Adapter dependencies are separate from the core runtime's npm lockfile.
+    const adapterRoot = join(root, '..', '..', 'tools', 'computer-use');
+    if (existsSync(join(adapterRoot, 'package-lock.json'))) {
+      const adapterFingerprint = createHash('sha256').update(readFileSync(join(adapterRoot, 'package-lock.json'))).update(`${process.platform}-${process.arch}-${process.versions.modules}`).digest('hex');
+      const adapterStamp = join(adapterRoot, 'node_modules', '.codepilot-platform-dependencies');
+      const chromeEntry = join(adapterRoot, 'node_modules', 'chrome-devtools-mcp', 'build', 'src', 'bin', 'chrome-devtools-mcp.js');
+      if (!existsSync(chromeEntry) || !existsSync(adapterStamp) || readFileSync(adapterStamp, 'utf8').trim() !== adapterFingerprint) {
+        execute(process.execPath, [npm, 'ci', '--ignore-scripts', '--no-audit', '--no-fund'], { cwd: adapterRoot, env: buildEnv });
+        writeFileSync(adapterStamp, adapterFingerprint + '\n');
+      }
+      execute(process.execPath, [join(root, 'scripts', 'setup-computer-use.mjs')], { cwd: root, env: buildEnv });
+    }
     // Oracle is optional; configured hosts must pass dependency preflight before any stop/reservation.
     execute(process.execPath, [join(root, 'scripts', 'setup-oracle.mjs'), '--if-configured'], { cwd: root, env: buildEnv });
     try { status = readStatus(); } catch { status = null; }

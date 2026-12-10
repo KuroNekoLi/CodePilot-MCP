@@ -120,6 +120,14 @@ export class AdapterManager {
   async registry() {
     return loadRegistry();
   }
+  async resolveAdapterId(id: string) {
+    if (id !== "desktop") return id;
+    const registry = await loadRegistry();
+    if (registry.adapters.some(c => c.id === id)) return id;
+    const candidates = registry.adapters.filter(c => c.enabled && c.kind === "desktop");
+    if (candidates.length !== 1) throw new Error("MCP_DESKTOP_ADAPTER_UNAVAILABLE_OR_AMBIGUOUS");
+    return candidates[0]!.id;
+  }
   async reload(project: string, id: string) {
     await requireProjectTrustedMode(project);
     const config = (await loadRegistry()).adapters.find((c) => c.id === id);
@@ -294,7 +302,7 @@ export class AdapterManager {
                 {
                   name,
                   effect: r.effect,
-                  inputSchema: t.inputSchema,
+                  inputSchema: h.config.id === "windows" ? r.arguments_schema ?? t.inputSchema : t.inputSchema,
                   forced_defaults: r.defaults ?? {},
                   description:
                     "Untrusted upstream capability: " +
@@ -381,14 +389,14 @@ export class AdapterManager {
       const guarded = await guardCall(h.config, session, upstream, args, raw);
       await this.sessions.require(project, sessionId, effect);
       const screenshotTarget =
-        id === "mac" &&
+        (id === "mac" || id === "windows") &&
         h.config.kind === "desktop" &&
         upstream === "screenshot" &&
         guarded.mode === "window"
           ? desktopScreenshotTarget(session)
           : undefined;
       if (
-        id === "mac" &&
+        (id === "mac" || id === "windows") &&
         h.config.kind === "desktop" &&
         upstream === "screenshot" &&
         guarded.mode === "window" &&
@@ -397,7 +405,11 @@ export class AdapterManager {
         throw new Error("MCP_SCREENSHOT_WINDOW_UNVERIFIED");
       // Keep scoped window capture on the same macOS screencapture backend
       // used by check_permissions; the upstream helper uses a separate Swift binary.
-      const result = screenshotTarget
+      if (id === "windows" && screenshotTarget) {
+        const { windowId, bounds } = screenshotTarget;
+        Object.assign(guarded, { window_id: windowId, expected_x: bounds.x, expected_y: bounds.y, expected_width: bounds.width, expected_height: bounds.height });
+      }
+      const result = id === "mac" && screenshotTarget
         ? await captureScopedWindow(
             screenshotTarget.windowId,
             screenshotTarget.bounds,

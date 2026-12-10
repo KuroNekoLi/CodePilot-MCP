@@ -199,7 +199,7 @@ function scopedAX(data: any, window: any) {
   if (excluded.some((r: any) => !r))
     throw new Error("MCP_AX_WINDOW_SCOPE_UNVERIFIED");
   const privacy = elements
-    .filter((e: any) => /AXTextField|AXSearchField|AXSecureTextField/.test(e.role))
+    .filter((e: any) => /AXTextField|AXTextArea|AXSearchField|AXSecureTextField/.test(e.role))
     .map(rect)
     .filter(Boolean);
   const scoped = elements.filter((element: any) => {
@@ -318,6 +318,8 @@ export async function guardCall(
     return args;
   }
   // Desktop: all window observations and input are restricted to the granted App/window set.
+  if (config.id === "windows" && tool === "screenshot" && args.mode !== undefined && args.mode !== "window")
+    throw new Error("MCP_SCREENSHOT_SCOPE_DENIED");
   if (tool === "check_permissions" || tool === "get_screen_info") return args;
   if (tool === "get_cursor_position") return args;
   let targetApp = String(
@@ -363,14 +365,15 @@ export async function guardCall(
   const windows = resultJson(
     check(await raw("list_windows", { app: target.app })),
   ).windows as any[];
-  const desired = args.target_window_id ?? target.window_id;
+  if (target.window_id !== undefined && args.target_window_id !== undefined && args.target_window_id !== target.window_id)
+    throw new Error("MCP_DESKTOP_WINDOW_DENIED");
+  const desired = target.window_id ?? args.target_window_id;
   delete args.target_window_id;
   const matches = windows.filter(
     (w) =>
       w.app === target.app &&
-      (!desired
-        ? !target.window_title || w.title === target.window_title
-        : w.id === desired) &&
+      (!target.window_title || w.title === target.window_title) &&
+      (!desired || w.id === desired) &&
       !w.minimized,
   );
   if (matches.length !== 1) throw new Error("MCP_WINDOW_AMBIGUOUS_OR_MISSING");
@@ -499,7 +502,12 @@ export async function guardCall(
       candidates.some((e) => risk.test(String(e.title ?? e.description ?? "")))
     )
       throw new Error("MCP_FOCUSED_INPUT_NOT_VERIFIED");
-    check(await raw("click", { ...state.textPoint }));
+    if (config.id === "windows") {
+      args.expected_x = state.textPoint.x;
+      args.expected_y = state.textPoint.y;
+    } else {
+      check(await raw("click", { ...state.textPoint }));
+    }
   }
   if (tool === "click") {
     const tree = scoped,

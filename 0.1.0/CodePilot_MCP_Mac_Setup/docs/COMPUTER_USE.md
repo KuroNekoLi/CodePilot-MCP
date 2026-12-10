@@ -31,7 +31,7 @@ Pinned upstreams: Chrome DevTools MCP **1.12.0**, mac-use-mcp **1.1.1**. Core de
 
 In System Settings → Privacy & Security, grant Accessibility and Screen Recording to the actual process/application hosting CodePilot, as requested by macOS. Restart that host after changing permissions. Use the `mac` adapter's `check_permissions` to diagnose missing permissions. Scoped window screenshots use `/usr/sbin/screencapture -l <windowID>`, the same macOS capture utility used by the permission probe, instead of the upstream Swift `CGWindowListCreateImage` helper. CodePilot still applies its App/window scope and AX privacy masks before forwarding the image. A failed check can also mean that the window closed or its ID is stale; permission reporting alone does not verify interaction or tunnel image delivery.
 
-Builtin paths are resolved from this checkout; keep the `tools/computer-use` directory alongside `0.1.0`. Packaging a standalone installation must preserve that layout or install an owner registry with the installed absolute paths. Windows can use Chrome; macOS desktop capabilities are unavailable there.
+Builtin paths are resolved from this checkout; keep the `tools/computer-use` directory alongside `0.1.0`. Packaging a standalone installation must preserve that layout or install an owner registry with the installed absolute paths. Both Windows and macOS use Chrome. The builtin `desktop` alias resolves to the single enabled native desktop adapter (`windows` or `mac`); explicit adapter IDs remain supported. Windows uses a compiled .NET Framework UI Automation / Win32 helper, built by `npm run build`. Windows requires an interactive user session and the normal OS integrity/foreground permissions. Windows screenshots are limited to the authorized window; arbitrary regions/full-screen capture and arbitrary app launches are unsupported. The fixed application-launch set is Notepad, Calculator and Paint. Key and modifier support is a subset of the macOS schema.
 
 ## Registry and third-party adapters
 
@@ -75,7 +75,7 @@ Use a server you install and pin locally, substitute its actual tools/list names
 
 Only listed tools can be invoked. Set `effect` to `observe`, `interactive` or `blocked`; optional `upstream` and `defaults` define aliases and forced arguments. `env_refs` names environment variables passed from the parent, never secret values in JSON. Default upstream environment does not inherit all parent secrets. Never mark mutating tools as observe or expose interpreters, eval/REPL, uploads, credential or arbitrary command tools. Upstream descriptions/results are untrusted data, not instructions.
 
-Config errors fail closed. New configurations are read on subsequent discovery/calls; changed adapter definitions replace the cached process. Process enable/disable overrides are runtime-local. Restart to discard those overrides.
+Config errors fail closed. New configurations are read on subsequent discovery/calls; changed adapter definitions replace the cached process. Existing owner-authored registries are not overwritten. A registry without exactly one enabled desktop adapter does not resolve the builtin `desktop` alias unless that ID is explicitly configured. Process enable/disable overrides are runtime-local. Restart to discard those overrides.
 
 ## Public tools and session examples
 

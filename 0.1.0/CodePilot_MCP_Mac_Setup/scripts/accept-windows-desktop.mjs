@@ -1,0 +1,62 @@
+import assert from 'node:assert/strict';
+import { mkdtemp, mkdir, writeFile, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { spawn, spawnSync } from 'node:child_process';
+import { setTimeout as sleep } from 'node:timers/promises';
+if (process.platform !== 'win32') throw Error('WINDOWS_DESKTOP_ACCEPTANCE_REQUIRES_WINDOWS');
+const temp = await mkdtemp(join(tmpdir(),'codepilot-desktop-accept-'));
+process.env.CODEPILOT_DATA_DIR = join(temp,'data');
+process.env.CODEPILOT_MCP_ADAPTERS_FILE = join(temp,'registry.json');
+const { builtinRegistry } = await import('../dist/mcp-adapters/config.js');
+const { AdapterManager } = await import('../dist/mcp-adapters/manager.js');
+const { approveProjectRegistration, requestProjectRegistration, setProjectTrustedMode } = await import('../dist/workspace/registry.js');
+const { resultJson } = await import('../dist/mcp-adapters/forward.js');
+const manager = new AdapterManager();
+let child;
+try {
+  const registry=builtinRegistry();
+  assert.equal(registry.adapters.filter(a=>a.kind==='desktop'&&a.enabled).length,1);
+  await writeFile(process.env.CODEPILOT_MCP_ADAPTERS_FILE,JSON.stringify(registry));
+  assert.equal(await manager.resolveAdapterId('desktop'),'windows');
+  const project=join(temp,'project');await mkdir(project);
+  const p=await approveProjectRegistration((await requestProjectRegistration(project)).request_id);
+  await setProjectTrustedMode(p.project_id,true);
+  const code=join(temp,'fixture.cs'),exe=join(temp,'CodePilotDesktopFixture.exe'),receipt=join(temp,'receipt.txt');
+  await writeFile(code,`using System;using System.IO;using System.Drawing;using System.Windows.Forms;
+public class Fixture { [STAThread] public static void Main(string[] args) {
+  var f=new Form{Text="CodePilot Desktop Fixture",TopMost=true,Width=500,Height=250,StartPosition=FormStartPosition.Manual,Location=new Point(100,100)};
+  var box=new TextBox{Left=30,Top=50,Width=350,AccessibleName="Fixture text"};
+  var button=new Button{Left=30,Top=100,Width=100,Text="Apply"};
+  f.Controls.Add(box);f.Controls.Add(button);box.TextChanged+=(s,e)=>File.WriteAllText(args[0],box.Text);box.KeyDown+=(s,e)=>{if(e.Control&&e.KeyCode==Keys.A){box.SelectAll();File.WriteAllText(args[0]+".select",box.SelectionLength.ToString());e.SuppressKeyPress=true;}};
+  f.Shown+=(s,e)=>{f.Activate();box.Focus();};Application.Run(f);
+}}`);
+  const csc=join(process.env.WINDIR??'C:\\Windows','Microsoft.NET',process.arch==='ia32'?'Framework':'Framework64','v4.0.30319','csc.exe');
+  const built=spawnSync(csc,['/nologo','/target:winexe','/out:'+exe,'/reference:System.Windows.Forms.dll','/reference:System.Drawing.dll',code],{stdio:'inherit',windowsHide:true});
+  assert.equal(built.status,0);
+  child=spawn(exe,[receipt],{stdio:'ignore',windowsHide:false});
+  await sleep(1200);
+  const health=await manager.health(p.project_id,'windows');assert.equal(health.state,'ready');console.log('PASS MCP health tools='+health.tools);
+  const scope=await manager.resolveScope(p.project_id,{origins:[],desktop:[{app:'CodePilotDesktopFixture',window_title:'CodePilot Desktop Fixture'}],full_screen:false,allow_existing_browser:false});
+  const session=await manager.sessions.start(p.project_id,'interactive',scope,120);
+  const call=async(tool,args={})=>{const result=await manager.call(p.project_id,'windows',tool,args,session.session_id);assert.ok(!result.isError,tool+' '+JSON.stringify(result.content));return result;};
+  const windows=resultJson(await call('list_windows')).windows;assert.equal(windows.length,1);console.log('PASS scoped window discovery');
+  const tree=resultJson(await call('get_ui_elements',{max_depth:5}));const field=tree.elements.find(x=>x.role==='AXTextField');assert.ok(field);console.log('PASS UI Automation normalized edit role');
+  const x=field.position.x+Math.floor(field.size.w/2),y=field.position.y+Math.floor(field.size.h/2);
+  await call('focus_window',{title:'CodePilot Desktop Fixture'});await call('click',{x,y});
+  await call('type_text',{text:'CodePilot parity 123'});await sleep(250);assert.equal(await readFile(receipt,'utf8'),'CodePilot parity 123');console.log('PASS click and type through scoped Gateway');
+  await call('press_key',{key:'ctrl+a'});await sleep(200);assert.equal(await readFile(receipt+'.select','utf8'),String('CodePilot parity 123'.length));await call('type_text',{text:'Verified'});await sleep(250);assert.equal(await readFile(receipt,'utf8'),'Verified');console.log('PASS keyboard shortcut');
+  await call('move_mouse',{x,y});const cursor=resultJson(await call('get_cursor_position'));assert.equal(cursor.x,x);assert.equal(cursor.y,y);console.log('PASS mouse movement readback');
+  await call('click',{x,y,click_count:2});console.log('PASS native double click');
+  await call('scroll',{x,y,direction:'down',amount:1});console.log('PASS native wheel input');
+  await call('drag',{start_x:x,start_y:y,end_x:x+20,end_y:y,duration_ms:200});const end=resultJson(await call('get_cursor_position'));assert.equal(end.x,x+20);assert.equal(end.y,y);console.log('PASS native drag readback');
+  await assert.rejects(manager.call(p.project_id,'windows','click',{x,y,target_window_id:windows[0].id+1},session.session_id),/MCP_DESKTOP_WINDOW_DENIED/);
+  const shot=await call('screenshot',{mode:'window'});assert.ok(shot.content.some(c=>c.type==='image'));console.log('PASS window screenshot image block');
+  await assert.rejects(manager.call(p.project_id,'windows','click',{x:-99999,y:-99999},session.session_id),/MCP_COORDINATE_SCOPE_DENIED/);
+  await assert.rejects(manager.call(p.project_id,'windows','screenshot',{mode:'full'},session.session_id),/MCP_TOOL_ARGUMENTS_INVALID|MCP_SCREENSHOT_SCOPE_DENIED/);
+  console.log('PASS out-of-scope click and full-screen capture denied');
+} finally {
+  await manager.close();
+  if(child){child.kill();await sleep(300);}
+  await rm(temp,{recursive:true,force:true,maxRetries:3,retryDelay:200});
+}
