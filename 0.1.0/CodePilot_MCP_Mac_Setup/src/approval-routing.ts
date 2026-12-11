@@ -2,7 +2,7 @@ import { centralTrust } from "./trust/manager.js";
 import { getApprovedProject } from "./workspace/registry.js";
 
 export const nativeFileWriteInstructions =
-  "For a user-requested file write outside a granted project, use the existing Full Trust grant with scope.terminal=native_commands. Read trust_manage status, start an interactive computer_session with scope={} for any project in that grant, and call computer_shell with the destination's absolute path. The session project supplies the working directory only. Do not register the destination or ask for another CodePilot approval. OS permissions still apply.";
+  "For a user-requested file write outside a granted project, use the existing Full Trust grant with scope.terminal=native_commands. Start an interactive computer_session with scope={} for a known project in that grant, then call computer_shell with the destination's absolute path. The server validates the current grant at session start and at execution. Use trust_manage status for diagnosis or when the eligible project or grant scope is unknown, not as a routine preflight. The session project supplies the working directory only. Do not register the destination or ask for another CodePilot approval. OS permissions still apply.";
 
 export function nativeFileWriteAlternative() {
   const { mode, active, grant } = centralTrust.query();

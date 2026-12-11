@@ -210,6 +210,34 @@ test("Full Trust advertises no data-tool iframe and routes preview directly to a
     assert.equal((rejected.structuredContent as any).ui.required, false);
     assert.equal((rejected.structuredContent as any).next_action, undefined);
   }));
+test("Fresh MCP client starts and uses an authorized session without a trust status preflight", () =>
+  fixture("full", async (c, p) => {
+    const { tools } = await c.listTools();
+    for (const name of ["computer_session", "computer_shell", "hello", "code_patch", "code_change_set"]) {
+      const tool = tools.find((t) => t.name === name);
+      assert.ok(tool?.description, name);
+      assert.doesNotMatch(tool.description, /(?:Query|Read) trust_manage status(?: first|,| and)/i);
+    }
+    const session = await call(c, "computer_session", {
+      action: "start", project_id: p.project_id, mode: "interactive", scope: {},
+    });
+    assert.equal(session.authorization, "central_full_trust");
+    const args = {
+      project_id: p.project_id, session_id: session.session_id,
+      command: process.execPath, args: ["--version"],
+    };
+    try {
+      assert.equal((await call(c, "computer_shell", args)).exit_code, 0);
+      await call(c, "trust_manage", { action: "revoke" });
+      const denied = await c.callTool({ name: "computer_shell", arguments: args });
+      assert.equal(denied.isError, true);
+    } finally {
+      await c.callTool({ name: "computer_session", arguments: {
+        action: "stop", project_id: p.project_id, session_id: session.session_id,
+      } });
+    }
+  }, "native_commands"));
+
 test("Full Trust routes user-requested writes outside project roots to the existing native Terminal grant", () =>
   fixture("full", async (c, p, root) => {
     const outside = join(root, "..", "outside project");
