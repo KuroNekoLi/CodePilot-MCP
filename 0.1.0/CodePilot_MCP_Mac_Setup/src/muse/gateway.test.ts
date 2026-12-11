@@ -60,6 +60,18 @@ test("Muse contract: negotiate all three versions; default read only; deny unkno
   }finally{await close(gateway);}
 });
 
+test("supervisor restart pause rejects new RPCs and resumes after deferred restart",async()=>{
+  const key=random(),gateway=createMuseGateway({coordinatorBase:"http://127.0.0.1:9",workerId:"muse-test",workerCredential:random(),clientKeySha256:hash(key),allowedHost:host});
+  const base=await listen(gateway);
+  try{
+    const rpc=client(base,key);
+    assert.equal(gateway.tryPauseForRestart(),true);
+    assert.equal(gateway.tryPauseForRestart(),false);
+    assert.equal((await rpc("tools/list")).status,503);
+    gateway.resumeAfterDeferredRestart();
+    assert.equal((await rpc("tools/list")).status,200);
+  }finally{await close(gateway);}
+});
 test("real Coordinator: today only, independent worker, idempotent claim, distinct slots, wrong fence and revoke",async()=>{
   const root=mkdtempSync(join(tmpdir(),"muse-gateway-"));
   const dbPath=join(root,"state.sqlite3"),worker=random(),key=random();

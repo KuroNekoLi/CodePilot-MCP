@@ -339,8 +339,9 @@ export function createMuseGateway(o:MuseGatewayOptions){
   validateOptions(o);
   const bundle=o.skillRoot?loadSkillBundle(o.skillRoot):undefined;
   const execution=new ExecutionRegistry();
-  const expected=Buffer.from(o.clientKeySha256,"hex");let active=0;
+  const expected=Buffer.from(o.clientKeySha256,"hex");let active=0,paused=false;
   const server=createServer(async(req,res)=>{
+    if(paused){reject(res,503,"MUSE_LOCAL_RESTART_PENDING");return;}
     if(req.url?.startsWith("/transfer/")){
       if(req.headers.host!==o.allowedHost||req.headers.origin!==undefined){reject(res,403,"MUSE_HOST_OR_ORIGIN_INVALID");return;}
       if(active>=8){reject(res,429,"MUSE_BUSY");return;}
@@ -377,5 +378,5 @@ export function createMuseGateway(o:MuseGatewayOptions){
     finally{active--;if(mcp)await mcp.close().catch(()=>{});}
   });
   server.requestTimeout=25_000;server.headersTimeout=10_000;server.keepAliveTimeout=5_000;
-  return server;
+  return Object.assign(server,{tryPauseForRestart(){if(active!==0||paused)return false;paused=true;return true;},resumeAfterDeferredRestart(){paused=false;}});
 }
