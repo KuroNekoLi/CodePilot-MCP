@@ -1,0 +1,9 @@
+# Candidate shared linux/amd64 runtime. Supply a reviewed upstream digest.
+ARG NODE_BASE
+FROM ${NODE_BASE}
+ENV NODE_ENV=production
+RUN apt-get update && apt-get install -y --no-install-recommends python3 ffmpeg \
+    && rm -rf /var/lib/apt/lists/*
+WORKDIR /app
+LABEL org.opencontainers.image.source="https://github.com/KuroNekoLi/CodePilot-MCP" \
+      org.opencontainers.image.title="CodePilot shared runtime base"

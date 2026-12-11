@@ -14,6 +14,9 @@ if docker buildx imagetools inspect "$tag" >/dev/null 2>"$error_file"; then
   echo "Existing Publisher fingerprint image found; skipping Docker build."
 elif { grep -Eiq 'manifest unknown|no such manifest|manifest.*not found|not found: manifest' "$error_file" || grep -Fq "$tag: not found" "$error_file"; } &&
      ! grep -Eiq 'unauthori[sz]ed|denied|forbidden|timeout|connection refused|TLS|429|5[0-9][0-9] Bad' "$error_file"; then
+  # Initialize a persistent registry-cache builder only after a confirmed miss.
+  docker buildx create --name publisher-builder --driver docker-container --use
+  docker buildx inspect --bootstrap
   docker buildx build --pull --platform linux/amd64 -f Dockerfile.publisher \
     --build-arg "VCS_REF=$commit" --build-arg "BUILD_FINGERPRINT=$fingerprint" \
     --cache-from "type=registry,ref=$cache_ref" \

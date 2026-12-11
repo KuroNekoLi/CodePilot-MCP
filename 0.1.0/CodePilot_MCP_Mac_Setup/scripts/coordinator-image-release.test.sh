@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
-release="$(cd "$(dirname "$0")" && pwd)/coordinator-image-release.sh"
+service="${1:-coordinator}"
+case "$service" in coordinator|publisher) ;; *) exit 2 ;; esac
+export SERVICE="$service"
+release="$(cd "$(dirname "$0")" && pwd)/$service-image-release.sh"
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 mkdir -p "$tmp/bin" "$tmp/scripts"
@@ -17,9 +20,11 @@ cat > "$tmp/bin/docker" <<'MOCK'
 set -eu
 echo "$*" >> "$MOCK_LOG"
 case "$1 $2" in
+  "buildx create") [[ "$*" == *"--name $SERVICE-builder --driver docker-container --use"* ]] ;;
+  "buildx inspect") [[ "$*" == "buildx inspect --bootstrap" ]] ;;
   "buildx build")
-    [[ "$*" == *"--cache-from type=registry,ref=ghcr.io/kuronekoli/codepilot-coordinator:buildcache-linux-amd64"* ]]
-    [[ "$*" == *"--cache-to type=registry,ref=ghcr.io/kuronekoli/codepilot-coordinator:buildcache-linux-amd64,mode=max,image-manifest=true,oci-mediatypes=true"* ]]
+    [[ "$*" == *"--cache-from type=registry,ref=ghcr.io/kuronekoli/codepilot-$SERVICE:buildcache-linux-amd64"* ]]
+    [[ "$*" == *"--cache-to type=registry,ref=ghcr.io/kuronekoli/codepilot-$SERVICE:buildcache-linux-amd64,mode=max,image-manifest=true,oci-mediatypes=true"* ]]
     touch "$MOCK_PUSHED" ;;
   "buildx imagetools")
     if [[ "$MODE" == denied ]]; then echo 'unauthorized: denied' >&2; exit 1; fi
@@ -35,7 +40,7 @@ case "$1 $2" in
   *) echo "Unexpected mock operation: $*" >&2; exit 2 ;;
 esac
 MOCK
-cat > "$tmp/scripts/coordinator-image-smoke.sh" <<'MOCK'
+cat > "$tmp/scripts/$service-image-smoke.sh" <<'MOCK'
 #!/usr/bin/env bash
 set -eu
 echo "smoke $1" >> "$MOCK_LOG"
@@ -50,22 +55,24 @@ for MODE in hit missing denied timeout mismatch; do
   rm -f "$MOCK_PUSHED" "$MOCK_LOG" "$GITHUB_OUTPUT" "$GITHUB_STEP_SUMMARY"
   if [[ "$MODE" == hit || "$MODE" == missing ]]; then
     bash "$release"
-    grep -q '^image=ghcr.io/kuronekoli/codepilot-coordinator@sha256:' "$GITHUB_OUTPUT"
+    grep -q "^image=ghcr.io/kuronekoli/codepilot-$SERVICE@sha256:" "$GITHUB_OUTPUT"
     if [[ "$MODE" == hit ]]; then
       grep -q '^rebuilt=false$' "$GITHUB_OUTPUT"
-      if grep -q '^buildx build' "$MOCK_LOG"; then echo "Unexpected build" >&2; exit 1; fi
+      if grep -Eq '^buildx (build|create|inspect)' "$MOCK_LOG"; then echo "Unexpected build" >&2; exit 1; fi
       if grep -q '^push ' "$MOCK_LOG"; then echo "Unexpected push" >&2; exit 1; fi
     else
       grep -q '^rebuilt=true$' "$GITHUB_OUTPUT"
+      grep -q '^buildx create' "$MOCK_LOG"
+      grep -q '^buildx inspect --bootstrap' "$MOCK_LOG"
       grep -q '^buildx build' "$MOCK_LOG"
       if grep -q '^push ' "$MOCK_LOG"; then echo "Unexpected separate push" >&2; exit 1; fi
       [[ "$(grep -n '^buildx build' "$MOCK_LOG" | cut -d: -f1)" -lt "$(grep -n '^smoke ' "$MOCK_LOG" | tail -1 | cut -d: -f1)" ]]
     fi
   else
     if bash "$release"; then echo "Expected failure: $MODE" >&2; exit 1; fi
-    if grep -q '^buildx build' "$MOCK_LOG"; then echo "Unexpected build" >&2; exit 1; fi
+    if grep -Eq '^buildx (build|create|inspect)' "$MOCK_LOG"; then echo "Unexpected build" >&2; exit 1; fi
     if grep -q '^push ' "$MOCK_LOG"; then echo "Unexpected push" >&2; exit 1; fi
     [[ ! -e "$GITHUB_OUTPUT" ]]
   fi
-  echo "PASS registry scenario: $MODE"
+  echo "PASS $SERVICE registry scenario: $MODE"
 done

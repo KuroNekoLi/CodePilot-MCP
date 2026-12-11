@@ -1,0 +1,56 @@
+name: Shared Runtime Service Integration
+on:
+  push:
+    branches: [feat/shared-runtime-base-v2]
+    paths:
+      - '.github/workflows/runtime-service-candidate.yml'
+      - '0.1.0/CodePilot_MCP_Mac_Setup/Dockerfile.coordinator'
+      - '0.1.0/CodePilot_MCP_Mac_Setup/Dockerfile.publisher'
+      - '0.1.0/CodePilot_MCP_Mac_Setup/runtime-base*.lock.json'
+      - '0.1.0/CodePilot_MCP_Mac_Setup/scripts/runtime-base-contract.test.mjs'
+permissions:
+  contents: read
+  packages: read
+concurrency:
+  group: runtime-service-candidate-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  integration:
+    if: github.repository == 'KuroNekoLi/CodePilot-MCP' && github.ref == 'refs/heads/feat/shared-runtime-base-v2'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+        working-directory: 0.1.0/CodePilot_MCP_Mac_Setup
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - name: Verify lock, fingerprint and deployment contracts
+        run: |
+          set -euo pipefail
+          node --test scripts/runtime-base-contract.test.mjs scripts/runtime-layer-delta.test.mjs scripts/coordinator-build-fingerprint.test.mjs scripts/publisher-build-fingerprint.test.mjs scripts/coordinator-deployment-plan.test.mjs
+          bash scripts/coordinator-image-release.test.sh
+          node scripts/coordinator-build-fingerprint.mjs HEAD
+          node scripts/publisher-build-fingerprint.mjs HEAD
+      - name: Build both services and test shared runtime
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          unset GHCR_TOKEN
+          base="$(jq -er .image runtime-base.lock.json)"
+          docker pull --platform linux/amd64 "$base"
+          for service in coordinator publisher; do
+            fp="$(node "scripts/$service-build-fingerprint.mjs" HEAD)"
+            docker buildx build --platform linux/amd64 --pull --load -f "Dockerfile.$service" --build-arg "VCS_REF=$GITHUB_SHA" --build-arg "BUILD_FINGERPRINT=$fp" -t "codepilot-$service:integration" .
+            bash "scripts/$service-image-smoke.sh" "codepilot-$service:integration"
+            docker run --rm --network none --entrypoint sh "codepilot-$service:integration" -ec 'test "$(id -u)" != 0; python3 --version; ffmpeg -version >/dev/null; ffprobe -version >/dev/null'
+          done
+          docker run --rm --network none --entrypoint sh codepilot-publisher:integration -ec 'test ! -e /app/node_modules; test -w /var/lib/workflow-publisher'
+          docker run --rm --network none --entrypoint sh codepilot-coordinator:integration -ec 'test -w /var/lib/workflow-coordinator/artifacts'
+          docker image inspect "$base" codepilot-coordinator:integration codepilot-publisher:integration > "$RUNNER_TEMP/runtime-service-images.json"
+          node -e 'const [b,c,p]=require(process.argv[1]); for(const i of [c,p]){if(i.Os!==b.Os||i.Architecture!==b.Architecture||JSON.stringify(i.RootFS.Layers.slice(0,b.RootFS.Layers.length))!==JSON.stringify(b.RootFS.Layers))throw Error("Shared layer prefix mismatch");}console.log("Verified identical shared rootfs layer prefix:",b.RootFS.Layers.length)' "$RUNNER_TEMP/runtime-service-images.json"
+      - name: Registry logout
+        if: always()
+        run: docker logout ghcr.io
