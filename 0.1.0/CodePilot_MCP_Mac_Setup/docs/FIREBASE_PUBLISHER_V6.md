@@ -79,3 +79,44 @@ Coordinator-only source does not alter the Publisher fingerprint. These tests
 do not establish Firebase production readback, VPS resource headroom, Registry
 throughput, Docker layer byte reuse, Publisher rollback, or uninterrupted live
 Worker execution.
+
+## 2026-12-11 first V6 production cutover receipt
+
+GitHub Actions Coordinator run #89 completed successfully for main commit
+`b1deea1760098d18eb954fc3214492e93881c95d`. The deployed immutable Coordinator
+image was
+`ghcr.io/kuronekoli/codepilot-coordinator@sha256:5e33e0ab77f03fca05e1057680cabc22c94456a0fde2673097841dd6c4ab84f3`,
+with build fingerprint
+`be4257d02382893bfe8035ebdc209137f78783f8331a06a0e27e7cebac9d5bfc`.
+The fixed VPS deployment entrypoint verified the image and readiness, recreated
+and started `migration-workflow-coordinator-production`, then reported its
+owned maintenance session released. The Coordinator release receipt is
+`coordinator-deployment-receipt-1` from run `48729451627`.
+
+The VPS pull began at 2026-12-11 06:40:29 UTC and verified the digest at
+07:02:31 UTC (about 22 minutes 03 seconds). Docker reported some existing
+layers, but no per-layer byte counts or complete before/after OCI manifest diff
+were captured. This duration is a real production measurement; it does not
+establish the bytes downloaded, sustained throughput, or IPv4/IPv6 cause.
+
+Publisher run #3 built and pushed candidate image
+`ghcr.io/kuronekoli/codepilot-publisher@sha256:56782e73ee8ac730a69e578f39ff28ecddc82de1fceddec088c2502d576ca935`
+with fingerprint
+`9c719fa1e61986c45be594859d535ba5ff90c9bf7c13aa88f91ccfb85bf63761`.
+Its candidate receipt explicitly records `production_deployed: false`. The
+Publisher supervisor, production Compose overlay and credentials have not been
+installed through an approved PUBLISHER-scoped deployment path, so this is not
+Publisher production acceptance and no new Firebase publication is claimed.
+
+The post-deploy Coordinator snapshot showed GLOBAL and PUBLISHER admission
+OPEN with no active central maintenance session. It also showed one live Muse
+transcription lease (job `31614bbc-d8ca-4c96-8c70-111863fe0d97`, owner
+`muse-local-windows`, fencing token 5) with a heartbeat after the Coordinator
+cutover. A matching pre-cutover lease/checkpoint snapshot and artifact readback
+were not captured, so this is partial continuity evidence only. The separate
+Windows CodePilot runtime still reports protocol 3 / `UPDATE_REQUIRED`.
+
+Production acceptance remains incomplete pending Publisher-only deployment
+and rollback, a real Firebase publication/readback, independent Worker lease
+and artifact continuity evidence, VPS resource/disk measurements, and layer
+byte/throughput plus IPv4/IPv6 measurements.
