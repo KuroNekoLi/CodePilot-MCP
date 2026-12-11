@@ -470,6 +470,7 @@ test("Category taxonomy API is authenticated, scoped and read-only",async()=>{
   const row=(field:string,id:string,value:string,owner=uid)=>({name:"projects/test/databases/(default)/documents/users/"+owner+"/libraryChanges/"+field+"_"+id,fields:{ownerId:{stringValue:owner},field:{stringValue:field},entityId:{stringValue:id},value:{stringValue:value}}});
   let reads=0,writes=0;
   const firestore=createServer((req,res)=>{
+    if(req.method==="GET"&&req.url?.endsWith("/users/"+uid+"/syncV3/categoryTaxonomy")){res.writeHead(404).end();return;}
     if(req.method!=="POST" || !req.url?.endsWith("/users/"+uid+":runQuery")){writes++;res.writeHead(405).end();return;}
     const chunks:Buffer[]=[];
     req.on("data",chunk=>chunks.push(Buffer.from(chunk)));

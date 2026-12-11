@@ -129,7 +129,21 @@ export function canonicalLearningPublication(raw: Buffer, reviewedHash: string):
   return { bytes, documentId: hash(Buffer.from(JSON.stringify(["learning-document-v1", payload]))), sha256: hash(bytes) };
 }
 
+export type PublisherReadBudget = {
+  point_read_attempts:number; point_read_missing:number;
+  category_query_attempts:number; category_documents_returned:number;
+  category_query_reused:number; list_request_attempts:number; list_documents_returned:number;
+  category_snapshot_reads:number; category_fence_transactions:number;
+};
+// These are application-level attempts/returned documents, not billed reads.
 export class FirebaseOwnerClient {
+  private readonly budget:PublisherReadBudget={
+    point_read_attempts:0,point_read_missing:0,category_query_attempts:0,
+    category_documents_returned:0,category_query_reused:0,list_request_attempts:0,list_documents_returned:0,
+    category_snapshot_reads:0,category_fence_transactions:0,
+  };
+  readBudget():PublisherReadBudget{return {...this.budget};}
+  noteCategoryReuse(){this.budget.category_query_reused++;}
   constructor(readonly cfg: Config, private readonly credentialProvider: string) {}
   private firestore(path: readonly string[], params?: Record<string, string>): URL {
     const url = new URL(`${this.cfg.firestoreBase??"https://firestore.googleapis.com"}/v1/projects/${this.cfg.project}/databases/(default)/documents/${path.map(encodeURIComponent).join("/")}`);
@@ -148,11 +162,28 @@ export class FirebaseOwnerClient {
     if (!response.ok) throw new Error(`BBC_FIREBASE_HTTP_${response.status}`);
     return response;
   }
-  async readDoc(path: readonly string[], fieldMask?:readonly string[]): Promise<FirestoreDoc | null> {
+  async readDoc(path: readonly string[], fieldMask?:readonly string[],transaction?:string): Promise<FirestoreDoc | null> {
+    this.budget.point_read_attempts++;
+    if(transaction){
+      // The emulator REST GET transaction query parameter fails to decode
+      // protobuf bytes. BatchGet carries the same transaction in the JSON body.
+      const name=`projects/${this.cfg.project}/databases/(default)/documents/${path.join("/")}`;
+      const url=new URL(`${this.cfg.firestoreBase??"https://firestore.googleapis.com/"}/v1/projects/${this.cfg.project}/databases/(default)/documents:batchGet`);
+      const response=await this.request(url,{method:"POST",signal:AbortSignal.timeout(10_000),
+        headers:{"content-type":"application/json"},body:JSON.stringify({documents:[name],transaction,
+          ...(fieldMask?.length?{mask:{fieldPaths:fieldMask}}:{})})});
+      const rows=await response.json() as unknown;
+      if(!Array.isArray(rows)||rows.length!==1)throw new Error("BBC_FIREBASE_TRANSACTION_READ_INVALID");
+      const row=record(rows[0]),found=record(row?.found);
+      if(row?.missing===name&&!found){this.budget.point_read_missing++;return null;}
+      if(!found||found.name!==name||typeof found.updateTime!=="string"||!record(found.fields)||row?.missing!==undefined)
+        throw new Error("BBC_FIREBASE_TRANSACTION_READ_INVALID");
+      return {fields:decodeFields(found.fields as Record<string,Record<string,any>>),updateTime:found.updateTime};
+    }
     const url = this.firestore(path);
     for(const field of fieldMask ?? []) url.searchParams.append("mask.fieldPaths",field);
-    const response = await fetch(url, { headers: { authorization: `Bearer ${this.credentialProvider}` } });
-    if (response.status === 404) return null;
+    const response = await fetch(url, { ...(transaction?{signal:AbortSignal.timeout(10_000)}:{}), headers: { authorization: `Bearer ${this.credentialProvider}` } });
+    if (response.status === 404) {this.budget.point_read_missing++;return null;}
     if (!response.ok) throw new Error(`BBC_FIREBASE_HTTP_${response.status}`);
     const value = await response.json() as { fields?: Record<string, Record<string, any>>; updateTime?: string };
     return { fields: decodeFields(value.fields ?? {}), ...(value.updateTime ? { updateTime: value.updateTime } : {}) };
@@ -161,8 +192,10 @@ export class FirebaseOwnerClient {
     const result: Array<{ id: string; document: FirestoreDoc }> = [];
     let pageToken: string | undefined;
     do {
+      this.budget.list_request_attempts++;
       const response = await this.request(this.firestore(collectionPath, { pageSize: "500", ...(pageToken ? { pageToken } : {}) }));
       const value = await response.json() as { documents?: Array<{ name: string; fields?: Record<string, Record<string, any>>; updateTime?: string }>; nextPageToken?: string };
+      this.budget.list_documents_returned+=value.documents?.length??0;
       for (const row of value.documents ?? []) {
         const id = row.name.split("/").at(-1) ?? "";
         result.push({ id, document: { fields: decodeFields(row.fields ?? {}), ...(row.updateTime ? { updateTime: row.updateTime } : {}) } });
@@ -187,10 +220,12 @@ export class FirebaseOwnerClient {
         value: encodeValue(["folderName", "folderParent", "folderDeleted"]) } },
       limit: 10_001,
     } };
+    this.budget.category_query_attempts++;
     const response = await this.request(url, { method: "POST",
       headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
     const rows = await response.json() as Array<{ document?: { name: string; fields?: Record<string, Record<string, any>>; updateTime?: string } }>;
     if (!Array.isArray(rows)) throw new Error("BBC_FIREBASE_CATEGORY_QUERY_INVALID");
+    this.budget.category_documents_returned+=rows.filter(row=>!!row.document).length;
     const result: Array<{ id: string; document: FirestoreDoc }> = [];
     for (const row of rows) {
       if (!row.document) continue;
@@ -207,10 +242,46 @@ export class FirebaseOwnerClient {
     }
     return result;
   }
-  async commitDocuments(writes:Array<{path:readonly string[];fields:Record<string,unknown>;previous:FirestoreDoc|null}>):Promise<void> {
+  async commitDocuments(writes:Array<{path:readonly string[];fields:Record<string,unknown>;previous:FirestoreDoc|null}>,transaction?:string):Promise<void> {
     const url=new URL(`${this.cfg.firestoreBase??"https://firestore.googleapis.com"}/v1/projects/${this.cfg.project}/databases/(default)/documents:commit`);
-    const body={writes:writes.map(({path,fields,previous})=>({update:{name:`projects/${this.cfg.project}/databases/(default)/documents/${path.map(encodeURIComponent).join("/")}`,fields:Object.fromEntries(Object.entries(fields).map(([k,v])=>[k,encodeValue(v)]))},currentDocument:previous?.updateTime?{updateTime:previous.updateTime}:{exists:false}}))};
-    await this.request(url,{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(body)});
+    const body={...(transaction?{transaction}:{}),writes:writes.map(({path,fields,previous})=>({update:{name:`projects/${this.cfg.project}/databases/(default)/documents/${path.map(encodeURIComponent).join("/")}`,fields:Object.fromEntries(Object.entries(fields).map(([k,v])=>[k,encodeValue(v)]))},currentDocument:previous?.updateTime?{updateTime:previous.updateTime}:{exists:false}}))};
+    await this.request(url,{method:"POST",...(transaction?{signal:AbortSignal.timeout(10_000)}:{}),headers:{"content-type":"application/json"},body:JSON.stringify(body)});
+  }
+  async readCategorySnapshot(uid:string,transaction?:string){
+    this.budget.category_snapshot_reads++;
+    const doc=await this.readDoc(atomicCategoryPath(uid),undefined,transaction);
+    return doc?decodeAtomicCategorySnapshot(uid,doc):null;
+  }
+  private async transactionRequest(method:"beginTransaction"|"rollback",body:unknown){
+    const url=new URL(`${this.cfg.firestoreBase??"https://firestore.googleapis.com/"}/v1/projects/${this.cfg.project}/databases/(default)/documents:${method}`);
+    return this.request(url,{method:"POST",signal:AbortSignal.timeout(10_000),headers:{"content-type":"application/json"},body:JSON.stringify(body)});
+  }
+  async commitCategoryFenced(uid:string,expected:AtomicCategorySnapshot,writes:PlannedWrite[],category:CategoryPlan){
+    this.budget.category_fence_transactions++;
+    const begin=await this.transactionRequest("beginTransaction",{options:{readWrite:{}}});
+    const result=await begin.json() as {transaction?:string};
+    if(typeof result.transaction!=="string"||!result.transaction)throw new Error("BBC_FIREBASE_CATEGORY_TRANSACTION_INVALID");
+    const transaction=result.transaction;
+    let committed=false;
+    try{
+      // Keep this transaction short: Storage, validation and ordinary planning
+      // already finished. Firestore tracks the snapshot read through commit.
+      const current=await this.readCategorySnapshot(uid,transaction);
+      if(!current||current.doc.updateTime!==expected.doc.updateTime||
+        current.revision!==expected.revision||current.doc.fields.recordsJson!==expected.doc.fields.recordsJson)
+        throw new Error("BBC_FIREBASE_CATEGORY_SNAPSHOT_CHANGED");
+      const finalWrites=[...writes];
+      if(category.provision){
+        const changes=writes.filter(w=>w.path[2]==="libraryChanges"&&
+          typeof w.fields.field==="string"&&w.fields.field.startsWith("folder")).map(w=>w.fields);
+        if(changes.length!==2)throw new Error("BBC_FIREBASE_CATEGORY_PROVISION_WRITES_INVALID");
+        finalWrites.push({path:atomicCategoryPath(uid),previous:current.doc,fields:nextAtomicCategoryFields(uid,current,changes)});
+      }
+      await this.commitDocuments(finalWrites,transaction);
+      committed=true;
+    }finally{
+      if(!committed)try{await this.transactionRequest("rollback",{transaction});}catch{/* transaction expires server-side */}
+    }
   }
   async storageMetadata(path: string): Promise<Record<string, any> | null> {
     const response = await fetch(this.storage(path), { headers: { authorization: `Bearer ${this.credentialProvider}` } });
@@ -463,6 +534,8 @@ export async function publishBbcArtifacts(job: BbcPublicationJob, context:BbcPub
   if (!job.media_hash || !job.subtitle_hash || !job.learning_content_hash || job.media_hash !== verified.hashes.media || job.subtitle_hash !== verified.hashes.subtitle || job.learning_content_hash !== verified.hashes.learning_content) throw new Error("BBC_FIREBASE_REVIEWED_HASHES_REQUIRED");
   const cfg = context.target;
   const client = new FirebaseOwnerClient(cfg, await context.credentialProvider());
+  let readBudgetResult:"success"|"failure"="failure";
+  try {
   const useV3=context.catalogProtocol===3;
   if(useV3)await requireCatalogV3(client,cfg.uid);
   const mediaHash = verified.hashes.media!, subtitleHash = verified.hashes.subtitle!, reviewedLearningHash = verified.hashes.learning_content!;
@@ -479,7 +552,10 @@ export async function publishBbcArtifacts(job: BbcPublicationJob, context:BbcPub
   // Re-resolve during readback to detect a concurrent folder change.
   const libraryChanges = ["users", uid, "libraryChanges"];
   if(context.requireCategory&&!job.category?.trim())throw new Error("BBC_FIREBASE_CATEGORY_REQUIRED");
-  const destination = await planCategory(client,libraryChanges,uid,job.category,checkpoint.category_resolution);
+  const categorySnapshot=job.category?.trim()?await client.readCategorySnapshot(uid):null;
+  const destination=categorySnapshot
+    ?planBbcCategoryFolder(categorySnapshot.rows,uid,job.category,checkpoint.category_resolution)
+    :await planCategory(client,libraryChanges,uid,job.category,checkpoint.category_resolution,context.credentialProvider);
   const folderId = destination?.id ?? null;
   const opId = randomUUID(), payloadHash = hash(Buffer.from([job.video_id, mediaHash, subtitleHash, reviewedLearningHash].join("\n")));
   const uploaded: string[] = [], skipped: string[] = [];
@@ -558,7 +634,12 @@ export async function publishBbcArtifacts(job: BbcPublicationJob, context:BbcPub
   writes.push({path:markerPath,fields:marker,previous:reservedMarker});
   if(useV3)writes.push(...await publicationProjectionPlan(client,uid,materialId,context.publisherIdentity,opId,payloadHash,writes));
   await context.hooks?.beforeFirestoreCommit?.();
-  await client.commitDocuments(writes);
+  if(destination?.provision)invalidateCategoryReads(cfg,context.credentialProvider);
+  try{
+    if(categorySnapshot&&destination)await client.commitCategoryFenced(uid,categorySnapshot,writes,destination);
+    else await client.commitDocuments(writes);
+  }
+  finally{if(destination?.provision)invalidateCategoryReads(cfg,context.credentialProvider);}
   await context.hooks?.afterFirestoreCommit?.();
 
   const checks: Record<string, string> = {};
@@ -577,8 +658,14 @@ export async function publishBbcArtifacts(job: BbcPublicationJob, context:BbcPub
     checks[field] = hash(Buffer.from(JSON.stringify(current.fields)));
   }
   if (folderId) {
-    const current = await client.readDoc([...libraryChanges, `folderName_${folderId}`]);
-    const resolved = resolveBbcCategoryFolder(await client.listCategoryDocs(libraryChanges),uid,job.category);
+    // Activated snapshots are maintained atomically by every category writer.
+    // Never downgrade an activated publication to an unfenced canonical query.
+    const rows=categorySnapshot
+      ?(await client.readCategorySnapshot(uid))?.rows
+      :await client.listCategoryDocs(libraryChanges);
+    if(!rows)throw new Error("BBC_FIREBASE_CATEGORY_SNAPSHOT_MISSING");
+    const current=rows.find(row=>row.id===`folderName_${folderId}`)?.document;
+    const resolved = resolveBbcCategoryFolder(rows,uid,job.category);
     if (!current || current.fields.value !== destination?.name || resolved.id !== folderId || resolved.rootId !== destination?.rootId) throw new Error("BBC_FIREBASE_CATEGORY_READBACK_MISMATCH");
     checks.category = hash(Buffer.from(JSON.stringify(current.fields)));
   }
@@ -597,7 +684,11 @@ export async function publishBbcArtifacts(job: BbcPublicationJob, context:BbcPub
   checks.reviewed_learning_content = reviewedLearningHash;
   checks.learning_document_id = canonicalLearning.documentId;
   await context.hooks?.afterFirebaseReadback?.();
+  readBudgetResult="success";
   return { video_id: job.video_id, owner_uid: uid, material_id: materialId, uploaded, skipped, readback: checks, firebase_sync_status: "VERIFIED" };
+  } finally {
+    console.info(JSON.stringify({event:"bbc_firebase_read_budget",operation:"publication",video_id:job.video_id,result:readBudgetResult,...client.readBudget()}));
+  }
 }
 
 /** Backwards-compatible Mac entry point; it supplies legacy ADC, target and local library paths. */
@@ -612,6 +703,48 @@ export async function syncBbcJobToFirebase(job:BbcPublicationJob):Promise<BbcFir
 type CategoryDoc={id:string;document:{fields:Record<string,unknown>}};
 type CategoryFolder={id:string;name:string;rootId:string};
 type CategoryPlan=CategoryFolder&{provision?:true};
+type AtomicCategorySnapshot={doc:FirestoreDoc;revision:number;rows:CategoryDoc[]};
+const atomicCategoryPath=(uid:string)=>["users",uid,"syncV3","categoryTaxonomy"];
+const ATOMIC_CATEGORY_MAX_BYTES=700*1024,ATOMIC_CATEGORY_MAX_RECORDS=3000;
+function atomicCategoryRecord(uid:string,v:unknown):Record<string,unknown>{
+  const c=record(v);
+  if(!c||Object.keys(c).sort().join(",")!=="entityId,field,opId,ownerId,revision,schemaVersion,value"||
+    c.ownerId!==uid||c.schemaVersion!==1||!["folderName","folderParent","folderDeleted"].includes(String(c.field))||
+    !v3Id(c.entityId)||!v3Integer(c.revision,1)||typeof c.opId!=="string"||!/^[a-f0-9-]{36}$/.test(c.opId)||
+    typeof c.value!=="string"||!(c.field==="folderName"?c.value.trim()&&[...c.value].length<=80:
+      c.field==="folderParent"?(c.value===""||v3Id(c.value))&&c.value!==c.entityId:c.value==="1"))
+    throw new Error("BBC_FIREBASE_CATEGORY_SNAPSHOT_INVALID");
+  return {ownerId:uid,schemaVersion:1,field:c.field,entityId:c.entityId,value:c.value,revision:c.revision,opId:c.opId};
+}
+const atomicCategoryKey=(c:Record<string,unknown>)=>String(c.field)+"_"+String(c.entityId);
+export function atomicCategoryFields(uid:string,values:unknown[],revision:number){
+  if(!v3Integer(revision,1)||values.length>ATOMIC_CATEGORY_MAX_RECORDS)throw new Error("BBC_FIREBASE_CATEGORY_SNAPSHOT_INVALID");
+  const rows=values.map(v=>atomicCategoryRecord(uid,v)).sort((a,b)=>atomicCategoryKey(a)<atomicCategoryKey(b)?-1:atomicCategoryKey(a)>atomicCategoryKey(b)?1:0);
+  if(new Set(rows.map(atomicCategoryKey)).size!==rows.length)throw new Error("BBC_FIREBASE_CATEGORY_SNAPSHOT_INVALID");
+  const recordsJson=JSON.stringify(rows);
+  if(Buffer.byteLength(recordsJson,"utf8")>ATOMIC_CATEGORY_MAX_BYTES)throw new Error("BBC_FIREBASE_CATEGORY_SNAPSHOT_TOO_LARGE");
+  return {schemaVersion:1,ownerId:uid,status:"ACTIVE",revision,recordsJson};
+}
+export function decodeAtomicCategorySnapshot(uid:string,doc:FirestoreDoc):AtomicCategorySnapshot{
+  const s=doc.fields;
+  if(!doc.updateTime||s.schemaVersion!==1||s.ownerId!==uid||s.status!=="ACTIVE"||
+    !v3Integer(s.revision,1)||typeof s.recordsJson!=="string"||Buffer.byteLength(s.recordsJson,"utf8")>ATOMIC_CATEGORY_MAX_BYTES)
+    throw new Error("BBC_FIREBASE_CATEGORY_SNAPSHOT_INVALID");
+  let values:unknown;try{values=JSON.parse(s.recordsJson);}catch{throw new Error("BBC_FIREBASE_CATEGORY_SNAPSHOT_INVALID");}
+  if(!Array.isArray(values))throw new Error("BBC_FIREBASE_CATEGORY_SNAPSHOT_INVALID");
+  const canonical=atomicCategoryFields(uid,values,s.revision);
+  if(canonical.recordsJson!==s.recordsJson)throw new Error("BBC_FIREBASE_CATEGORY_SNAPSHOT_INVALID");
+  return {doc,revision:s.revision,rows:values.map(v=>({id:atomicCategoryKey(v),document:{fields:v}}))};
+}
+function nextAtomicCategoryFields(uid:string,current:AtomicCategorySnapshot,changes:Record<string,unknown>[]){
+  const rows=new Map(current.rows.map(row=>[row.id,row.document.fields]));
+  for(const change of changes){
+    const v=atomicCategoryRecord(uid,change),key=atomicCategoryKey(v);
+    if(rows.has(key))throw new Error("BBC_FIREBASE_CATEGORY_ID_CONFLICT");
+    rows.set(key,v);
+  }
+  return atomicCategoryFields(uid,[...rows.values()],current.revision+1);
+}
 const CATEGORY_ALIASES:Record<string,string>={"健康與醫療":"健康與生活","商業與經濟":"經濟與金融","國際新聞":"國際局勢與戰爭"};
 function categoryKey(name:string){return name.normalize("NFKC").trim().replace(/\s+/gu," ").toLocaleLowerCase("en-US");}
 function categoryName(raw:string|null){
@@ -635,9 +768,117 @@ export function bbcCategoryTaxonomy(docs:CategoryDoc[],uid:string){
   // Only category names and a snapshot fingerprint leave the publisher boundary.
   return {root:"英文學習",categories:folders.map(x=>x.name).sort(),taxonomy_hash,aliases:CATEGORY_ALIASES};
 }
-export async function listBbcCategoryTaxonomy(target:BbcFirebaseTarget,credentialProvider:()=>Promise<string>|string){
-  const client=new FirebaseOwnerClient(target,await credentialProvider());
-  return bbcCategoryTaxonomy(await client.listCategoryDocs(["users",target.uid,"libraryChanges"]),target.uid);
+// Read only folder fields from the existing V3 catalog partitions. The snapshot
+// is an advisory taxonomy, never evidence of a canonical write or a CAS token.
+// The before/after state fence prevents combining different catalog revisions.
+export async function readV3CategoryTaxonomy(client:Pick<FirebaseOwnerClient,"readDoc">,uid:string){
+  const before=await requireCatalogV3(client,uid);
+  const masks=["protocolVersion","domain","generation","partitionCount","index",
+    "snapshot.schemaVersion","snapshot.epoch","snapshot.revision","snapshot.highWater","snapshot.folders","snapshot.tombstones"];
+  const parts=await Promise.all(Array.from({length:before.count},(_,index)=>
+    client.readDoc(["users",uid,"syncV3","catalogState","snapshots","g"+before.generation+"-p"+String(index).padStart(2,"0")],masks)));
+  const active=new Set<string>(),deleted=new Set<string>(),rows:CategoryDoc[]=[];
+  const invalid=()=>new Error("BBC_FIREBASE_V3_CATEGORY_SNAPSHOT_INVALID");
+  for(const [index,doc] of parts.entries()){
+    const part=doc?.fields,snap=record(part?.snapshot);
+    if(!part||part.protocolVersion!==3||part.domain!=="catalog"||part.generation!==before.generation||
+      part.partitionCount!==before.count||part.index!==index||!snap||snap.schemaVersion!==1||snap.epoch!==before.generation||
+      !v3Integer(snap.highWater)||snap.revision!==snap.highWater||snap.highWater>before.revision||
+      !Array.isArray(snap.folders)||!Array.isArray(snap.tombstones))throw invalid();
+    for(const raw of snap.folders){
+      const folder=record(raw);
+      if(!folder||!v3Id(folder.id)||typeof folder.name!=="string"||!folder.name.trim()||
+        !(folder.parentId===null||v3Id(folder.parentId))||active.has(folder.id)||
+        v3Partition("folders",folder.id,before.count)!==index)throw invalid();
+      active.add(folder.id);
+      rows.push({id:"folderName_"+folder.id,document:{fields:{ownerId:uid,field:"folderName",entityId:folder.id,value:folder.name}}});
+      if(folder.parentId!==null)rows.push({id:"folderParent_"+folder.id,document:{fields:{ownerId:uid,field:"folderParent",entityId:folder.id,value:folder.parentId}}});
+    }
+    for(const raw of snap.tombstones){
+      const tomb=record(raw);
+      if(!tomb||typeof tomb.scope!=="string")throw invalid();
+      if(tomb.scope!=="folders")continue;
+      if(!v3Id(tomb.id)||!v3Integer(tomb.revision)||tomb.revision>snap.highWater||
+        deleted.has(tomb.id)||v3Partition("folders",tomb.id,before.count)!==index)throw invalid();
+      deleted.add(tomb.id);
+    }
+  }
+  if([...active].some(id=>deleted.has(id)))throw invalid();
+  const after=await requireCatalogV3(client,uid);
+  if(after.generation!==before.generation||after.revision!==before.revision||after.count!==before.count)
+    throw new Error("BBC_FIREBASE_V3_CATEGORY_SNAPSHOT_CHANGED");
+  return bbcCategoryTaxonomy(rows,uid);
+}
+type CategoryCredentialProvider=()=>Promise<string>|string;
+type CategoryReadEntry<T>={promise:Promise<T>;pending:boolean;expiresAt:number};
+// Bounded process-local cache. ttlMs=0 coalesces only overlapping requests;
+// authoritative publication planning never reuses a completed query.
+export class CategoryReadCoalescer<T>{
+  private readonly entries=new Map<string,CategoryReadEntry<T>>();
+  constructor(private readonly now:()=>number=Date.now){}
+  invalidate(key:string){this.entries.delete(key);}
+  async read(key:string,load:()=>Promise<T>,ttlMs=0):Promise<{value:T;reused:boolean}>{
+    const existing=this.entries.get(key);
+    if(existing&&(existing.pending||existing.expiresAt>this.now()))return {value:await existing.promise,reused:true};
+    this.entries.delete(key);
+    if(this.entries.size>=32)this.entries.delete(this.entries.keys().next().value!);
+    const entry:CategoryReadEntry<T>={promise:Promise.resolve().then(load),pending:true,expiresAt:0};
+    this.entries.set(key,entry);
+    try{
+      const value=await entry.promise;
+      entry.pending=false;entry.expiresAt=this.now()+ttlMs;
+      if(ttlMs===0&&this.entries.get(key)===entry)this.entries.delete(key);
+      return {value,reused:false};
+    }catch(error){
+      if(this.entries.get(key)===entry)this.entries.delete(key);
+      throw error;
+    }
+  }
+}
+const advisoryCategoryReads=new WeakMap<CategoryCredentialProvider,CategoryReadCoalescer<ReturnType<typeof bbcCategoryTaxonomy>>>();
+const planningCategoryReads=new WeakMap<CategoryCredentialProvider,CategoryReadCoalescer<CategoryDoc[]>>();
+const CATEGORY_ADVISORY_TTL_MS=60_000;
+function categoryReadKey(target:BbcFirebaseTarget){return JSON.stringify([target.project,target.uid,target.firestoreBase??"https://firestore.googleapis.com/"]);}
+function categoryCoalescer<T>(scopes:WeakMap<CategoryCredentialProvider,CategoryReadCoalescer<T>>,provider:CategoryCredentialProvider){
+  let cache=scopes.get(provider);
+  if(!cache){cache=new CategoryReadCoalescer<T>();scopes.set(provider,cache);}
+  return cache;
+}
+function invalidateCategoryReads(target:BbcFirebaseTarget,provider:CategoryCredentialProvider){
+  const key=categoryReadKey(target);
+  advisoryCategoryReads.get(provider)?.invalidate(key+":2");
+  advisoryCategoryReads.get(provider)?.invalidate(key+":3");
+  planningCategoryReads.get(provider)?.invalidate(key);
+}
+export async function listBbcCategoryTaxonomy(target:BbcFirebaseTarget,credentialProvider:CategoryCredentialProvider,catalogProtocol:2|3=2){
+  // Advisory only: semantic creation decisions are revalidated against fresh
+  // canonical rows in planCategory, including taxonomy_hash and ID conflicts.
+  const {value,reused}=await categoryCoalescer(advisoryCategoryReads,credentialProvider).read(categoryReadKey(target)+":"+catalogProtocol,async()=>{
+    const client=new FirebaseOwnerClient(target,await credentialProvider());
+    let source="canonical",fallbackReason:string|undefined;
+    try{
+      const atomic=await client.readCategorySnapshot(target.uid);
+      if(atomic){source="atomic_category_snapshot";return bbcCategoryTaxonomy(atomic.rows,target.uid);}
+      if(catalogProtocol===3){
+        try{
+          const taxonomy=await readV3CategoryTaxonomy(client,target.uid);
+          source="v3_catalog_snapshot";
+          return taxonomy;
+        }catch(error){
+          const reason=error instanceof Error?error.message:"";
+          // An invalid/not-ready projection can use the canonical source. Do
+          // not hide authentication, permission or transport failures.
+          if(!["BBC_FIREBASE_V3_NOT_ACTIVE","BBC_FIREBASE_V3_CATALOG_NOT_READY",
+            "BBC_FIREBASE_V3_CATEGORY_SNAPSHOT_INVALID","BBC_FIREBASE_V3_CATEGORY_SNAPSHOT_CHANGED",
+            "BBC_FIREBASE_LIBRARY_ROOT_INVALID"].includes(reason))throw error;
+          fallbackReason=reason;
+        }
+      }
+      return bbcCategoryTaxonomy(await client.listCategoryDocs(["users",target.uid,"libraryChanges"]),target.uid);
+    }finally{console.info(JSON.stringify({event:"bbc_firebase_read_budget",operation:"category_taxonomy",source,...(fallbackReason?{fallback_reason:fallbackReason}:{}),...client.readBudget()}));}
+  },CATEGORY_ADVISORY_TTL_MS);
+  if(reused)console.info(JSON.stringify({event:"bbc_firebase_read_budget",operation:"category_taxonomy",category_query_reused:1,category_query_attempts:0,category_documents_returned:0}));
+  return structuredClone(value);
 }
 function exactCategory(folders:CategoryFolder[],name:string){
   const exact=folders.filter(x=>categoryKey(x.name)===categoryKey(name));
@@ -665,10 +906,12 @@ export function planBbcCategoryFolder(docs:CategoryDoc[],uid:string,rawCategory:
   if(["folderName","folderParent","folderDeleted"].some(field=>tree.changes.has(field+"_"+id)))throw new Error("BBC_FIREBASE_CATEGORY_ID_CONFLICT");
   return {id,name,rootId:tree.rootId,provision:true};
 }
-async function planCategory(client:FirebaseOwnerClient,collection:string[],uid:string,rawCategory:string|null,decision:unknown){
+async function planCategory(client:FirebaseOwnerClient,collection:string[],uid:string,rawCategory:string|null,decision:unknown,provider:CategoryCredentialProvider){
   // Keep category-less legacy publications compatible; classified jobs use a real folder.
   if(!rawCategory?.trim())return null;
-  return planBbcCategoryFolder(await client.listCategoryDocs(collection),uid,rawCategory,decision);
+  const {value,reused}=await categoryCoalescer(planningCategoryReads,provider).read(categoryReadKey(client.cfg),()=>client.listCategoryDocs(collection));
+  if(reused)client.noteCategoryReuse();
+  return planBbcCategoryFolder(value,uid,rawCategory,decision);
 }
 
 async function planLibraryChange(client: FirebaseOwnerClient, writes:Array<{path:readonly string[];fields:Record<string,unknown>;previous:FirestoreDoc|null}>, collection: string[], uid: string, field: string, id: string, value: string): Promise<void> {

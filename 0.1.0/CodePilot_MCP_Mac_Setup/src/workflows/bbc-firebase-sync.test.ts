@@ -75,7 +75,10 @@ test("Storage uploads enforce create-only generation preconditions and reject co
   const folderRow = (field:string,id:string,value:string) => ({name:"projects/adapter-test-project/databases/(default)/documents/users/adapter-test-owner/libraryChanges/"+field+"_"+id,fields:{ownerId:{stringValue:"adapter-test-owner"},field:{stringValue:field},entityId:{stringValue:id},value:{stringValue:value}}});
 
   // Simulate immutable pre-existing objects and Firestore atomic write preconditions.
-  let fullPublication=false,revision=0,competingFolder=false;
+  let fullPublication=false,revision=0,competingFolder=false,categoryQueries=0;
+  let snapshotReads=0,fences=0,rollbacks=0,changeBeforeFence=false,changeAtCommit=false;
+  let transactionReadVersion:string|undefined;
+  const snapshotSuffix="/syncV3/categoryTaxonomy";
   const db=new Map<string,{name:string;fields:Record<string,unknown>;updateTime:string}>();
   const batches:Array<Array<{update:{name:string;fields:Record<string,any>};currentDocument:{exists?:boolean;updateTime?:string}}>>=[];
   const uid="adapter-test-owner",materialId="bbc_"+videoId,assetId=materialId+"_"+digest(media).slice(0,20);
@@ -96,12 +99,41 @@ test("Storage uploads enforce create-only generation preconditions and reject co
       }
 
       if(req.method==="GET"&&url.pathname.startsWith("/v1/projects/")){
-        const doc=db.get(decodeURIComponent(url.pathname.slice(4)));
+        const key=decodeURIComponent(url.pathname.slice(4));
+        const doc=db.get(key);
+        if(key.endsWith(snapshotSuffix)){
+          snapshotReads++;
+          assert.equal(url.searchParams.has("transaction"),false,"transaction reads use BatchGet");
+        }
         send(doc?200:404,doc??{});return;
+      }
+      if(req.method==="POST"&&url.pathname.endsWith("/documents:batchGet")){
+        const chunks:Buffer[]=[];req.on("data",chunk=>chunks.push(Buffer.from(chunk)));req.on("end",()=>{
+          const body=JSON.parse(Buffer.concat(chunks).toString("utf8"));
+          assert.equal(body.transaction,"fixture-transaction");
+          assert.equal(body.documents.length,1);
+          const key=body.documents[0];assert.ok(key.endsWith(snapshotSuffix));
+          const doc=db.get(key);snapshotReads++;
+          if(changeBeforeFence&&doc){changeBeforeFence=false;doc.updateTime=new Date(1800000000000+ ++revision).toISOString();}
+          transactionReadVersion=doc?.updateTime;
+          send(200,[doc?{found:doc,readTime:doc.updateTime}:{missing:key,readTime:"2026-01-01T00:00:00Z"}]);
+        });return;
+      }
+      if(req.method==="POST"&&url.pathname.endsWith("/documents:beginTransaction")){
+        fences++;transactionReadVersion=undefined;req.resume();req.on("end",()=>send(200,{transaction:"fixture-transaction"}));return;
+      }
+      if(req.method==="POST"&&url.pathname.endsWith("/documents:rollback")){
+        rollbacks++;req.resume();req.on("end",()=>send(200,{}));return;
       }
       if(req.method==="POST"&&url.pathname.endsWith("/documents:commit")){
         const chunks:Buffer[]=[];req.on("data",chunk=>chunks.push(Buffer.from(chunk)));req.on("end",()=>{
-          const body=JSON.parse(Buffer.concat(chunks).toString("utf8")) as {writes:typeof batches[number]};
+          const body=JSON.parse(Buffer.concat(chunks).toString("utf8")) as {writes:typeof batches[number];transaction?:string};
+          if(body.transaction){
+            assert.equal(body.transaction,"fixture-transaction");
+            const snapshot=[...db.values()].find(d=>d.name.endsWith(snapshotSuffix));
+            if(changeAtCommit&&snapshot){changeAtCommit=false;snapshot.updateTime=new Date(1800000000000+ ++revision).toISOString();}
+            if(!snapshot||snapshot.updateTime!==transactionReadVersion){send(409,{});return;}
+          }
           if(competingFolder&&body.writes.some(w=>w.update.fields.field?.stringValue==="folderName")){
             // Model the other BBC publication winning immediately before our atomic commit.
             competingFolder=false;
@@ -125,6 +157,7 @@ test("Storage uploads enforce create-only generation preconditions and reject co
       return;
     }
     if (req.method === "POST" && req.url?.endsWith("/users/adapter-test-owner:runQuery")) {
+      categoryQueries++;
       const chunks:Buffer[]=[];
       req.on("data",chunk=>chunks.push(Buffer.from(chunk)));
       req.on("end",()=>{
@@ -153,6 +186,7 @@ test("Storage uploads enforce create-only generation preconditions and reject co
   assert.ok(address && typeof address !== "string");
   const base = `http://127.0.0.1:${address.port}`;
   try {
+    const provider=()=>"adapter-test-token";
     const publish = (category:string|null=null,decision?:unknown,requireCategory=false) => publishBbcArtifacts({
       video_id: videoId,
       title: "Synthetic BBC publication",
@@ -169,7 +203,7 @@ test("Storage uploads enforce create-only generation preconditions and reject co
       target: { project: "adapter-test-project", bucket: "adapter-test-bucket", uid: "adapter-test-owner", firestoreBase: base, storageBase: base, storageUploadBase: base },
       requireCategory,
       publisherIdentity: { service: "adapter-test", publication_id: "adapter-test-publication", generation: 1 },
-      credentialProvider: () => "adapter-test-token",
+      credentialProvider: provider,
       artifactProvider: { root: fixtureRoot, resolve: async () => ({ media_path: mediaPath, subtitle_path: subtitlePath, learning_content_path: learningPath }) },
     });
     existingIdentity = true;
@@ -191,7 +225,43 @@ test("Storage uploads enforce create-only generation preconditions and reject co
     for(const row of categoryDocs)db.set(row.name,{...row,updateTime:"2026-01-01T00:00:00Z"});
     const snapshot=bbcCategoryTaxonomy(categoryDocs.map(row=>({id:row.name.split("/").at(-1)!,document:{fields:Object.fromEntries(Object.entries(row.fields).map(([k,v])=>[k,(v as {stringValue:string}).stringValue]))}})),uid);
     const decision={mode:"create",category:"語言與溝通",taxonomy_hash:snapshot.taxonomy_hash,reason:"現有國際分類不適合本教材的語言與溝通主題"};
+    const target={project:"adapter-test-project",bucket:"adapter-test-bucket",uid,firestoreBase:base};
+    const beforeTaxonomy=categoryQueries;
+    const [tax1,tax2]=await Promise.all([listBbcCategoryTaxonomy(target,provider),listBbcCategoryTaxonomy(target,provider)]);
+    assert.deepEqual(tax1,tax2);
+    await listBbcCategoryTaxonomy(target,provider);
+    assert.equal(categoryQueries-beforeTaxonomy,1,"advisory cache coalesces concurrent calls and caches completed query");
+    tax1.categories.push("mutated");
+    assert.deepEqual(await listBbcCategoryTaxonomy(target,provider),tax2,"caller mutation cannot corrupt cached taxonomy");
+    await listBbcCategoryTaxonomy(target,()=>"adapter-test-token");
+    assert.equal(categoryQueries-beforeTaxonomy,2,"different credential provider must not share a cache");
+    // V3 taxonomy endpoint uses the four projected partitions, not runQuery.
+    const prefix="projects/adapter-test-project/databases/(default)/documents/users/"+uid+"/";
+    const put=(path:string,fields:Record<string,unknown>)=>db.set(prefix+path,{name:prefix+path,fields,updateTime:"2026-01-01T00:00:00Z"});
+    const encode=(v:any):any=>v===null?{nullValue:null}:typeof v==="number"?{integerValue:String(v)}:typeof v==="boolean"?{booleanValue:v}:typeof v==="string"?{stringValue:v}:Array.isArray(v)?{arrayValue:{values:v.map(encode)}}:{mapValue:{fields:Object.fromEntries(Object.entries(v).map(([k,val])=>[k,encode(val)]))}};
+    const putEncoded=(path:string,fields:Record<string,unknown>)=>put(path,encode(fields).mapValue.fields);
+    putEncoded("syncV3/manifest",{protocolVersion:3,status:"ACTIVE"});
+    putEncoded("syncV3/catalogState",{protocolVersion:3,domain:"catalog",ready:true,generation:4,revision:9,retentionFloor:0,snapshotGeneration:4,partitionCount:4});
+    const folderRecords=[{id:"root",name:tax2.root,parentId:null},{id:"international",name:tax2.categories[0],parentId:"root"}];
+    for(let i=0;i<4;i++){
+      const folders=folderRecords.filter(f=>createHash("sha256").update("folders\n"+f.id).digest().readUInt32BE(0)%4===i);
+      putEncoded("syncV3/catalogState/snapshots/g4-p0"+i,{protocolVersion:3,domain:"catalog",generation:4,partitionCount:4,index:i,snapshot:{schemaVersion:1,epoch:4,revision:9,highWater:9,folders,tombstones:[]}});
+    }
+    const beforeSnapshot=categoryQueries;
+    assert.deepEqual(await listBbcCategoryTaxonomy(target,provider,3),tax2);
+    assert.equal(categoryQueries,beforeSnapshot,"coherent V3 snapshot requires zero canonical queries");
+    db.delete(prefix+"syncV3/catalogState/snapshots/g4-p00");
+    const fallbackProvider=()=>"adapter-test-token";
+    assert.deepEqual(await listBbcCategoryTaxonomy(target,fallbackProvider,3),tax2);
+    assert.equal(categoryQueries,beforeSnapshot+1,"missing partition falls back to canonical query");
+    for(const key of db.keys())if(key.includes("/syncV3/"))db.delete(key);
+    const beforePublication=categoryQueries;
     const first=await publish(decision.category,decision);
+    assert.equal(categoryQueries-beforePublication,2,"publication always has canonical planning and readback queries");
+    const afterCreation=categoryQueries;
+    const refreshed=await listBbcCategoryTaxonomy(target,provider);
+    assert.equal(categoryQueries-afterCreation,1,"successful folder creation invalidates advisory taxonomy");
+    assert.ok(refreshed.categories.includes(decision.category));
     assert.equal(first.readback.learning_content,canonicalLearning.sha256);
     assert.equal(first.readback.reviewed_learning_content,digest(learning));
     assert.equal(first.readback.learning_document_id,canonicalLearning.documentId);
@@ -226,6 +296,47 @@ test("Storage uploads enforce create-only generation preconditions and reject co
     assert.equal(recovered.firebase_sync_status,"VERIFIED");
     assert.equal([...db.values()].filter(row=>(row.fields.field as any)?.stringValue==="folderName"&&(row.fields.value as any)?.stringValue===decision.category).length,1);
     assert.equal(batches.some(batch=>batch.some(w=>w.update.fields.field?.stringValue==="folderName")),false,"loser reuses winner's folder");
+    // Activate the same single-document contract the ELP backend writes.
+    const records=[...db.values()].filter(d=>d.name.includes("/libraryChanges/")&&String((d.fields.field as any)?.stringValue).startsWith("folder")).map(d=>{
+      const v=Object.fromEntries(Object.entries(d.fields).map(([k,x])=>[k,(x as any).stringValue??Number((x as any).integerValue)]));
+      return {...v,ownerId:uid,schemaVersion:1,revision:1,opId:"a".repeat(36)};
+    });
+    const atomic=atomicCategoryFields(uid,records,1);
+    putEncoded("syncV3/categoryTaxonomy",atomic);
+    const snapshotKey=prefix+"syncV3/categoryTaxonomy";
+    const beforeAtomicQuery=categoryQueries,beforeAtomicRead=snapshotReads,beforeFences=fences;
+    const atomicProvider=()=>"adapter-test-token";
+    const atomicTaxonomy=await listBbcCategoryTaxonomy(target,atomicProvider,3);
+    assert.equal(snapshotReads-beforeAtomicRead,1,"cold atomic taxonomy is one document read");
+    assert.equal(categoryQueries,beforeAtomicQuery);
+    assert.ok(atomicTaxonomy.categories.includes(decision.category));
+    const beforePublishReads=snapshotReads;
+    const beforeSnapshotTime=db.get(snapshotKey)!.updateTime;
+    const existing=await publish(decision.category,decision);
+    assert.equal(existing.firebase_sync_status,"VERIFIED");
+    assert.equal(categoryQueries,beforeAtomicQuery,"no full category query for existing folder");
+    assert.equal(snapshotReads-beforePublishReads,3,"plan, transactional fence and readback");
+    assert.equal(fences-beforeFences,1);
+    assert.equal(db.get(snapshotKey)!.updateTime,beforeSnapshotTime,"ordinary publication never rewrites taxonomy");
+    const priorRollbacks=rollbacks,priorBatches=batches.length;
+    changeBeforeFence=true;
+    await assert.rejects(publish(decision.category,decision),/CATEGORY_SNAPSHOT_CHANGED/);
+    assert.equal(rollbacks,priorRollbacks+1);
+    assert.equal(batches.length,priorBatches,"stale plan cannot commit material changes");
+    changeAtCommit=true;
+    await assert.rejects(publish(decision.category,decision),/HTTP_409/);
+    assert.equal(rollbacks,priorRollbacks+2);
+    const newCategory="Language science";
+    const newDecision={mode:"create",category:newCategory,taxonomy_hash:atomicTaxonomy.taxonomy_hash,reason:"A genuinely different topic needs its own folder."};
+    const created=await publish(newCategory,newDecision);
+    assert.equal(created.firebase_sync_status,"VERIFIED");
+    assert.equal(categoryQueries,beforeAtomicQuery,"new category also avoids full query");
+    const latest=db.get(snapshotKey)!;
+    const latestFields=Object.fromEntries(Object.entries(latest.fields).map(([k,v])=>[k,(v as any).stringValue??Number((v as any).integerValue)]));
+    const decoded=decodeAtomicCategorySnapshot(uid,{fields:latestFields,updateTime:latest.updateTime});
+    assert.equal(decoded.revision,2);
+    assert.ok(bbcCategoryTaxonomy(decoded.rows,uid).categories.includes(newCategory));
+    assert.ok(batches.at(-1)?.some(w=>w.update.name===snapshotKey),"folder source and snapshot share atomic commit");
 
 
   } finally {
@@ -234,7 +345,7 @@ test("Storage uploads enforce create-only generation preconditions and reject co
 });
 
 
-import { resolveBbcCategoryFolder, bbcCategoryTaxonomy, planBbcCategoryFolder } from "./bbc-firebase-sync.js";
+import { resolveBbcCategoryFolder, bbcCategoryTaxonomy, planBbcCategoryFolder, CategoryReadCoalescer, listBbcCategoryTaxonomy, readV3CategoryTaxonomy, atomicCategoryFields, decodeAtomicCategorySnapshot } from "./bbc-firebase-sync.js";
 test("BBC category resolves existing direct children, never unrelated root or deleted folder", () => {
   const uid="owner";
   const row=(field:string,id:string,value:string)=>({id:field+"_"+id,document:{fields:{ownerId:uid,field,entityId:id,value}}});
@@ -380,4 +491,70 @@ test("V3 readback requires active manifest, exact inbox identity and coherent pa
   docs.get("publicationProjectionInbox/"+inboxId)!.status="COMPLETED";
   docs.get("publicationProjectionInbox/"+inboxId)!.publicationGeneration=1;
   await assert.rejects(proof(),/IDENTITY_MISMATCH/);
+});
+
+test("category read coalescer bounds advisory TTL and never caches completed planning reads",async()=>{
+  let now=1000,loads=0;
+  const c=new CategoryReadCoalescer<number>(()=>now);
+  const load=async()=>++loads;
+  const [a,b]=await Promise.all([c.read("owner",load,60_000),c.read("owner",load,60_000)]);
+  assert.equal(a.value,1);assert.equal(b.value,1);assert.equal(loads,1);
+  now+=59_999;assert.equal((await c.read("owner",load,60_000)).value,1);
+  now++;assert.equal((await c.read("owner",load,60_000)).value,2);
+  assert.equal((await c.read("different-owner",load,60_000)).value,3);
+  c.invalidate("owner");assert.equal((await c.read("owner",load,60_000)).value,4);
+  const [p1,p2]=await Promise.all([c.read("plan",load),c.read("plan",load)]);
+  assert.equal(p1.value,5);assert.equal(p2.value,5);
+  assert.equal((await c.read("plan",load)).value,6);
+  await assert.rejects(c.read("failure",async()=>{throw new Error("temporary");},60_000),/temporary/);
+  assert.equal((await c.read("failure",load,60_000)).value,7);
+});
+test("invalidated in-flight taxonomy result cannot overwrite the new entry",async()=>{
+  const c=new CategoryReadCoalescer<number>();
+  let finish!:(value:number)=>void;
+  const old=c.read("owner",()=>new Promise<number>(resolve=>{finish=resolve;}),60_000);
+  await Promise.resolve();
+  c.invalidate("owner");
+  assert.equal((await c.read("owner",async()=>2,60_000)).value,2);
+  finish(1);assert.equal((await old).value,1);
+  assert.equal((await c.read("owner",async()=>3,60_000)).value,2);
+});
+
+test("snapshot taxonomy validates partition membership, tombstones and revision fence",async()=>{
+  const uid="fixture-owner",root={id:"root",name:"英文學習",parentId:null},child={id:"child",name:"News",parentId:"root"};
+  const state={protocolVersion:3,domain:"catalog",ready:true,generation:4,revision:9,retentionFloor:0,snapshotGeneration:4,partitionCount:4};
+  const docs=new Map<string,Record<string,unknown>>([["syncV3/manifest",{protocolVersion:3,status:"ACTIVE"}],["syncV3/catalogState",state]]);
+  const partition=(id:string)=>createHash("sha256").update("folders\n"+id).digest().readUInt32BE(0)%4;
+  for(let i=0;i<4;i++)docs.set("syncV3/catalogState/snapshots/g4-p0"+i,{protocolVersion:3,domain:"catalog",generation:4,partitionCount:4,index:i,snapshot:{schemaVersion:1,epoch:4,revision:9,highWater:9,folders:[root,child].filter(f=>partition(f.id)===i),tombstones:[]}});
+  let reads=0,stateReads=0,changed=false;
+  const client={readDoc:async(path:readonly string[],mask?:readonly string[])=>{
+    reads++;
+    const key=path.slice(2).join("/");
+    if(key.includes("/snapshots/")){assert.ok(mask?.includes("snapshot.folders"));assert.ok(!mask?.includes("snapshot.materials"));}
+    const value=docs.get(key);
+    if(key==="syncV3/catalogState"&&++stateReads===2&&changed)return {fields:{...state,revision:10}};
+    return value?{fields:structuredClone(value)}:null;
+  }};
+  const taxonomy=await readV3CategoryTaxonomy(client,uid);
+  assert.deepEqual(taxonomy.categories,["News"]);assert.equal(reads,8);
+  const canonical=[root,child].flatMap(f=>[{id:"folderName_"+f.id,document:{fields:{ownerId:uid,field:"folderName",entityId:f.id,value:f.name}}},...(f.parentId?[{id:"folderParent_"+f.id,document:{fields:{ownerId:uid,field:"folderParent",entityId:f.id,value:f.parentId}}}]:[])]);
+  assert.deepEqual(taxonomy,bbcCategoryTaxonomy(canonical,uid));
+  const part=docs.get("syncV3/catalogState/snapshots/g4-p0"+partition(child.id))!;
+  const snap=part.snapshot as {folders:unknown[];tombstones:unknown[]};
+  snap.tombstones.push({scope:"folders",id:child.id,revision:9});
+  await assert.rejects(readV3CategoryTaxonomy(client,uid),/SNAPSHOT_INVALID/);
+  snap.tombstones.length=0;
+  stateReads=0;changed=true;
+  await assert.rejects(readV3CategoryTaxonomy(client,uid),/SNAPSHOT_CHANGED/);
+});
+
+test("atomic taxonomy rejects foreign, malformed and duplicate records instead of falling back",()=>{
+  const uid="fixture-owner";
+  const row={ownerId:uid,schemaVersion:1,field:"folderName",entityId:"root",value:"English",revision:1,opId:"a".repeat(36)};
+  const fields=atomicCategoryFields(uid,[row],1);
+  assert.equal(decodeAtomicCategorySnapshot(uid,{fields,updateTime:"2026-12-11T00:00:00Z"}).rows.length,1);
+  assert.throws(()=>atomicCategoryFields(uid,[row,row],1),/SNAPSHOT_INVALID/);
+  assert.throws(()=>atomicCategoryFields(uid,[{...row,ownerId:"foreign"}],1),/SNAPSHOT_INVALID/);
+  assert.throws(()=>decodeAtomicCategorySnapshot(uid,{fields:{...fields,recordsJson:"bad"},updateTime:"now"}),/SNAPSHOT_INVALID/);
+  assert.throws(()=>decodeAtomicCategorySnapshot(uid,{fields}),/SNAPSHOT_INVALID/);
 });

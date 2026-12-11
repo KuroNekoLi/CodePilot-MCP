@@ -387,7 +387,7 @@ export function createCoordinatorServer(options:CoordinatorServerOptions):Server
       if(method==="GET"&&path===API+"/workflows/bbc-pipeline-v1/categories"){
         if(!workerCanAccessWorkflow(db,worker.capabilities,"bbc-pipeline-v1"))return fail(res,403,"COORDINATOR_WORKFLOW_FORBIDDEN",requestId);
         if(!options.firebasePublisher)return fail(res,503,"COORDINATOR_SERVER_PUBLISHER_UNAVAILABLE",requestId,true);
-        return send(res,200,await listBbcCategoryTaxonomy(options.firebasePublisher.target,options.firebasePublisher.credentialProvider));
+        return send(res,200,await listBbcCategoryTaxonomy(options.firebasePublisher.target,options.firebasePublisher.credentialProvider,options.firebasePublisher.catalogProtocol));
       }
       const cap=path.match(new RegExp(`^${API}/workers/([^/]+)/capabilities$`));
       if(method==="PUT"&&cap){const workerId=decodeURIComponent(cap[1]!);if(workerId!==worker.worker_id)return fail(res,403,"COORDINATOR_WORKER_FORBIDDEN",requestId);const input=parsed(z.object({capabilities:capabilitiesSchema}),await jsonBody(req));if(hasBbcWorkflowAccess(worker.capabilities)){const requested=input.capabilities.filter(capability=>capability!=="bbc.pipeline");try{return send(res,200,updateBbcWorkerToolCapabilities(db,workerId,requested));}catch(error){if(error instanceof Error&&error.message==="COORDINATOR_BBC_TOOL_CAPABILITY_INVALID")return fail(res,403,error.message,requestId);throw error;}}if(!canUpdateWorkerCapabilities(worker.capabilities,input.capabilities))return fail(res,403,"COORDINATOR_CAPABILITY_ESCALATION_FORBIDDEN",requestId);return send(res,200,updateWorkerCapabilities(db,workerId,input.capabilities));}
