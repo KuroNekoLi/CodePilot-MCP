@@ -5,7 +5,7 @@ import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {ADMIN,beginMaintenance,drainCounts,effectiveSession,maintenanceHeartbeat,maintenanceStatus,transitionMaintenance,type Principal,type Session} from "./maintenance.js";
 import {maintenanceRoute} from "./maintenance-api.js";
-import {beginBbcDiscoverySweep,claimNextJob,claimPublication,createJobs,finishBbcDiscoverySweep,issueWorker,openCoordinatorDatabase,registerWorkflow,releaseLease,renewLease} from "./store.js";
+import {beginBbcDiscoverySweep,claimNextJob,claimPublication,createJobs,failPublication,finishBbcDiscoverySweep,issueWorker,openCoordinatorDatabase,registerWorkflow,releaseLease,renewLease} from "./store.js";
 import {BBC_COORDINATOR_WORKFLOW} from "./bbc-client.js";
 const N=Date.now();
 const worker=(id:string):Principal=>({type:"WORKER",id});
@@ -80,6 +80,26 @@ test("scope conflicts, principals, state versions and idempotency are fenced",()
  assert.throws(()=>maintenanceRoute(f.db,a,"POST",prefix+"/"+other.session_id+"/takeover",{},"takeover",N+6),/FORBIDDEN/);
  }finally{f.close();}
 });
+test("Publisher maintenance drains publication ownership without closing Worker admission",()=>{
+ const f=fixture();try{
+  createJobs(f.db,flow,[{job_key:"pub-pending",title:"publication"},{job_key:"worker-pending",title:"worker"}],N);
+  const job=f.db.prepare("SELECT job_id FROM coordinator_jobs WHERE job_key='pub-pending'").get() as {job_id:string};
+  f.db.prepare(`INSERT INTO coordinator_publications(publication_id,job_id,idempotency_key,manifest_hash,state,request_hash,created_at_ms,updated_at_ms)
+   VALUES('pub-1',?,'key-1',?,'REQUESTED',?,?,?)`).run(job.job_id,"a".repeat(64),"b".repeat(64),N,N);
+  const owner="publisher-a",claimed=claimPublication(f.db,owner,N+1)!;assert.equal(claimed.publication_id,"pub-1");
+  const maintenance=beginMaintenance(f.db,ADMIN,{scope:{type:"PUBLISHER",id:"PUBLISHER"},operation_kind:"MANUAL",reason_code:"PUBLISHER_DEPLOY"},N+2);
+  assert.equal(claimPublication(f.db,"publisher-b",N+3),null);
+  assert.equal(claimNextJob(f.db,"mac",flow,30_000,N+3,"worker-pending")?.job_key,"worker-pending");
+  const scope={type:maintenance.scope_type,id:maintenance.scope_id};
+  assert.equal(drainCounts(f.db,scope,N+3).drained,false);
+  assert.throws(()=>step(f.db,ADMIN,maintenance,"observe-drain",N+3),/NOT_DRAINED/);
+  failPublication(f.db,claimed,owner,"TEMPORARY_NETWORK_FAILURE",N+4);
+  const drained=step(f.db,ADMIN,maintenance,"observe-drain",N+5);
+  assert.equal(drainCounts(f.db,scope,N+5).drained,true);
+  assert.equal(step(f.db,ADMIN,drained,"complete",N+6).state,"COMPLETED");
+  assert.equal(claimPublication(f.db,"publisher-b",N+7),null); // The row is durably queued for reconciliation; no accidental retry in this fixture.
+ }finally{f.close();}
+});
 test("expired jobs do not block drain; stale owner and unverified deployment cannot unlock",()=>{
  const f=fixture();try{
  createJobs(f.db,flow,[{job_key:"old",title:"old"}],N);
@@ -99,7 +119,7 @@ test("v3 migration preserves jobs and imports closed admission; reopen is idempo
  f.db.exec("DROP TABLE maintenance_sessions; CREATE TABLE coordinator_maintenance(id INTEGER PRIMARY KEY,enabled INTEGER,generation TEXT,updated_at_ms INTEGER); INSERT INTO coordinator_maintenance VALUES(1,1,'legacy-generation',1)");
  f.db.pragma("user_version=3");f.db.close();
  const migrated=openCoordinatorDatabase(f.path);try{
- assert.equal(migrated.pragma("user_version",{simple:true}),4);
+ assert.equal(migrated.pragma("user_version",{simple:true}),5);
  const s=effectiveSession(migrated)!;assert.equal(s.state,"RECOVERY_REQUIRED");assert.match(s.evidence_json??"",/legacy-generation/);
  assert.equal((migrated.prepare("SELECT checkpoint_json FROM coordinator_jobs WHERE job_id=?").get(created.job_id) as {checkpoint_json:string}).checkpoint_json,JSON.stringify({saved:true}));
  assert.equal(migrated.prepare("SELECT 1 FROM sqlite_master WHERE name='coordinator_maintenance'").get(),undefined);
@@ -107,5 +127,33 @@ test("v3 migration preserves jobs and imports closed admission; reopen is idempo
  assert.throws(()=>claimNextJob(migrated,"mac",flow,30_000,N),/MAINTENANCE_DRAINING/);
  const second=openCoordinatorDatabase(f.path);try{assert.equal(effectiveSession(second)?.session_id,s.session_id);}finally{second.close();}
  }finally{migrated.close();}
+ }finally{f.close();}
+});
+test("v4 Maintenance V2 migration preserves active sessions and adds PUBLISHER scope",()=>{
+ const f=fixture();try{
+  const prior=beginMaintenance(f.db,ADMIN,manual(),N+1);
+  f.db.exec(`DROP INDEX maintenance_active_scope;
+   ALTER TABLE maintenance_sessions RENAME TO maintenance_sessions_v5_fixture;
+   CREATE TABLE maintenance_sessions(
+    session_id TEXT PRIMARY KEY,scope_type TEXT NOT NULL CHECK(scope_type IN ('GLOBAL','WORKER')),scope_id TEXT NOT NULL,
+    owner_type TEXT NOT NULL CHECK(owner_type IN ('ADMIN','WORKER')),owner_id TEXT NOT NULL,generation TEXT NOT NULL,
+    operation_kind TEXT NOT NULL CHECK(operation_kind IN ('MANUAL','DEPLOY','CUTOVER')),reason_code TEXT NOT NULL,reason TEXT,
+    deployment_id TEXT UNIQUE,target_revision TEXT,previous_revision TEXT,
+    state TEXT NOT NULL CHECK(state IN ('DRAINING','DRAINED','DEPLOYING','VERIFYING','RECOVERY_REQUIRED','ROLLING_BACK','COMPLETED','ROLLED_BACK','CANCELLED')),
+    state_version INTEGER NOT NULL CHECK(state_version>0),created_at_ms INTEGER NOT NULL,updated_at_ms INTEGER NOT NULL,
+    heartbeat_at_ms INTEGER NOT NULL,deadline_at_ms INTEGER NOT NULL,terminal_at_ms INTEGER,last_error_code TEXT,evidence_json TEXT,
+    CHECK(scope_type<>'GLOBAL' OR scope_id='GLOBAL')) STRICT;
+   INSERT INTO maintenance_sessions SELECT * FROM maintenance_sessions_v5_fixture;
+   DROP TABLE maintenance_sessions_v5_fixture;
+   CREATE UNIQUE INDEX maintenance_active_scope ON maintenance_sessions(scope_type,scope_id) WHERE state NOT IN ('COMPLETED','ROLLED_BACK','CANCELLED');`);
+  f.db.pragma("user_version=4");f.db.close();
+  const migrated=openCoordinatorDatabase(f.path);try{
+   assert.equal(migrated.pragma("user_version",{simple:true}),5);
+   assert.equal(effectiveSession(migrated)?.session_id,prior.session_id);
+   assert.throws(()=>beginMaintenance(migrated,ADMIN,{scope:{type:"PUBLISHER",id:"PUBLISHER"},operation_kind:"MANUAL",reason_code:"PUBLISHER_DEPLOY"},N+2),/SCOPE_CONFLICT/);
+   const global=effectiveSession(migrated)!;step(migrated,ADMIN,global,"cancel",N+3);
+   const publisher=beginMaintenance(migrated,ADMIN,{scope:{type:"PUBLISHER",id:"PUBLISHER"},operation_kind:"MANUAL",reason_code:"PUBLISHER_DEPLOY"},N+4);
+   assert.equal(publisher.scope_type,"PUBLISHER");
+  }finally{migrated.close();}
  }finally{f.close();}
 });

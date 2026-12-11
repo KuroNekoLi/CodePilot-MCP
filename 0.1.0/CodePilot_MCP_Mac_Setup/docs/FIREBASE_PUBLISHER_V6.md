@@ -1,0 +1,81 @@
+# Firebase Publisher V6
+
+## Service boundary
+
+The Coordinator remains the only task and publication state authority. It owns
+the SQLite database, quality gate, publication idempotency key, claim lease,
+renewal, completion receipt, failure state and artifact references. The
+Publisher receives a validated package through `/api/v1/publisher/*`; it never
+mounts or opens the Coordinator database. Artifact downloads are bound to a
+live publication owner and SHA-256, then checked again before Firebase use.
+
+`src/workflows/bbc-firebase-sync.ts` remains the Firebase implementation. The
+Publisher process reuses it for Firebase writes and readback. A failure after
+an external write is marked `RECONCILE_REQUIRED`; a later claim reuses the
+existing Firebase readback and reconciliation path before retrying.
+
+## Local image build and fingerprint
+
+Coordinator and Publisher have separate explicit Docker dependency closures.
+BuildKit registry caches use separate tags. Publisher source changes do not
+enter the Coordinator image fingerprint; Coordinator source changes do not
+enter the Publisher fingerprint. Both fingerprints still include the shared
+lockfile and their actual source dependencies. To refresh mutable base images
+or apt packages, change the service-specific build epoch and release again.
+
+Build a candidate from a clean committed tree:
+
+```bash
+docker buildx create --name publisher-builder --driver docker-container --use
+docker buildx inspect --bootstrap
+docker login ghcr.io
+bash scripts/publisher-image-release.sh
+```
+
+The release script reuses `fp-<fingerprint>` when it exists, otherwise uses
+BuildKit registry cache, pushes an immutable image and validates digest,
+revision, fingerprint and the Publisher health/readiness contract. It does not
+deploy the candidate.
+
+## Compose overlay and secrets
+
+The production Compose project must include `docker-compose.publisher.yml` as
+an overlay to its existing `compose.yml`. It adds `firebase-publisher` and
+mounts one shared Publisher API token into both services. The Firebase service
+account secret is mounted only into `firebase-publisher`. Keep both secret
+files untracked with owner-only permissions; neither secret belongs in image
+build args, the repository, or CI logs. The overlay expects the existing
+`migration` Docker network and the production Coordinator service key
+`workflow-coordinator-production`.
+
+The overlay reserves up to 512 MiB and 0.5 CPU for Publisher and limits PID
+count and rotated logs. These are conservative ceilings; confirm them against
+the current VPS resource snapshot before enabling the service. Publisher
+readiness requires both Coordinator schema/API compatibility and a readable,
+project-matched Firebase service account file.
+
+## Production deployment boundary
+
+Publisher-only release must pre-pull and verify the immutable digest before
+opening `PUBLISHER` Maintenance. It must then let the current publication
+lease finish or fail into reconciliation, safely replace only
+`firebase-publisher`, verify health/readiness and restore publication claims.
+It must not acquire `GLOBAL` Maintenance or recreate the Coordinator. Rollback
+uses the prior digest through the same scope and receipt checks.
+
+The current VPS status helper and deployment supervisor are Coordinator-only.
+Do not run the overlay with a raw `docker compose up` as a production cutover.
+Before enabling production Publisher CI deployment, install an owner-approved
+Publisher supervisor and forced SSH command that implement the contract above,
+then record its independent immutable deployment receipt. The current
+`publisher-cicd.yml` deliberately builds and publishes a candidate only.
+
+## Verification boundaries
+
+Local Coordinator tests cover the additive schema migration, scoped drain,
+lease continuity, API authentication, claim exclusivity, renewal, receipt
+validation and reconciliation state. Fingerprint tests prove unrelated
+Coordinator-only source does not alter the Publisher fingerprint. These tests
+do not establish Firebase production readback, VPS resource headroom, Registry
+throughput, Docker layer byte reuse, Publisher rollback, or uninterrupted live
+Worker execution.

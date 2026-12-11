@@ -3,7 +3,7 @@ import { randomUUID, createHash } from "node:crypto";
 
 export const MAINTENANCE_PROTOCOL = 2;
 const ACTIVE = "state NOT IN ('COMPLETED','ROLLED_BACK','CANCELLED')";
-export type Scope = {type:"GLOBAL"|"WORKER";id:string};
+export type Scope = {type:"GLOBAL"|"WORKER"|"PUBLISHER";id:string};
 export type Principal = {type:"ADMIN"|"WORKER";id:string};
 export type State = "DRAINING"|"DRAINED"|"DEPLOYING"|"VERIFYING"|"RECOVERY_REQUIRED"|"ROLLING_BACK"|"COMPLETED"|"ROLLED_BACK"|"CANCELLED";
 export type Session = {
@@ -55,6 +55,11 @@ export function assertAdmission(db:Database.Database,workerId?:string){
  if(effectiveSession(db,workerId))throw Error("COORDINATOR_MAINTENANCE_DRAINING");
 }
 export function drainCounts(db:Database.Database,scope:Scope,now=Date.now()){
+ if(scope.type==="PUBLISHER"){
+  const live_publisher=count(db,"SELECT COUNT(*) n FROM coordinator_publications WHERE state IN ('PUBLISHING','VERIFYING') AND publisher_lease_until_ms>?",now);
+  const unresolved_publisher=count(db,"SELECT COUNT(*) n FROM coordinator_publications WHERE state IN ('PUBLISHING','VERIFYING') AND (publisher_lease_until_ms IS NULL OR publisher_lease_until_ms<=?)",now);
+  return {live_jobs:0,expired_jobs:0,live_publisher,unresolved_publisher,live_discovery:0,live_count:live_publisher,drained:live_publisher===0&&unresolved_publisher===0};
+ }
  const filter=scope.type==="WORKER"?" AND lease_owner IN (SELECT worker_id FROM coordinator_workers WHERE device_id=?)":"";
  const args=scope.type==="WORKER"?[scope.id]:[];
  const live_jobs=count(db,"SELECT COUNT(*) n FROM coordinator_jobs WHERE status='RUNNING' AND lease_until_ms>?"+filter,now,...args);
@@ -76,17 +81,17 @@ function insert(db:Database.Database,actor:Principal,input:Begin,state:State,now
  const s=getSession(db,session_id);audit(db,actor,s,"BEGIN",now);return s;
 }
 export function initializeMaintenance(db:Database.Database,schemaVersion:number,now=Date.now()){
- if(schemaVersion===4){if(!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='maintenance_sessions'").get()||!db.prepare("SELECT 1 FROM sqlite_master WHERE type='index' AND name='maintenance_active_scope'").get())throw Error("MAINTENANCE_SCHEMA_MISSING");return;}
+ if(schemaVersion>=4){if(!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='maintenance_sessions'").get()||!db.prepare("SELECT 1 FROM sqlite_master WHERE type='index' AND name='maintenance_active_scope'").get())throw Error("MAINTENANCE_SCHEMA_MISSING");return;}
  db.transaction(()=>{
  db.exec(`CREATE TABLE IF NOT EXISTS maintenance_sessions(
- session_id TEXT PRIMARY KEY,scope_type TEXT NOT NULL CHECK(scope_type IN ('GLOBAL','WORKER')),scope_id TEXT NOT NULL,
+ session_id TEXT PRIMARY KEY,scope_type TEXT NOT NULL CHECK(scope_type IN ('GLOBAL','WORKER','PUBLISHER')),scope_id TEXT NOT NULL,
  owner_type TEXT NOT NULL CHECK(owner_type IN ('ADMIN','WORKER')),owner_id TEXT NOT NULL,generation TEXT NOT NULL,
  operation_kind TEXT NOT NULL CHECK(operation_kind IN ('MANUAL','DEPLOY','CUTOVER')),reason_code TEXT NOT NULL,reason TEXT,
  deployment_id TEXT UNIQUE,target_revision TEXT,previous_revision TEXT,
  state TEXT NOT NULL CHECK(state IN ('DRAINING','DRAINED','DEPLOYING','VERIFYING','RECOVERY_REQUIRED','ROLLING_BACK','COMPLETED','ROLLED_BACK','CANCELLED')),
  state_version INTEGER NOT NULL CHECK(state_version>0),created_at_ms INTEGER NOT NULL,updated_at_ms INTEGER NOT NULL,
  heartbeat_at_ms INTEGER NOT NULL,deadline_at_ms INTEGER NOT NULL,terminal_at_ms INTEGER,last_error_code TEXT,evidence_json TEXT,
- CHECK(scope_type<>'GLOBAL' OR scope_id='GLOBAL')) STRICT;
+ CHECK(scope_type<>'GLOBAL' OR scope_id='GLOBAL'),CHECK(scope_type<>'PUBLISHER' OR scope_id='PUBLISHER')) STRICT;
  CREATE UNIQUE INDEX IF NOT EXISTS maintenance_active_scope ON maintenance_sessions(scope_type,scope_id) WHERE ${ACTIVE};`);
  if(schemaVersion>0&&schemaVersion<4&&!activeSession(db,globalScope)){
   const legacy=db.prepare("SELECT enabled,generation,updated_at_ms FROM coordinator_maintenance WHERE id=1").get() as {enabled:number;generation:string;updated_at_ms:number}|undefined;
@@ -98,8 +103,9 @@ export function initializeMaintenance(db:Database.Database,schemaVersion:number,
  }).immediate();
 }
 function authorizeScope(db:Database.Database,actor:Principal,scope:Scope){
- if(!id.test(scope.id)||!["GLOBAL","WORKER"].includes(scope.type)||(scope.type==="GLOBAL"&&scope.id!=="GLOBAL"))throw Error("MAINTENANCE_INVALID_REQUEST");
+ if(!id.test(scope.id)||!["GLOBAL","WORKER","PUBLISHER"].includes(scope.type)||(scope.type==="GLOBAL"&&scope.id!=="GLOBAL")||(scope.type==="PUBLISHER"&&scope.id!=="PUBLISHER"))throw Error("MAINTENANCE_INVALID_REQUEST");
  if(actor.type==="WORKER"&&(scope.type!=="WORKER"||deviceForWorker(db,actor.id)!==scope.id))throw Error("MAINTENANCE_FORBIDDEN");
+ if(scope.type==="PUBLISHER"&&actor.type!=="ADMIN")throw Error("MAINTENANCE_FORBIDDEN");
  if(scope.type==="WORKER"&&!db.prepare("SELECT 1 FROM coordinator_workers WHERE device_id=? AND revoked_at_ms IS NULL").get(scope.id))throw Error("MAINTENANCE_DEVICE_NOT_FOUND");
 }
 export function beginMaintenance(db:Database.Database,actor:Principal,input:Begin,now=Date.now()){
@@ -269,7 +275,8 @@ export function maintenanceStatus(db:Database.Database,actor:Principal,now=Date.
  const global=activeSession(db,globalScope),device=actor.type==="WORKER"?deviceForWorker(db,actor.id):undefined;
  const devices=device?[device]:(db.prepare("SELECT DISTINCT device_id FROM coordinator_workers WHERE revoked_at_ms IS NULL ORDER BY device_id").all() as {device_id:string}[]).map(x=>x.device_id);
  const workers=devices.map(device_id=>{const scope:Scope={type:"WORKER",id:device_id},local=activeSession(db,scope),effective=global??local;return {device_id,active_session:projectSession(local,actor),effective_admission:effective?"BLOCKED":"OPEN",blockers:effective?[{code:"COORDINATOR_MAINTENANCE_DRAINING",session_id:effective.session_id,scope:{type:effective.scope_type,id:effective.scope_id}}]:[],leases:drainCounts(db,scope,now)};});
- return {maintenance_protocol:MAINTENANCE_PROTOCOL,authority:"vps-coordinator",evaluated_at_ms:now,global:{active_session:projectSession(global,actor),admission:global?"BLOCKED":"OPEN"},workers,central_leases:drainCounts(db,globalScope,now),host_observations:{deployment_lock:"UNKNOWN",observed_at_ms:null},required_worker_protocol:MAINTENANCE_PROTOCOL};
+ const publisherScope:Scope={type:"PUBLISHER",id:"PUBLISHER"},publisher=activeSession(db,publisherScope);
+ return {maintenance_protocol:MAINTENANCE_PROTOCOL,authority:"vps-coordinator",evaluated_at_ms:now,global:{active_session:projectSession(global,actor),admission:global?"BLOCKED":"OPEN"},publisher:{active_session:projectSession(publisher,actor),admission:global||publisher?"BLOCKED":"OPEN",leases:drainCounts(db,publisherScope,now)},workers,central_leases:drainCounts(db,globalScope,now),host_observations:{deployment_lock:"UNKNOWN",observed_at_ms:null},required_worker_protocol:MAINTENANCE_PROTOCOL};
  })();
 }
 // Read-only compatibility projection for internal callers; never a second authority.

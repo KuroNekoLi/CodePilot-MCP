@@ -4,7 +4,7 @@ import { beginMaintenance, maintenanceHeartbeat, maintenanceStatus, transitionMa
 import { hashCanonical,idempotent,emergencyMaintenanceRevoke } from "./store.js";
 const ID=z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,159}$/);
 const prefix="/api/v2/maintenance";
-const begin=z.object({scope:z.object({type:z.enum(["GLOBAL","WORKER"]),id:ID}).strict(),operation_kind:z.enum(["MANUAL","DEPLOY","CUTOVER"]),reason_code:ID,reason:z.string().max(500).optional(),deployment_id:ID.optional(),target_revision:z.string().regex(/^[a-f0-9]{40}$|^sha256:[a-f0-9]{64}$/).optional(),previous_revision:z.string().regex(/^[a-f0-9]{40}$|^sha256:[a-f0-9]{64}$/).optional()}).strict();
+const begin=z.object({scope:z.object({type:z.enum(["GLOBAL","WORKER","PUBLISHER"]),id:ID}).strict(),operation_kind:z.enum(["MANUAL","DEPLOY","CUTOVER"]),reason_code:ID,reason:z.string().max(500).optional(),deployment_id:ID.optional(),target_revision:z.string().regex(/^[a-f0-9]{40}$|^sha256:[a-f0-9]{64}$/).optional(),previous_revision:z.string().regex(/^[a-f0-9]{40}$|^sha256:[a-f0-9]{64}$/).optional()}).strict();
 const version={generation:z.string().uuid(),expected_state_version:z.number().int().positive()};
 const heartbeat=z.object(version).strict();
 const rev=z.string().regex(/^[a-f0-9]{40}$|^sha256:[a-f0-9]{64}$/);

@@ -7,7 +7,7 @@ docker run --rm --network none --entrypoint python3 "$image" -c 'from pathlib im
 # Synthetic credential and disposable container filesystem only; no production endpoints or volumes.
 docker run -d --network none --name "$name" -e WORKFLOW_COORDINATOR_ADMIN_TOKEN=ci-smoke-only-not-a-production-secret-000000 -e WORKFLOW_COORDINATOR_PORT=8090 "$image" >/dev/null
 for _ in $(seq 1 30); do
-  if docker exec "$name" node -e 'Promise.all(["healthz","readyz"].map(p=>fetch("http://127.0.0.1:8090/"+p).then(async r=>{if(!r.ok)throw Error(p);return r.json()}))).then(([h,r])=>{if(h.status!=="ok"||r.status!=="ready"||r.schema_version!==4||r.maintenance_protocol!==2)process.exit(1)}).catch(()=>process.exit(1))'; then
+  if docker exec "$name" node -e 'Promise.all(["healthz","readyz"].map(p=>fetch("http://127.0.0.1:8090/"+p).then(async r=>{if(!r.ok)throw Error(p);return r.json()}))).then(([h,r])=>{if(h.status!=="ok"||r.status!=="ready"||r.schema_version!==4||r.database_schema_version!==5||r.maintenance_protocol!==2)process.exit(1)}).catch(()=>process.exit(1))'; then
     echo "Coordinator image health, schema and readiness passed."
     exit 0
   fi

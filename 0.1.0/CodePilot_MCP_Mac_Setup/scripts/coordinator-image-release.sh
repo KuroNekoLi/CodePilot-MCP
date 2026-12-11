@@ -2,6 +2,7 @@
 set -Eeuo pipefail
 # Called by the trusted main-branch publish job, after all regression tests.
 registry=ghcr.io/kuronekoli/codepilot-coordinator
+cache_ref="$registry:buildcache-linux-amd64"
 commit="$(git rev-parse HEAD)"
 [[ "$commit" =~ ^[a-f0-9]{40}$ ]] || exit 2
 fingerprint="$(node scripts/coordinator-build-fingerprint.mjs "$commit")"
@@ -16,10 +17,11 @@ if docker buildx imagetools inspect "$tag" >/dev/null 2>"$error_file"; then
   echo "Existing fingerprint image found; skipping Docker build."
 elif { grep -Eiq 'manifest unknown|no such manifest|manifest.*not found|not found: manifest' "$error_file" || grep -Fq "$tag: not found" "$error_file"; } &&
      ! grep -Eiq 'unauthori[sz]ed|denied|forbidden|timeout|connection refused|TLS|429|5[0-9][0-9] Bad' "$error_file"; then
-  docker build --pull --platform linux/amd64 -f Dockerfile.coordinator \
-    --build-arg "VCS_REF=$commit" --build-arg "BUILD_FINGERPRINT=$fingerprint" -t "$tag" .
-  bash scripts/coordinator-image-smoke.sh "$tag"
-  docker push "$tag"
+  docker buildx build --pull --platform linux/amd64 -f Dockerfile.coordinator \
+    --build-arg "VCS_REF=$commit" --build-arg "BUILD_FINGERPRINT=$fingerprint" \
+    --cache-from "type=registry,ref=$cache_ref" \
+    --cache-to "type=registry,ref=$cache_ref,mode=max,image-manifest=true,oci-mediatypes=true" \
+    --tag "$tag" --push .
   rebuilt=true
 else
   cat "$error_file" >&2

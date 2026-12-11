@@ -94,7 +94,7 @@ export function openCoordinatorDatabase(path: string): Database.Database {
   db.pragma("foreign_keys = ON");
   db.pragma("busy_timeout = 5000");
   const schemaVersion = Number(db.pragma("user_version", { simple: true }));
-  if (schemaVersion > 4) { db.close(); throw new Error("COORDINATOR_DATABASE_VERSION_UNSUPPORTED"); }
+  if (schemaVersion > 5) { db.close(); throw new Error("COORDINATOR_DATABASE_VERSION_UNSUPPORTED"); }
   db.exec(`
     CREATE TABLE IF NOT EXISTS coordinator_workflows (
       workflow_id TEXT PRIMARY KEY, version TEXT NOT NULL, stages_json TEXT NOT NULL,
@@ -224,11 +224,29 @@ export function openCoordinatorDatabase(path: string): Database.Database {
     if(schemaVersion>0&&schemaVersion<4&&!drainCounts(db,{type:"GLOBAL",id:"GLOBAL"}).drained)throw Error("COORDINATOR_MAINTENANCE_NOT_DRAINED");
     initializeMaintenance(db,schemaVersion);
   }catch(error){db.close();throw error;}
+  if(schemaVersion===4){
+    try{db.transaction(()=>{
+      db.exec(`DROP INDEX IF EXISTS maintenance_active_scope;
+        CREATE TABLE maintenance_sessions_v5(
+          session_id TEXT PRIMARY KEY,scope_type TEXT NOT NULL CHECK(scope_type IN ('GLOBAL','WORKER','PUBLISHER')),scope_id TEXT NOT NULL,
+          owner_type TEXT NOT NULL CHECK(owner_type IN ('ADMIN','WORKER')),owner_id TEXT NOT NULL,generation TEXT NOT NULL,
+          operation_kind TEXT NOT NULL CHECK(operation_kind IN ('MANUAL','DEPLOY','CUTOVER')),reason_code TEXT NOT NULL,reason TEXT,
+          deployment_id TEXT UNIQUE,target_revision TEXT,previous_revision TEXT,
+          state TEXT NOT NULL CHECK(state IN ('DRAINING','DRAINED','DEPLOYING','VERIFYING','RECOVERY_REQUIRED','ROLLING_BACK','COMPLETED','ROLLED_BACK','CANCELLED')),
+          state_version INTEGER NOT NULL CHECK(state_version>0),created_at_ms INTEGER NOT NULL,updated_at_ms INTEGER NOT NULL,
+          heartbeat_at_ms INTEGER NOT NULL,deadline_at_ms INTEGER NOT NULL,terminal_at_ms INTEGER,last_error_code TEXT,evidence_json TEXT,
+          CHECK(scope_type<>'GLOBAL' OR scope_id='GLOBAL'),CHECK(scope_type<>'PUBLISHER' OR scope_id='PUBLISHER')) STRICT;
+        INSERT INTO maintenance_sessions_v5 SELECT * FROM maintenance_sessions;
+        DROP TABLE maintenance_sessions;
+        ALTER TABLE maintenance_sessions_v5 RENAME TO maintenance_sessions;
+        CREATE UNIQUE INDEX maintenance_active_scope ON maintenance_sessions(scope_type,scope_id) WHERE state NOT IN ('COMPLETED','ROLLED_BACK','CANCELLED');`);
+    }).immediate();}catch(error){db.close();throw error;}
+  }
   if(needsBbcIdentityMigration){
     try{migrateBbcJobIdentity(db,()=>{if(schemaVersion>0&&!getCoordinatorMaintenance(db).drained)throw new Error("COORDINATOR_MAINTENANCE_NOT_DRAINED");});}
     catch(error){db.close();throw error;}
   }
-  db.pragma("user_version = 4");
+  db.pragma("user_version = 5");
   return db;
 }
 
@@ -1022,7 +1040,7 @@ export function preparePublication(db: Database.Database, jobId: string, lease: 
 export type PublicationRow={publication_id:string;job_id:string;manifest_hash:string;state:string;target_key:string;target_json:string;publication_generation:number;quality_receipt_id:string;publisher_owner:string|null;publisher_lease_until_ms:number|null;execution_attempt:number;request_worker_id:string|null;authorized_fencing_token:number|null};
 export function claimPublication(db:Database.Database,owner:string,now=Date.now(),leaseMs=120_000):PublicationRow|null{
   const claim=db.transaction(()=>{
-    if(effectiveSession(db))return null;
+    if(effectiveSession(db)||activeSession(db,{type:"PUBLISHER",id:"PUBLISHER"}))return null;
     const row=db.prepare(`SELECT * FROM coordinator_publications WHERE state IN ('REQUESTED','RECONCILE_REQUIRED','RETRYABLE_FAILURE') AND (publisher_lease_until_ms IS NULL OR publisher_lease_until_ms<=?) ORDER BY created_at_ms LIMIT 1`).get(now) as PublicationRow|undefined;
     if(!row)return null;
     const changed=db.prepare("UPDATE coordinator_publications SET state='PUBLISHING',publisher_owner=?,publisher_lease_until_ms=?,execution_attempt=execution_attempt+1,updated_at_ms=? WHERE publication_id=? AND (publisher_lease_until_ms IS NULL OR publisher_lease_until_ms<=?)").run(owner,now+leaseMs,now,row.publication_id,now).changes;

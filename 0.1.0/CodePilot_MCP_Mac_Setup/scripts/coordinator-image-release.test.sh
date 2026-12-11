@@ -17,13 +17,16 @@ cat > "$tmp/bin/docker" <<'MOCK'
 set -eu
 echo "$*" >> "$MOCK_LOG"
 case "$1 $2" in
+  "buildx build")
+    [[ "$*" == *"--cache-from type=registry,ref=ghcr.io/kuronekoli/codepilot-coordinator:buildcache-linux-amd64"* ]]
+    [[ "$*" == *"--cache-to type=registry,ref=ghcr.io/kuronekoli/codepilot-coordinator:buildcache-linux-amd64,mode=max,image-manifest=true,oci-mediatypes=true"* ]]
+    touch "$MOCK_PUSHED" ;;
   "buildx imagetools")
     if [[ "$MODE" == denied ]]; then echo 'unauthorized: denied' >&2; exit 1; fi
     if [[ "$MODE" == timeout ]]; then echo 'TLS handshake timeout' >&2; exit 1; fi
     if [[ "$MODE" == missing && ! -f "$MOCK_PUSHED" ]]; then echo "ERROR: $4: not found" >&2; exit 1; fi
     printf 'Name: test\nDigest: sha256:%064d\n' 3 ;;
   "build --pull") ;;
-  "push ghcr.io/"*) touch "$MOCK_PUSHED" ;;
   "pull ghcr.io/"*) ;;
   "image inspect")
     if [[ "$*" == *org.opencontainers.image.revision* ]]; then printf '%040d\n' 1
@@ -50,17 +53,17 @@ for MODE in hit missing denied timeout mismatch; do
     grep -q '^image=ghcr.io/kuronekoli/codepilot-coordinator@sha256:' "$GITHUB_OUTPUT"
     if [[ "$MODE" == hit ]]; then
       grep -q '^rebuilt=false$' "$GITHUB_OUTPUT"
-      if grep -q '^build --pull' "$MOCK_LOG"; then echo "Unexpected build" >&2; exit 1; fi
+      if grep -q '^buildx build' "$MOCK_LOG"; then echo "Unexpected build" >&2; exit 1; fi
       if grep -q '^push ' "$MOCK_LOG"; then echo "Unexpected push" >&2; exit 1; fi
     else
       grep -q '^rebuilt=true$' "$GITHUB_OUTPUT"
-      grep -q '^build --pull' "$MOCK_LOG"
-      grep -q '^push ' "$MOCK_LOG"
-      [[ "$(grep -n '^smoke ' "$MOCK_LOG" | head -1 | cut -d: -f1)" -lt "$(grep -n '^push ' "$MOCK_LOG" | cut -d: -f1)" ]]
+      grep -q '^buildx build' "$MOCK_LOG"
+      if grep -q '^push ' "$MOCK_LOG"; then echo "Unexpected separate push" >&2; exit 1; fi
+      [[ "$(grep -n '^buildx build' "$MOCK_LOG" | cut -d: -f1)" -lt "$(grep -n '^smoke ' "$MOCK_LOG" | tail -1 | cut -d: -f1)" ]]
     fi
   else
     if bash "$release"; then echo "Expected failure: $MODE" >&2; exit 1; fi
-    if grep -q '^build --pull' "$MOCK_LOG"; then echo "Unexpected build" >&2; exit 1; fi
+    if grep -q '^buildx build' "$MOCK_LOG"; then echo "Unexpected build" >&2; exit 1; fi
     if grep -q '^push ' "$MOCK_LOG"; then echo "Unexpected push" >&2; exit 1; fi
     [[ ! -e "$GITHUB_OUTPUT" ]]
   fi
