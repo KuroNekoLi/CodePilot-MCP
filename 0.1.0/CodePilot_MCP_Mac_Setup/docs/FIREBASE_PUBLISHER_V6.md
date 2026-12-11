@@ -70,6 +70,8 @@ Publisher supervisor and forced SSH command that implement the contract above,
 then record its independent immutable deployment receipt. The current
 `publisher-cicd.yml` deliberately builds and publishes a candidate only.
 
+Production Storage API reads use the GCS JSON API base `https://storage.googleapis.com/storage/v1` with the existing service-account OAuth token. Direct Firebase Storage metadata requests returned 403, while the same bucket and existing media object were readable through GCS JSON API (HTTP 200). Uploads already use the GCS multipart API. No new credential is required.
+
 ## ELP Sync V3 and category snapshot compatibility
 
 Production Publisher requires the explicit `PUBLISHER_ELP_SYNC_PROTOCOL=3` value in Compose; runtime startup rejects V2 and any other value. An unset production variable therefore fails configuration rather than silently downgrading the current ELP catalog contract. The Sync V3 Catalog Snapshot (`syncV3/manifest`,
