@@ -181,7 +181,7 @@ jobs:
 
   publish:
     needs: [verify, runtime-verification-gate]
-    if: (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/feat/maintenance-v2-release-candidate') && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && needs.verify.outputs.decision != 'skip'
+    if: ${{ !cancelled() && needs.verify.result == 'success' && needs.runtime-verification-gate.result == 'success' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/feat/maintenance-v2-release-candidate') && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && needs.verify.outputs.decision != 'skip' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     permissions:
@@ -227,7 +227,7 @@ jobs:
 
   deploy:
     needs: [verify, publish]
-    if: vars.COORDINATOR_MAINTENANCE_V2_CUTOVER_COMPLETE == 'true' && needs.verify.outputs.decision != 'skip' && github.ref == 'refs/heads/main' && ((github.event_name == 'push' && vars.COORDINATOR_AUTO_DEPLOY == 'true') || (github.event_name == 'workflow_dispatch' && inputs.deploy))
+    if: ${{ !cancelled() && needs.verify.result == 'success' && needs.publish.result == 'success' && vars.COORDINATOR_MAINTENANCE_V2_CUTOVER_COMPLETE == 'true' && needs.verify.outputs.decision != 'skip' && github.ref == 'refs/heads/main' && ((github.event_name == 'push' && vars.COORDINATOR_AUTO_DEPLOY == 'true') || (github.event_name == 'workflow_dispatch' && inputs.deploy)) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 55
     environment: coordinator-production
@@ -287,7 +287,7 @@ jobs:
 
   approve-runtime:
     needs: [verify, publish, deploy]
-    if: github.ref == 'refs/heads/main' && needs.deploy.outputs.verified == 'true' && vars.CODEPILOT_RUNTIME_AUTO_UPDATE_ENABLED == 'true'
+    if: ${{ !cancelled() && needs.verify.result == 'success' && needs.publish.result == 'success' && needs.deploy.result == 'success' && github.ref == 'refs/heads/main' && needs.deploy.outputs.verified == 'true' && vars.CODEPILOT_RUNTIME_AUTO_UPDATE_ENABLED == 'true' }}
     runs-on: ubuntu-24.04
     permissions:
       contents: write
