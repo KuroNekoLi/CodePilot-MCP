@@ -1,6 +1,6 @@
-import { completeStage } from "./completion.js";
+import { completeStage, reviewTemplate } from "./completion.js";
 import { assertLocalJob, runLocalDownload, completeLocalAsr, runLocalNative, runLocalFinal } from "./local-runtime.js";
-import { listCategoriesRemote } from "../coordinator/bbc-client.js";
+import { listCategoriesRemote, hashCanonical } from "../coordinator/bbc-client.js";
 import { createHash, timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { McpServer, WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/server";
@@ -96,7 +96,7 @@ function leaseResult(data:RecordData,workerId:string){
   if(data.job===null)return {job:null};
   const job=data.job as RecordData|undefined;
   if(!job||job.lease_owner!==workerId)throw new CoordinatorError("MUSE_LEASE_OWNER_INVALID");
-  return {job:{...summary(job),agent_slot:job.agent_slot,fencing_token:job.fencing_token,checkpoint:job.checkpoint}};
+  return {job:{...summary(job),agent_slot:job.agent_slot,fencing_token:job.fencing_token,checkpoint:job.checkpoint,...(Object.hasOwn(job,"recovery_status")?{recovery_status:job.recovery_status}:{})}};
 }
 async function verifyWorker(o:MuseGatewayOptions,requirePolicy=false){
     const data=await upstream(o,"GET","/workers/"+encodeURIComponent(o.workerId));
@@ -159,6 +159,23 @@ function createMcp(o:MuseGatewayOptions,bundle:SkillBundle|undefined,execution:E
       if(o.localRuntime&&!a.expected_stage||!o.localRuntime&&a.expected_stage)throw new CoordinatorError("MUSE_LOCAL_EXPECTED_STAGE_REQUIRED");
       return leaseResult(await upstream(o,"POST",jobPath(a.job_id)+"/recovery-claim",{slot:a.agent_slot,key:a.request_id,body:{expected_status:a.expected_status,agent_slot:a.agent_slot,lease_ms:a.lease_ms,today_only:true,allowed_stages:o.localRuntime?[a.expected_stage!]:stages(o,policy),...(o.semanticOnly||o.localRuntime&&!["DISCOVERY","DOWNLOAD"].includes(a.expected_stage!)?{v3_only:true}:{}),...(o.semanticOnly?{semantic_only:true}:{}),...(o.enableExecution&&!o.localRuntime&&policy.muse_publisher_routing===1?{publisher_only:true}:{})}}),o.workerId);
     }));
+    server.registerTool("yt_recovery_review_submit",{description:"Submit only a recovery_review receipt for your current recovery lease, with actual resolved evidence tied to registered artifacts of this job. Runtime computes receipt hash. Never advances a stage or overrides quality gates.",inputSchema:z.strictObject({...leaseArgs,resolution:z.string().trim().min(12).max(1000),evidence:z.array(z.strictObject({artifact_sha256:digest,artifact_type:z.string().min(1).max(80),reason:z.string().trim().min(12).max(1000)})).min(1).max(12)}),annotations:{readOnlyHint:false,idempotentHint:true}},a=>safe(async()=>{
+      await verifyWorker(o,true);
+      const job=await activeJob(o,a);
+      if(!Object.hasOwn(job,"recovery_status"))throw new CoordinatorError("MUSE_COORDINATOR_UPGRADE_REQUIRED");
+      if(!["REVIEW_REQUIRED","FAILED","BLOCKED"].includes(String(job.recovery_status)))throw new CoordinatorError("MUSE_RECOVERY_LEASE_REQUIRED");
+      const data=await upstream(o,"GET",jobPath(a.job_id)+"/artifacts",{slot:a.agent_slot,fence:a.fencing_token});
+      const artifacts=data.artifacts as RecordData[];
+      if(!Array.isArray(artifacts))throw new CoordinatorError("MUSE_ARTIFACT_LIST_INVALID");
+      const evidence=a.evidence.map(e=>{
+        const ref=artifacts.find(r=>r.sha256===e.artifact_sha256&&r.artifact_type===e.artifact_type&&Number(r.size_bytes)>0);
+        if(!ref)throw new CoordinatorError("MUSE_RECOVERY_EVIDENCE_ARTIFACT_NOT_REGISTERED");
+        return {...e,stage:ref.stage,dependency_hash:ref.dependency_hash??null,size_bytes:ref.size_bytes};
+      });
+      const dependency=hashCanonical({job_id:a.job_id,stage:job.stage,artifacts:evidence.map(({artifact_sha256,artifact_type,dependency_hash})=>({artifact_sha256,artifact_type,dependency_hash}))});
+      const payload={resolved:true,job_id:a.job_id,stage:job.stage,worker_id:o.workerId,fencing_token:a.fencing_token,original_status:job.recovery_status,resolution:a.resolution,evidence};
+      return upstream(o,"POST",jobPath(a.job_id)+"/quality-receipts",{slot:a.agent_slot,body:{fencing_token:a.fencing_token,receipt_type:"recovery_review",receipt_sha256:hashCanonical(payload),dependency_hash:dependency,validator_version:"muse-recovery-review-v1",payload}});
+    }));
     server.registerTool("yt_checkpoint",{description:"Record bounded progress or failure on the current stage; never advances or publishes.",inputSchema:z.strictObject({...leaseArgs,status:z.enum(["RUNNING","RETRYABLE","REVIEW_REQUIRED","FAILED","BLOCKED"]),progress:z.string().max(1000)}),annotations:{readOnlyHint:false}},a=>safe(async()=>{
       await verifyWorker(o,true);
       const job=await activeJob(o,a);
@@ -193,6 +210,9 @@ function createMcp(o:MuseGatewayOptions,bundle:SkillBundle|undefined,execution:E
   }
   if(o.enableLeaseWrites&&o.enablePipelineTools&&(o.enableExecution||o.semanticOnly)){
     const config=(agentSlot:number)=>({baseUrl:validateOptions(o).base,workerId:o.workerId,token:o.workerCredential,timeoutMs:12000,agentSlot});
+    if(o.enableCompletion)server.registerTool("yt_semantic_review_template",{description:"Return exact server-derived hashes and paginated row IDs/SHA for the registered translation or learning candidate. Read the candidate and add your actual semantic review; this is not a quality receipt.",inputSchema:z.strictObject({...leaseArgs,candidate_sha256:digest,offset:z.number().int().min(0).max(100000).default(0),limit:z.number().int().min(1).max(100).default(50)}),annotations:{readOnlyHint:true}},a=>safe(async()=>{
+      await verifyWorker(o,true);await activeJob(o,a);return reviewTemplate(config(a.agent_slot),a);
+    }));
     const runKey=(kind:string,requestId:string,jobId?:string,fenceValue?:number,agentSlot?:number)=>JSON.stringify([kind,requestId,jobId??null,fenceValue??null,agentSlot??null]);
     if(o.enableExecution){
     server.registerTool("yt_discovery_start",{description:"Start bounded existing multi-channel discovery for today (Asia/Taipei). Poll the request_id; no historical unlock.",inputSchema:z.strictObject({request_id:id,limit:z.number().int().min(1).max(200).default(50)}),annotations:{readOnlyHint:false,idempotentHint:true}},a=>safe(async()=>{

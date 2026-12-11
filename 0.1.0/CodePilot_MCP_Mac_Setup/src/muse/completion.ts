@@ -20,11 +20,44 @@ const text=(v:unknown)=>typeof v==="string"&&v.trim().length>=12&&v.length<=2000
  * a complete, item-bound review artifact. The server validates its identity and coverage only. */
 export function checkReview(value:unknown,kind:"translation"|"learning"|"asr",hashes:Data,expected:Data[]){
   const r=obj(value);
-  if(r.schema!=="muse-semantic-review-v1"||r.kind!==kind||hashCanonical(r.hashes)!==hashCanonical(hashes)||!text(r.context_review)||!Array.isArray(r.rows)||r.rows.length!==expected.length||!expected.length)throw Error("MUSE_SEMANTIC_REVIEW_INCOMPLETE");
+  if(r.schema!=="muse-semantic-review-v1")throw Error("MUSE_SEMANTIC_REVIEW_INCOMPLETE_SCHEMA");
+  if(r.kind!==kind)throw Error("MUSE_SEMANTIC_REVIEW_INCOMPLETE_KIND");
+  if(hashCanonical(obj(r.hashes))!==hashCanonical(hashes))throw Error("MUSE_SEMANTIC_REVIEW_INCOMPLETE_HASHES");
+  if(!text(r.context_review))throw Error("MUSE_SEMANTIC_REVIEW_INCOMPLETE_CONTEXT");
+  if(!Array.isArray(r.rows)||r.rows.length!==expected.length||!expected.length)throw Error("MUSE_SEMANTIC_REVIEW_INCOMPLETE_ROW_COUNT");
   const rows=new Map<string,Data>();
   for(const raw of r.rows){const row=obj(raw);if(typeof row.id!=="string"||rows.has(row.id)||row.disposition!=="accepted"||!text(row.rationale))throw Error("MUSE_SEMANTIC_REVIEW_BLOCKED");rows.set(row.id,row);}
-  for(const item of expected){const row=rows.get(String(item.id));if(!row||row.sha256!==item.sha256)throw Error("MUSE_SEMANTIC_REVIEW_DEPENDENCY_MISMATCH");}
+  for(const item of expected){const row=rows.get(String(item.id));if(!row)throw Error("MUSE_SEMANTIC_REVIEW_DEPENDENCY_MISMATCH_ROW_ID");if(row.sha256!==item.sha256)throw Error("MUSE_SEMANTIC_REVIEW_DEPENDENCY_MISMATCH_ROW_SHA");}
   return {reviewed_count:expected.length,review_scope:"agent_semantic_attestation",context_review:r.context_review};
+}
+
+export function translationReviewContract(cp:Data,subtitle:string,srt:string){
+  const h=obj(cp.hashes),media=sha(h.media);
+  const duration=Number(obj(cp.v3_preflight).duration_ms);
+  if(!Number.isSafeInteger(duration)||duration<1000)throw Error("MUSE_COMPLETION_MEDIA_PREFLIGHT_REQUIRED");
+  const nonEnglish=Array.isArray(cp.non_english_cue_indexes)?cp.non_english_cue_indexes.filter((x):x is number=>Number.isSafeInteger(x)):[];
+  const checked=validateBbcSrt(srt,duration,nonEnglish);
+  if(!checked.ok)throw Error("MUSE_COMPLETION_SRT_INVALID");
+  const transcript=cp.v3_transcript_path==="PUBLISHER"?sha(obj(cp.v3_publisher_gate).review_sha256):sha(obj(cp.v3_full_asr).sha256);
+  return {kind:"translation" as const,hashes:{media,subtitle,transcript},rows:checked.cues.map(c=>({id:String(c.index),sha256:hashCanonical(c)}))};
+}
+export function learningReviewContract(cp:Data,learning:string,value:unknown){
+  const h=obj(cp.hashes),media=sha(h.media),subtitle=sha(h.subtitle),doc=obj(value);
+  if(!Array.isArray(doc.items)||!Array.isArray(doc.sentences)||!doc.items.length||!doc.sentences.length||doc.summary===undefined)throw Error("MUSE_LEARNING_DOCUMENT_INVALID");
+  const rows=[{id:"summary",sha256:hashCanonical(doc.summary)},...doc.sentences.map(x=>({id:"sentence:"+String(obj(x).sentenceId),sha256:hashCanonical(x)})),...doc.items.map(x=>({id:"item:"+String(obj(x).itemId),sha256:hashCanonical(x)}))];
+  return {kind:"learning" as const,hashes:{media,subtitle,learning_content:learning},rows};
+}
+export async function reviewTemplate(config:RemoteConfig,a:Lease&{candidate_sha256:string;offset:number;limit:number}){
+  const job=(await getRemoteJob(config,a.job_id,a.fencing_token)).job,cp=obj(job.checkpoint),h=obj(cp.hashes),stage=String(job.stage);
+  if(job.workflow_id!=="bbc-pipeline-v1"||job.status!=="RUNNING"||job.lease_owner!==config.workerId||cp.quality_pipeline_version!==3)throw Error("MUSE_COMPLETION_ACTIVE_V3_REQUIRED");
+  if(!["SUBTITLE_GENERATION","LEARNING_CONTENT_GENERATION"].includes(stage))throw Error("MUSE_REVIEW_TEMPLATE_STAGE_INVALID");
+  const candidate=sha(a.candidate_sha256),translation=stage==="SUBTITLE_GENERATION";
+  const refs=(await listArtifactsRemote(config,a.job_id,a.fencing_token)).artifacts;
+  if(!refs.some(r=>r.sha256===candidate&&r.artifact_type===(translation?"bilingual_srt_candidate":"learning_content_candidate")&&r.stage===stage&&r.dependency_hash===(translation?h.media:h.subtitle)&&Number(r.size_bytes)>0&&Number(r.size_bytes)<=(translation?8:2)*1024*1024))throw Error("MUSE_COMPLETION_ARTIFACT_REQUIRED");
+  const path=(await downloadArtifactRemote(config,a.job_id,a.fencing_token,candidate)).local_cache_path;
+  const raw=await readFile(path,"utf8"),contract=translation?translationReviewContract(cp,candidate,raw):learningReviewContract(cp,candidate,JSON.parse(raw));
+  const end=Math.min(a.offset+a.limit,contract.rows.length);
+  return {schema:"muse-semantic-review-v1",kind:contract.kind,hashes:contract.hashes,candidate_sha256:candidate,total_rows:contract.rows.length,offset:a.offset,next_offset:end<contract.rows.length?end:null,rows:contract.rows.slice(a.offset,end),instructions:"Read and review the exact candidate. Add substantive context_review, disposition and rationale only after semantic review. Never invent acceptance. Combine all pages from the same candidate and hashes."};
 }
 
 export async function completeStage(config:RemoteConfig,a:CompletionInput){
@@ -65,8 +98,9 @@ async function completeStageInner(config:RemoteConfig,a:CompletionInput,signal:A
   if(stage==="SUBTITLE_GENERATION"){
     const review=sha(a.review_sha256);
     const reviewPath=await path(review,"muse_translation_review",subtitle,2*1024*1024,true);
-    const transcript=cp.v3_transcript_path==="PUBLISHER"?sha(obj(cp.v3_publisher_gate).review_sha256):sha(obj(cp.v3_full_asr).sha256);
-    const evidence=checkReview(JSON.parse(await readFile(reviewPath,"utf8")),"translation",{media,subtitle,transcript},checked.cues.map(c=>({id:String(c.index),sha256:hashCanonical(c)})));
+    const contract=translationReviewContract(cp,subtitle,srtBytes.toString("utf8"));
+    const transcript=contract.hashes.transcript;
+    const evidence=checkReview(JSON.parse(await readFile(reviewPath,"utf8")),contract.kind,contract.hashes,contract.rows);
     await receipt("translation_review",subtitle,{...evidence,ok:true,media_sha256:media,subtitle_sha256:subtitle,transcript_sha256:transcript,review_sha256:review});
     return advance({hashes:{...h,subtitle,learning_content:null}});
   }
@@ -75,10 +109,8 @@ async function completeStageInner(config:RemoteConfig,a:CompletionInput,signal:A
   const root=resolveBbcArtifactRoot();
   if(stage==="LEARNING_CONTENT_GENERATION"){
     const review=sha(a.review_sha256), reviewPath=await path(review,"muse_learning_review",learning,2*1024*1024,true);
-    const doc=obj(JSON.parse(await readFile(learningPath,"utf8")));
-    if(!Array.isArray(doc.items)||!Array.isArray(doc.sentences)||!doc.items.length||!doc.sentences.length)throw Error("MUSE_LEARNING_DOCUMENT_INVALID");
-    const expected=[{id:"summary",sha256:hashCanonical(doc.summary)},...doc.sentences.map(x=>({id:"sentence:"+String(obj(x).sentenceId),sha256:hashCanonical(x)})),...doc.items.map(x=>({id:"item:"+String(obj(x).itemId),sha256:hashCanonical(x)}))];
-    const evidence=checkReview(JSON.parse(await readFile(reviewPath,"utf8")),"learning",{media,subtitle,learning_content:learning},expected);
+    const contract=learningReviewContract(cp,learning,JSON.parse(await readFile(learningPath,"utf8")));
+    const evidence=checkReview(JSON.parse(await readFile(reviewPath,"utf8")),contract.kind,contract.hashes,contract.rows);
     const dir=await mkdtemp(join(root,"muse-kit-"));
     try{
       const sub=join(dir,"reviewed.srt"),docPath=join(dir,"reviewed.learning.json");

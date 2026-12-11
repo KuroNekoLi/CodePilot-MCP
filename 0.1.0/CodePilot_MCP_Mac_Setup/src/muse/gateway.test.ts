@@ -11,7 +11,7 @@ import { createMuseGateway } from "./gateway.js";
 import { assertLocalJob, downloadInvocation, localChildEnvironment } from "./local-runtime.js";
 import { createCoordinatorServer } from "../coordinator/server.js";
 import { openCoordinatorDatabase, registerWorkflow, issueWorker, createJobs, revokeWorker, claimNextJob, registerArtifact, hashCanonical, submitQualityReceipt, reportCheckpoint } from "../coordinator/store.js";
-import { checkReview } from "./completion.js";
+import { checkReview, translationReviewContract, learningReviewContract } from "./completion.js";
 import { validateBbcSrt } from "../workflows/bbc-quality.js";
 import { BBC_COORDINATOR_WORKFLOW } from "../coordinator/bbc-client.js";
 import { ExecutionRegistry } from "./execution.js";
@@ -538,6 +538,74 @@ test("local runtime is opt-in, stage/date scoped, and exposes no arbitrary paths
     await value("yt_task_release",{job_id:asr.job_id,agent_slot:1,fencing_token:recovered.fencing_token});
   }finally{await close(gateway);await close(cloud);await close(coordinator);rmSync(root,{recursive:true,force:true});}
 });
+test("V5 recovery receipt and review template use the current fenced registered candidate",async()=>{
+  const root=mkdtempSync(join(tmpdir(),"muse-recovery-contract-")),dbPath=join(root,"state.sqlite3"),artifacts=join(root,"artifacts");
+  const oldCache=process.env.BBC_WORKFLOW_ARTIFACT_DIRECTORY;process.env.BBC_WORKFLOW_ARTIFACT_DIRECTORY=join(root,"cache");
+  const credential=random(),key=random(),now=Date.now(),workerId="muse-recovery-fixture";
+  const media=hash("fixture-media"),original=hash("original-transcript"),corrected=hash("corrected-transcript");
+  const raw="1\n00:00:00,000 --> 00:00:02,000\nHello world.\n\u4f60\u597d\u4e16\u754c\n\n2\n00:00:02,000 --> 00:00:04,000\nSee you.\n\u518d\u898b\n";
+  const sub=hash(raw);
+  const cp={source_channel_id:BBC_CHANNEL_ID,published_at:new Date(now).toISOString(),quality_pipeline_version:3,hashes:{media},v3_preflight:{duration_ms:4000,media_sha256:media},v3_transcript_path:"ASR",v3_full_asr:{sha256:corrected},v3_original_asr_candidate:original};
+  const db=openCoordinatorDatabase(dbPath);
+  registerWorkflow(db,{workflow_id:"bbc-pipeline-v1",version:"1.0",stages:[{id:"SUBTITLE_GENERATION"},{id:"SUBTITLE_REVIEW"}]});
+  issueWorker(db,{worker_id:workerId,device_id:"fixture",runtime_id:"fixture",session_id:"fixture",instance_id:"fixture",platform:"linux",capabilities:["bbc.pipeline"]},now,credential);
+  createJobs(db,"bbc-pipeline-v1",[{job_key:"recover0001",title:"Recovery fixture",stage:"SUBTITLE_GENERATION",checkpoint:cp}],now);db.close();
+  const coordinator=createCoordinatorServer({databasePath:dbPath,artifactDirectory:artifacts,adminToken:random()});
+  const upstream=await listen(coordinator),gateway=createMuseGateway({coordinatorBase:upstream,workerId,workerCredential:credential,clientKeySha256:hash(key),allowedHost:host,enableLeaseWrites:true,enablePipelineTools:true,enableExecution:true,enableCompletion:true,localRuntime:true}),base=await listen(gateway);
+  try{
+    const rpc=client(base,key),call=async(name:string,args:unknown={})=>(await rpc("tools/call",{name,arguments:args})).body.result;
+    const value=async(name:string,args:unknown={})=>{const x=await call(name,args);assert.equal(x.isError??false,false,JSON.stringify(x));return x.structuredContent;};
+    const j=(await value("yt_task_claim",{video_id:"recover0001",expected_stage:"SUBTITLE_GENERATION",agent_slot:1,request_id:"initial"})).job;
+    const lease={job_id:j.job_id,fencing_token:j.fencing_token,agent_slot:1};
+    const evidence=[{artifact_sha256:sub,artifact_type:"bilingual_srt_candidate",reason:"Fixture evidence was actually validated"}],resolution="Fixture correction resolves the original problem";
+    assert.equal((await call("yt_recovery_review_submit",{...lease,evidence,resolution})).structuredContent.code,"MUSE_RECOVERY_LEASE_REQUIRED");
+    const d=openCoordinatorDatabase(dbPath);try{
+      const dir=join(artifacts,sub.slice(0,2));mkdirSync(dir,{recursive:true});writeFileSync(join(dir,sub),raw);
+      registerArtifact(d,j.job_id,{worker_id:workerId,fencing_token:j.fencing_token},{sha256:sub,size_bytes:Buffer.byteLength(raw),artifact_type:"bilingual_srt_candidate",dependency_hash:media,storage_key:sub.slice(0,2)+"/"+sub});
+    }finally{d.close();}
+    const t=await value("yt_semantic_review_template",{...lease,candidate_sha256:sub,limit:1});
+    assert.equal(t.hashes.transcript,corrected);assert.equal(t.total_rows,2);assert.equal(t.rows[0].id,"1");assert.equal(t.next_offset,1);
+    const t2=await value("yt_semantic_review_template",{...lease,candidate_sha256:sub,offset:1,limit:1});assert.equal(t2.rows[0].id,"2");assert.equal(t2.next_offset,null);
+    const c=translationReviewContract(cp,sub,raw);
+    assert.deepEqual([...t.rows,...t2.rows],c.rows);
+    const review={schema:t.schema,kind:t.kind,hashes:t.hashes,context_review:"Synthetic reviewed context",rows:c.rows.map(x=>({...x,disposition:"accepted",rationale:"Synthetic reviewed cue rationale"}))};
+    assert.equal(checkReview(review,c.kind,c.hashes,c.rows).reviewed_count,2);
+    assert.throws(()=>checkReview({...review,hashes:{...review.hashes,transcript:original}},c.kind,c.hashes,c.rows),/INCOMPLETE_HASHES/);
+    assert.throws(()=>checkReview({...review,rows:[{...review.rows[0],sha256:hash("wrong")},review.rows[1]]},c.kind,c.hashes,c.rows),/ROW_SHA/);
+    const lc=learningReviewContract({...cp,hashes:{media,subtitle:sub}},hash("learning"),{summary:{text:"fixture"},sentences:[{sentenceId:"s0"}],items:[{itemId:"i0"}]});
+    assert.deepEqual(lc.rows.map(x=>x.id),["summary","sentence:s0","item:i0"]);
+    await value("yt_checkpoint",{...lease,status:"REVIEW_REQUIRED",progress:"Fixture held for recovery"});
+    const recovered=(await value("yt_task_recovery_claim",{job_id:j.job_id,expected_stage:"SUBTITLE_GENERATION",expected_status:"REVIEW_REQUIRED",agent_slot:1,request_id:"recover"})).job;
+    const current={...lease,fencing_token:recovered.fencing_token};
+    assert.equal((await value("yt_task_get",current)).job.recovery_status,"REVIEW_REQUIRED");
+    assert.ok((await call("yt_recovery_review_submit",{...lease,resolution,evidence})).isError);
+    assert.equal((await call("yt_recovery_review_submit",{...current,resolution,evidence:[{...evidence[0],artifact_sha256:hash("unknown")}]})).structuredContent.code,"MUSE_RECOVERY_EVIDENCE_ARTIFACT_NOT_REGISTERED");
+    const reviewBytes=Buffer.from(JSON.stringify(review)),reviewSha=createHash("sha256").update(reviewBytes).digest("hex");
+    const rd=openCoordinatorDatabase(dbPath);try{
+      const dir=join(artifacts,reviewSha.slice(0,2));mkdirSync(dir,{recursive:true});writeFileSync(join(dir,reviewSha),reviewBytes);
+      registerArtifact(rd,j.job_id,{worker_id:workerId,fencing_token:recovered.fencing_token},{sha256:reviewSha,size_bytes:reviewBytes.length,artifact_type:"muse_translation_review",dependency_hash:sub,storage_key:reviewSha.slice(0,2)+"/"+reviewSha});
+    }finally{rd.close();}
+    async function complete(request_id:string){
+      const args={...current,request_id,candidate_sha256:sub,review_sha256:reviewSha};
+      let state=await value("yt_completion_start",args);
+      for(let i=0;i<100&&state.state==="RUNNING";i++){await delay(20);state=await value("yt_completion_status",{...current,request_id});}
+      return state;
+    }
+    const blocked=await complete("before-recovery-receipt");
+    assert.equal(blocked.state,"FAILED");assert.match(blocked.error_code,/RECOVERY_EVIDENCE_REQUIRED/);
+    const receipt=await value("yt_recovery_review_submit",{...current,resolution,evidence});
+    assert.equal(receipt.receipt_type,"recovery_review");
+    assert.equal((await value("yt_recovery_review_submit",{...current,resolution,evidence})).receipt_id,receipt.receipt_id);
+    const after=openCoordinatorDatabase(dbPath);try{
+      const row=after.prepare("SELECT fencing_token,payload_json FROM coordinator_quality_receipts WHERE receipt_id=?").get(receipt.receipt_id) as {fencing_token:number;payload_json:string};
+      assert.equal(row.fencing_token,recovered.fencing_token);assert.equal(JSON.parse(row.payload_json).resolved,true);
+
+    }finally{after.close();}
+    const completed=await complete("after-recovery-receipt");
+    assert.equal(completed.state,"FINISHED",JSON.stringify(completed));assert.equal(completed.result.job.stage,"SUBTITLE_REVIEW");
+  }finally{await close(gateway);await close(coordinator);if(oldCache===undefined)delete process.env.BBC_WORKFLOW_ARTIFACT_DIRECTORY;else process.env.BBC_WORKFLOW_ARTIFACT_DIRECTORY=oldCache;rmSync(root,{recursive:true,force:true});}
+});
+
 test("local invocation accepts only canonical video IDs and isolates subprocess configuration",()=>{
   const now=Date.now(),checkpoint={source_channel_id:BBC_CHANNEL_ID,published_at:new Date(now).toISOString(),quality_pipeline_version:3};
   const job={workflow_id:"bbc-pipeline-v1",job_key:"loc00000001",stage:"TRANSCRIPTION",status:"RUNNING",lease_owner:"local",checkpoint};

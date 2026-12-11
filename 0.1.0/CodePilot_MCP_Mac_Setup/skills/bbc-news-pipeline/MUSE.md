@@ -69,6 +69,19 @@ review SHA or full-ASR candidate SHA. Row ID is the cue index as a string; row
 SHA is canonical JSON SHA-256 of {index,start_ms,end_ms,text}, as parsed by the
 existing SRT validator. Compute hashes programmatically using recursively
 sorted object keys and compact JSON UTF-8, preserving array order and Unicode.
+Cue index is 1-based, exactly the SRT integer. Normalize CRLF/CR to LF,
+strip leading BOM, split SRT blocks and join all cue text lines with LF, trim
+the combined text. For ASR use the CURRENT checkpoint.v3_full_asr.sha256
+(including corrections), never v3_original_asr_candidate. Publisher uses
+checkpoint.v3_publisher_gate.review_sha256.
+Use yt_semantic_review_template after registering the candidate. Fetch all pages
+with the same candidate_sha256, starting offset=0; use returned hashes and
+row id/sha256 verbatim. Add context_review and each disposition/rationale from
+real review. Review artifact envelope:
+{"schema":"muse-semantic-review-v1","kind":"translation","hashes":{"media":"<media SHA>","subtitle":"<SRT SHA>","transcript":"<current transcript SHA>"},"context_review":"<substantive actual review>","rows":[{"id":"1","sha256":"<template row SHA>","disposition":"accepted","rationale":"<cue-specific actual rationale>"}]}
+The example is a shape only, not evidence. INCOMPLETE_HASHES means the envelope
+hashes differ; DEPENDENCY_MISMATCH_ROW_ID / ROW_SHA refer to individual rows.
+Do not change transcript dependencies to silence row errors.
 Only after actual review use disposition accepted and a cue-specific rationale.
 Any unresolved issue requires correction or REVIEW_REQUIRED; never fill rows
 with generic success labels. Pass candidate_sha256 and review_sha256 to
@@ -162,3 +175,22 @@ manifest. Poll yt_local_publication_status with the resulting publication ID;
 if the prepare response was lost, yt_local_publication_find uses the original
 request ID. The device never writes Firebase directly. Only central COMPLETED
 with readback counts as a successful material.
+
+## V5 recovery receipt and semantic review contract
+
+After yt_task_recovery_claim, use yt_task_get to confirm the current lease and
+recovery_status. Once the original blocker has actually been resolved, call
+yt_recovery_review_submit with job_id, agent_slot, current fencing_token,
+resolution (substantive explanation), and evidence array of
+{"artifact_sha256":"<registered SHA>","artifact_type":"<exact registered type>","reason":"<actual evidence and why it resolves the blocker>"}.
+The adapter verifies each registered job artifact, binds the receipt to the
+current worker/fence/stage, and computes and submits recovery_review. This is
+not an artifact type. Do not attempt to upload a receipt as an artifact.
+Use a new recovery receipt for every new recovery fence. If unresolved, keep
+REVIEW_REQUIRED. Then run the original completion/advance operation with a
+fresh request_id; all existing quality gates still apply.
+yt_semantic_review_template also supports registered learning_content_candidate
+at LEARNING_CONTENT_GENERATION. It provides summary, sentence:<sentenceId>,
+item:<itemId> row IDs and exact SHA values; it never assigns acceptance.
+ASR correction artifact_type is transcript_correction; correction row ID field
+is segment_id (e.g. "segment:35"), not id. Never mutate the original candidate.
