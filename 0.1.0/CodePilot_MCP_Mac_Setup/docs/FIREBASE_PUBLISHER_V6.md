@@ -132,3 +132,39 @@ Production acceptance remains incomplete pending Publisher-only deployment
 and rollback, a real Firebase publication/readback, independent Worker lease
 and artifact continuity evidence, VPS resource/disk measurements, and layer
 byte/throughput plus IPv4/IPv6 measurements.
+
+## Publisher supervisor hardening and initial activation boundary
+
+The routine Publisher deployment helper is intentionally fail-closed when
+the production overlay or existing Publisher container is absent. It is
+not the first-activation installer. Before production use, an owner-approved
+initial activation must establish the permanent Coordinator-side Publisher
+configuration, the internal service endpoint and the protected local mounts.
+The same Coordinator-side configuration must be retained by subsequent
+Coordinator-only releases. Merely running the routine Publisher helper
+cannot establish these prerequisites.
+
+The first activation may require one controlled GLOBAL cutover to add the
+expected Coordinator configuration/mounts and update the native receipt API.
+Record the expected intentional mount changes before the cutover, retain
+the previous config/image and database/Artifact volumes, and do not treat
+this initial cutover as Publisher-only continuity evidence. The existing
+Coordinator release supervisor ordinarily requires unchanged mounts; it
+must not be used to attest a configuration migration without checking the
+intended changes. The Publisher-side ELP protocol must be 3 and the
+existing ACTIVE Atomic Category Snapshot must be consumed read-only.
+
+The routine Publisher supervisor uses the shared production deployment host
+mutex, validates session ownership, keeps the heartbeat alive during the
+cutover, records the complete pending request for recovery, and verifies
+a healthy same-digest no-op without overwriting the previous cutover receipt.
+A reused fingerprint image may have a source revision older than the current
+deployment commit; immutable image metadata and the verified build fingerprint
+remain authoritative. The CI receipt must match the exact requested image,
+revision, source commit and fingerprint.
+
+Local checks do not authorize installing a new privileged entrypoint or
+accessing protected production configuration. Do not expose Firebase or
+registry credential values. First activation, authenticated Publisher readiness,
+successful production publication, receipt-backed rollback and live-worker
+continuity remain production gates, not results established by local tests.

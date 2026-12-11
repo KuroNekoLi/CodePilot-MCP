@@ -4,6 +4,23 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      deploy:
+        description: Deploy the verified Publisher image to production through the protected environment
+        type: boolean
+        default: false
+      rollback_digest:
+        description: Existing Publisher sha256 digest from the last successful deployment receipt
+        type: string
+        required: false
+      rollback_revision:
+        description: Source commit recorded by that Publisher deployment receipt
+        type: string
+        required: false
+      rollback_fingerprint:
+        description: Build fingerprint recorded by that Publisher deployment receipt
+        type: string
+        required: false
 
 permissions:
   contents: read
@@ -39,6 +56,9 @@ jobs:
           npm run build
           npx --no-install tsc -p tsconfig.publisher.json
           node --test scripts/publisher-build-fingerprint.test.mjs scripts/coordinator-build-fingerprint.test.mjs
+          bash -n scripts/deploy-publisher-production.sh scripts/codepilot-coordinator-ci-command.sh scripts/install-coordinator-ci-deployment-identity.sh
+          bash scripts/deploy-coordinator-ci-command.test.sh
+          python3 -B scripts/publisher-deployment-v2-test.py
           bash scripts/coordinator-image-release.test.sh
           sudo apt-get update
           sudo apt-get install -y ffmpeg
@@ -99,3 +119,116 @@ jobs:
       - name: Logout from GHCR
         if: always()
         run: docker logout ghcr.io
+
+  deploy:
+    needs: [verify, publish]
+    if: github.ref == 'refs/heads/main' && needs.publish.result == 'success' && ((github.event_name == 'push' && vars.PUBLISHER_AUTO_DEPLOY == 'true') || (github.event_name == 'workflow_dispatch' && inputs.deploy))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    environment: coordinator-production
+    concurrency:
+      group: publisher-production-deployment
+      cancel-in-progress: false
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '22'
+      - name: Recheck immutable production candidate
+        if: inputs.rollback_digest == '' && inputs.rollback_revision == '' && inputs.rollback_fingerprint == ''
+        env:
+          IMAGE: ${{ needs.publish.outputs.image }}
+          REVISION: ${{ needs.publish.outputs.revision }}
+          FINGERPRINT: ${{ needs.publish.outputs.fingerprint }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REF" == refs/heads/main ]]
+          [[ "$IMAGE" =~ ^ghcr\.io/kuronekoli/codepilot-publisher@sha256:[a-f0-9]{64}$ ]]
+          [[ "$REVISION" =~ ^[a-f0-9]{40}$ ]]
+          [[ "$FINGERPRINT" =~ ^[a-f0-9]{64}$ ]]
+          git fetch origin main
+          [[ "$(git rev-parse origin/main)" == "$GITHUB_SHA" ]] || { echo 'Obsolete Publisher deployment skipped.'; exit 0; }
+      - name: Select release or receipt-backed rollback target
+        id: target
+        env:
+          INPUT_DEPLOY: ${{ inputs.deploy }}
+          ROLLBACK_DIGEST: ${{ inputs.rollback_digest }}
+          ROLLBACK_REVISION: ${{ inputs.rollback_revision }}
+          ROLLBACK_FINGERPRINT: ${{ inputs.rollback_fingerprint }}
+          CANDIDATE_IMAGE: ${{ needs.publish.outputs.image }}
+          CANDIDATE_REVISION: ${{ needs.publish.outputs.revision }}
+          CANDIDATE_FINGERPRINT: ${{ needs.publish.outputs.fingerprint }}
+        run: |
+          set -euo pipefail
+          if [[ -n "$ROLLBACK_DIGEST" || -n "$ROLLBACK_REVISION" || -n "$ROLLBACK_FINGERPRINT" ]]; then
+            [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && "$INPUT_DEPLOY" == true ]]
+            [[ "$ROLLBACK_DIGEST" =~ ^sha256:[a-f0-9]{64}$ ]]
+            [[ "$ROLLBACK_REVISION" =~ ^[a-f0-9]{40}$ ]]
+            [[ "$ROLLBACK_FINGERPRINT" =~ ^[a-f0-9]{64}$ ]]
+            echo "image=ghcr.io/kuronekoli/codepilot-publisher@$ROLLBACK_DIGEST" >> "$GITHUB_OUTPUT"
+            echo "revision=$ROLLBACK_REVISION" >> "$GITHUB_OUTPUT"
+            echo "fingerprint=$ROLLBACK_FINGERPRINT" >> "$GITHUB_OUTPUT"
+            echo "source_commit=$ROLLBACK_REVISION" >> "$GITHUB_OUTPUT"
+          else
+            [[ "$CANDIDATE_REVISION" =~ ^[a-f0-9]{40}$ ]]
+            [[ "$CANDIDATE_IMAGE" =~ ^ghcr\.io/kuronekoli/codepilot-publisher@sha256:[a-f0-9]{64}$ ]]
+            [[ "$CANDIDATE_FINGERPRINT" =~ ^[a-f0-9]{64}$ ]]
+            echo "image=$CANDIDATE_IMAGE" >> "$GITHUB_OUTPUT"
+            echo "revision=$CANDIDATE_REVISION" >> "$GITHUB_OUTPUT"
+            echo "fingerprint=$CANDIDATE_FINGERPRINT" >> "$GITHUB_OUTPUT"
+            echo "source_commit=$GITHUB_SHA" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Pre-authorize GHCR read access without maintenance
+        env:
+          DEPLOY_HOST: ${{ vars.COORDINATOR_DEPLOY_HOST }}
+          DEPLOY_KEY: ${{ secrets.COORDINATOR_DEPLOY_SSH_KEY }}
+          KNOWN_HOSTS: ${{ secrets.COORDINATOR_DEPLOY_KNOWN_HOSTS }}
+          GHCR_READ_TOKEN: ${{ secrets.GHCR_READ_TOKEN }}
+        run: |
+          set -euo pipefail
+          [[ -n "$DEPLOY_HOST" && -n "$DEPLOY_KEY" && -n "$KNOWN_HOSTS" && -n "$GHCR_READ_TOKEN" ]] || { echo 'Publisher deployment requires the existing protected production environment credentials.' >&2; exit 1; }
+          umask 077
+          identity="$(mktemp "$RUNNER_TEMP/publisher-key.XXXXXXXX")"
+          trap 'rm -f "$identity"' EXIT
+          printf '%s\n' "$DEPLOY_KEY" > "$identity"
+          mkdir -p "$HOME/.ssh"
+          printf '%s\n' "$KNOWN_HOSTS" > "$HOME/.ssh/known_hosts"
+          unset DEPLOY_KEY KNOWN_HOSTS
+          printf '%s' "$GHCR_READ_TOKEN" | ssh -i "$identity" -p 22 -o BatchMode=yes -o StrictHostKeyChecking=yes "$DEPLOY_HOST" ghcr-login
+          unset GHCR_READ_TOKEN
+          echo "GHCR authorization refreshed; VPS pull finishes before PUBLISHER maintenance."
+      - name: Deploy Publisher by immutable digest
+        id: deploy
+        env:
+          DEPLOY_HOST: ${{ vars.COORDINATOR_DEPLOY_HOST }}
+          DEPLOY_KEY: ${{ secrets.COORDINATOR_DEPLOY_SSH_KEY }}
+          KNOWN_HOSTS: ${{ secrets.COORDINATOR_DEPLOY_KNOWN_HOSTS }}
+          IMAGE: ${{ steps.target.outputs.image }}
+          REVISION: ${{ steps.target.outputs.revision }}
+          FINGERPRINT: ${{ steps.target.outputs.fingerprint }}
+          SOURCE_COMMIT: ${{ steps.target.outputs.source_commit }}
+        run: |
+          set -euo pipefail
+          umask 077
+          identity="$(mktemp "$RUNNER_TEMP/publisher-key.XXXXXXXX")"
+          trap 'rm -f "$identity"' EXIT
+          printf '%s\n' "$DEPLOY_KEY" > "$identity"
+          unset DEPLOY_KEY
+          printf '%s\n' "$KNOWN_HOSTS" > "$HOME/.ssh/known_hosts"
+          unset KNOWN_HOSTS
+          git fetch origin main
+          [[ "$(git rev-parse origin/main)" == "$GITHUB_SHA" ]] || { echo 'Obsolete Publisher deployment skipped.'; exit 0; }
+          ssh -i "$identity" -p 22 -o BatchMode=yes -o StrictHostKeyChecking=yes "$DEPLOY_HOST" "publisher-deploy $SOURCE_COMMIT $IMAGE $REVISION $FINGERPRINT" | tee "$RUNNER_TEMP/publisher-deploy-output.txt"
+          node -e 'const fs=require("node:fs");const lines=fs.readFileSync(process.env.RUNNER_TEMP+"/publisher-deploy-output.txt","utf8").trim().split(/\r?\n/);const x=lines.map(s=>{try{return JSON.parse(s)}catch{return null}}).find(v=>v?.schema_version===1&&v.service==="firebase-publisher");if(!x)throw Error("PUBLISHER_DEPLOYMENT_RECEIPT_MISSING");if(!["DEPLOYED","NOOP"].includes(x.result)||x.commit!==process.env.SOURCE_COMMIT||x.image!==process.env.IMAGE||x.image_revision!==process.env.REVISION||x.fingerprint!==process.env.FINGERPRINT||x.health!=="PASS"||x.readiness!=="PASS"||x.coordinator_unchanged!==true)throw Error("PUBLISHER_DEPLOYMENT_RECEIPT_MISMATCH");fs.writeFileSync(process.env.RUNNER_TEMP+"/publisher-deployment-receipt.json",JSON.stringify({...x,source_commit:process.env.SOURCE_COMMIT,build_fingerprint:process.env.FINGERPRINT,image_digest:x.image_digest,deployment_timestamp:new Date().toISOString()},null,2)+"\n")'
+          echo "verified=true" >> "$GITHUB_OUTPUT"
+      - name: Preserve Publisher production deployment receipt
+        if: steps.deploy.outputs.verified == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: publisher-deployment-receipt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/publisher-deployment-receipt.json
+          if-no-files-found: error

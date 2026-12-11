@@ -12,6 +12,7 @@ import { superviseWorkerRelease,assertWorkerDeployment,readWorkerJournal } from 
 const target='a'.repeat(40),previous='b'.repeat(40),flow='test-workflow';
 const worker=id=>({type:'WORKER',id});
 const scope={type:'WORKER',id:'device-a'};
+const publisherScope={type:'PUBLISHER',id:'PUBLISHER'};
 function fixture(t){
  const root=mkdtempSync(join(tmpdir(),'maintenance-v2-native-')),db=openCoordinatorDatabase(join(root,'db.sqlite'));
  t.after(()=>{db.close();rmSync(root,{recursive:true,force:true});});
@@ -38,6 +39,21 @@ test('worker native supervisor scopes admission to device and completes verified
  const journal=JSON.parse(readFileSync(join(f.root,'maintenance-deployment-v2.json'),'utf8'));
  assert.equal(journal.state,'COMPLETED');assert.equal(JSON.parse(s.evidence_json).observed_revision,target);
  assert.ok(claimNextJob(f.db,'mac',flow,30000));
+});
+test('publisher native supervisor blocks only publication admission and leaves worker claims open',async t=>{
+ const f=fixture(t);let installed=false;
+ createJobs(f.db,flow,[{job_key:'worker-during-publisher-deploy',title:'Worker remains available'}]);
+ const s=await runOwnedDeployment({...f,scope:publisherScope,targetRevision:target,previousRevision:previous,observePrevious:prev,
+  install:async session=>{
+   installed=true;assert.equal(session.scope_type,'PUBLISHER');
+   const status=f.readCentral();assert.equal(status.publisher.active_session.session_id,session.session_id);
+   assert.equal(status.publisher.admission,'BLOCKED');assert.equal(status.global.admission,'OPEN');
+   assert.ok(claimNextJob(f.db,'win',flow,30000));
+  },verify:verified,writeJournal:journalWriter(f.root)
+ });
+ assert.ok(installed);assert.equal(s.state,'COMPLETED');
+ assert.equal(effectiveSession(f.db,'mac'),undefined);assert.equal(effectiveSession(f.db,'win'),undefined);
+ assert.equal(f.readCentral().global.admission,'OPEN');
 });
 test('failure after native intent retains the central barrier and recovery journal',async t=>{
  const f=fixture(t);

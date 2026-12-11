@@ -11,7 +11,9 @@ deploy_source="$script_dir/deploy-coordinator-production.sh"
 command_source="$script_dir/codepilot-coordinator-ci-command.sh"
 ghcr_login_source="$script_dir/configure-coordinator-ghcr-auth.sh"
 state_source="$script_dir/coordinator-deployment-state.sh"
-[[ -f "$deploy_source" && -f "$command_source" && -f "$ghcr_login_source" && -f "$state_source" ]] || { echo "Deployment scripts are missing." >&2; exit 1; }
+publisher_deploy_source="$script_dir/deploy-publisher-production.sh"
+publisher_supervisor_source="$script_dir/publisher-deployment-v2.py"
+[[ -f "$deploy_source" && -f "$command_source" && -f "$ghcr_login_source" && -f "$state_source" && -f "$publisher_deploy_source" && -f "$publisher_supervisor_source" ]] || { echo "Deployment scripts are missing." >&2; exit 1; }
 
 install -d -o root -g root -m 0755 /usr/local/libexec
 install -o root -g root -m 0644 "$state_source" /usr/local/libexec/codepilot-coordinator-deployment-state.sh
@@ -22,6 +24,8 @@ install -o root -g root -m 0644 "$script_dir/backup-coordinator-incremental.py" 
 install -o root -g root -m 0644 "$script_dir/coordinator-deployment-v2.py" /usr/local/libexec/codepilot-coordinator-deployment-v2.py
 install -o root -g root -m 0755 "$script_dir/coordinator-maintenance-v2-admin.sh" /usr/local/sbin/codepilot-coordinator-maintenance-v2
 install -o root -g root -m 0755 "$deploy_source" /usr/local/sbin/codepilot-coordinator-deploy
+install -o root -g root -m 0644 "$publisher_supervisor_source" /usr/local/libexec/codepilot-publisher-deployment-v2.py
+install -o root -g root -m 0755 "$publisher_deploy_source" /usr/local/sbin/codepilot-publisher-deploy
 if ! getent passwd codepilot-deploy >/dev/null; then
   useradd --system --create-home --home-dir /var/lib/codepilot-deploy --shell /bin/sh codepilot-deploy
 fi
@@ -36,7 +40,7 @@ if ! grep -Fq -- "$key_body" "$authorized_keys"; then
 fi
 
 sudoers=/etc/sudoers.d/codepilot-coordinator-deploy
-printf 'codepilot-deploy ALL=(root) NOPASSWD: /usr/local/sbin/codepilot-coordinator-deploy *\ncodepilot-deploy ALL=(root) NOPASSWD: /usr/local/sbin/codepilot-coordinator-ghcr-login ""\n' > "$sudoers"
+printf 'codepilot-deploy ALL=(root) NOPASSWD: /usr/local/sbin/codepilot-coordinator-deploy *\ncodepilot-deploy ALL=(root) NOPASSWD: /usr/local/sbin/codepilot-publisher-deploy *\ncodepilot-deploy ALL=(root) NOPASSWD: /usr/local/sbin/codepilot-coordinator-ghcr-login ""\n' > "$sudoers"
 chmod 0440 "$sudoers"
 visudo -cf "$sudoers" >/dev/null
 echo "Installed isolated CI deployment identity and fixed deployment entrypoint."

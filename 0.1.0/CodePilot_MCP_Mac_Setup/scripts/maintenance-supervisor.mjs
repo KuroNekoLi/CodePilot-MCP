@@ -25,7 +25,7 @@ function sessionMatches(s,input){
 }
 function counts(status,s){
  if(status?.maintenance_protocol!==2)throw Error('NATIVE_MAINTENANCE_PROTOCOL_REQUIRED');
- const scoped=s.scope_type==='GLOBAL'?status.global:status.workers?.find(w=>w.device_id===s.scope_id);
+ const scoped=s.scope_type==='GLOBAL'?status.global:s.scope_type==='PUBLISHER'?status.publisher:status.workers?.find(w=>w.device_id===s.scope_id);
  const active=scoped?.active_session;
  if(active?.session_id!==s.session_id||active.generation!==s.generation||active.state_version!==s.state_version)throw Error('NATIVE_DEPLOYMENT_OWNERSHIP_LOST');
  return s.scope_type==='GLOBAL'?status.central_leases:scoped.leases;
@@ -40,7 +40,7 @@ function receipt(s,phase,observed,now){
 // Caller holds an exclusive host mutex for the entire invocation. No remote
 // commands are accepted in input: adapters are fixed owner-installed code.
 export async function runOwnedDeployment({request,scope,targetRevision,previousRevision,observePrevious,install,verify,writeJournal,now=Date.now,sleep=delay,pollMs=5000,heartbeatMs=30000}){
- if(!scope||!['GLOBAL','WORKER'].includes(scope.type)||!validId.test(scope.id)||scope.type==='GLOBAL'&&scope.id!=='GLOBAL'||!sha.test(targetRevision)||!sha.test(previousRevision)||targetRevision===previousRevision)throw Error('NATIVE_DEPLOYMENT_ARGUMENTS_INVALID');
+ if(!scope||!['GLOBAL','WORKER','PUBLISHER'].includes(scope.type)||!validId.test(scope.id)||scope.type==='GLOBAL'&&scope.id!=='GLOBAL'||scope.type==='PUBLISHER'&&scope.id!=='PUBLISHER'||!sha.test(targetRevision)||!sha.test(previousRevision)||targetRevision===previousRevision)throw Error('NATIVE_DEPLOYMENT_ARGUMENTS_INVALID');
  const input={scope,operation_kind:'DEPLOY',reason_code:'NATIVE_RELEASE',deployment_id:randomUUID(),target_revision:targetRevision,previous_revision:previousRevision};
  let s, lastHeartbeat=0, pending, pulseError, timer, pendingRequest;
  const record=(state,extra={})=>writeJournal({schema_version:2,state,input,session:s??null,updated_at_ms:now(),pending_request:pendingRequest??null,...extra});
