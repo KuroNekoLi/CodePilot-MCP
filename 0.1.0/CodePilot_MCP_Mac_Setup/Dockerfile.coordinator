@@ -1,28 +1,31 @@
-FROM node:22-bookworm-slim AS build
+FROM docker.io/library/node@sha256:7d44e1134e45410e9d513b5b0ca605e0d5b2140eee40fcf77e85f3dded87e4ce AS dependencies
 WORKDIR /app
 RUN apt-get update && apt-get install -y --no-install-recommends python3 make g++ && rm -rf /var/lib/apt/lists/*
 COPY package.json package-lock.json ./
 RUN npm ci --ignore-scripts && npm rebuild better-sqlite3
+FROM dependencies AS production-dependencies
+RUN npm prune --omit=dev
+
+FROM dependencies AS build
 COPY tsconfig.json tsconfig.coordinator.json ./
 COPY src/coordinator/muse-native-validator.ts src/coordinator/main.ts src/coordinator/server.ts src/coordinator/store.ts src/coordinator/maintenance.ts src/coordinator/maintenance-api.ts src/coordinator/maintenance-native-admin.ts src/coordinator/bbc-retention.ts src/coordinator/bbc-job-dedup.ts src/coordinator/worker-pool.ts src/coordinator/job-key.ts src/coordinator/backup-db.ts src/coordinator/verify-backup.ts ./src/coordinator/
 COPY src/publisher/contract.ts ./src/publisher/
 COPY src/workflows/bbc-publication-limits.ts ./src/workflows/
 COPY src/storage.ts ./src/
 COPY skills/learning-content/chatgpt-learning-kit ./skills/learning-content/chatgpt-learning-kit
-RUN ./node_modules/.bin/tsc -p tsconfig.coordinator.json && npm prune --omit=dev
+RUN ./node_modules/.bin/tsc -p tsconfig.coordinator.json
 
-FROM node:22-bookworm-slim AS runtime
+FROM ghcr.io/kuronekoli/codepilot-runtime-base@sha256:6eca975651ed7b2ed8eb492fd9b10e509590389ab10c7723e43031607ca3b02f AS runtime
 ENV NODE_ENV=production
 ENV WORKFLOW_COORDINATOR_DATA_DIR=/var/lib/workflow-coordinator
 WORKDIR /app
-RUN apt-get update && apt-get install -y --no-install-recommends python3 ffmpeg && rm -rf /var/lib/apt/lists/*
-COPY package.json package-lock.json ./
-COPY --from=build /app/node_modules ./node_modules
-COPY --from=build /app/dist ./dist
-COPY --from=build /app/skills/learning-content/chatgpt-learning-kit ./skills/learning-content/chatgpt-learning-kit
-RUN chmod -R a+rX /app/skills/learning-content/chatgpt-learning-kit \
-    && mkdir -p /var/lib/workflow-coordinator/artifacts \
+RUN mkdir -p /var/lib/workflow-coordinator/artifacts \
     && chown -R node:node /var/lib/workflow-coordinator
+COPY package.json package-lock.json ./
+COPY --from=production-dependencies /app/node_modules ./node_modules
+COPY --from=build /app/skills/learning-content/chatgpt-learning-kit ./skills/learning-content/chatgpt-learning-kit
+RUN chmod -R a+rX /app/skills/learning-content/chatgpt-learning-kit
+COPY --from=build /app/dist ./dist
 USER node
 EXPOSE 8090
 CMD ["node","dist/coordinator/main.js"]

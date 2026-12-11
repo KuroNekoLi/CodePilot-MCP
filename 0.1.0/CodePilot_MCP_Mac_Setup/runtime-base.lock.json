@@ -1,0 +1,9 @@
+{
+  "schema": 1,
+  "platform": "linux/amd64",
+  "image": "ghcr.io/kuronekoli/codepilot-runtime-base@sha256:6eca975651ed7b2ed8eb492fd9b10e509590389ab10c7723e43031607ca3b02f",
+  "nodeBase": "docker.io/library/node@sha256:7d44e1134e45410e9d513b5b0ca605e0d5b2140eee40fcf77e85f3dded87e4ce",
+  "sourceCommit": "f21e7061e2b2790a9febde33888731eee76ac675",
+  "runId": "48778642900",
+  "runAttempt": "1"
+}
