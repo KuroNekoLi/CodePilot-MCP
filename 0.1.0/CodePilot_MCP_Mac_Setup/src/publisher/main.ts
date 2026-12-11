@@ -105,5 +105,10 @@ const server=createServer(async(req,res)=>{
  res.writeHead(404).end();
 });
 const port=Number(process.env.WORKFLOW_PUBLISHER_PORT??8091);if(!Number.isInteger(port)||port<1024||port>65535)throw Error("FIREBASE_PUBLISHER_PORT_INVALID");
-server.listen(port,"0.0.0.0",()=>{console.log(JSON.stringify({event:"firebase_publisher_started",port,catalog_protocol:catalogProtocol}));void tick();});
+if(process.argv.length>2){
+ if(process.argv.length!==3||process.argv[2]!=="--verify-category-snapshot")throw Error("FIREBASE_PUBLISHER_ARGUMENT_INVALID");
+ if(!await checkCoordinator())throw Error("COORDINATOR_PUBLISHER_NOT_READY");
+ await listBbcCategoryTaxonomy(target,credentialProvider,catalogProtocol,true);
+ console.log(JSON.stringify({event:"firebase_publisher_atomic_category_verified",status:"PASS"}));
+}else server.listen(port,"0.0.0.0",()=>{console.log(JSON.stringify({event:"firebase_publisher_started",port,catalog_protocol:catalogProtocol}));void tick();});
 for(const signal of ["SIGINT","SIGTERM"] as const)process.on(signal,()=>{stopping=true;console.log(JSON.stringify({event:"firebase_publisher_draining",active}));if(!active)server.close(()=>process.exit(0));else{const check=setInterval(()=>{if(!active){clearInterval(check);server.close(()=>process.exit(0));}},250);check.unref();}});

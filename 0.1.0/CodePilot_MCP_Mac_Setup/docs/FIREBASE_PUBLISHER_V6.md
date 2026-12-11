@@ -194,3 +194,31 @@ activated overlay or unresolved activation/deployment journal blocks routine
 cutover. This deliberately does not implement or authorize the owner-only
 first activation cutover; that migration must explicitly verify the intended
 mount changes, retain prior configuration and preserve existing data volumes.
+
+### Owner-local first activation executor
+
+The reviewed first-activation executor is scripts/publisher-first-activation.py.
+It is deliberately not a CI forced command. The VPS owner prepares the
+permanent overlay and its local file-backed configuration using the approved
+host administration procedure; existing base Compose and data mounts must
+remain unchanged. Run the owner-local activation preflight before cutover.
+Use both immutable CI image references and their verified revision/fingerprint
+metadata, already pulled on the host before maintenance. The executor requires
+explicit --apply and the common production host lock. It reuses the GLOBAL
+supervisor and incremental backup, only allows the declared Coordinator-side
+configuration changes, verifies real container recreation and the exact new
+read-only mount, starts the Publisher, checks readiness, and invokes the
+Publisher's read-only --verify-category-snapshot mode (no job claim).
+The same Coordinator image can be used for this configuration-only migration;
+the actual container recreation and mount change are mandatory evidence.
+
+The first-activation receipt is distinct from independent Publisher update
+receipts. The executor does not grant host access, provision credentials or
+install the routine deployment identity. On failure after native intent, the
+existing deployment journal and owned maintenance state remain authoritative.
+Do not delete the journal, force-unlock maintenance or retry a cutover whose
+result is ambiguous. Use the existing owner-controlled Maintenance V2 recovery
+procedure and the verified previous image/base Compose and backup; automated
+first-activation rollback has not been established. Successful production
+publication and routine Publisher-only rollback/worker continuity still
+require live acceptance.
