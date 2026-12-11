@@ -17,7 +17,15 @@ def validate(config):
     require(not c.get("build") and not p.get("build"),"ACTIVATION_PREBUILT_IMAGES_REQUIRED")
     require(re.fullmatch(r"ghcr[.]io/kuronekoli/codepilot-publisher@sha256:[a-f0-9]{64}",p.get("image","")),"ACTIVATION_PUBLISHER_IMAGE_INVALID")
     require(p.get("container_name")=="migration-firebase-publisher" and not p.get("ports") and not p.get("privileged") and p.get("read_only") is True,"ACTIVATION_PUBLISHER_ISOLATION_INVALID")
-    require("migration" in p.get("networks",{}) and "migration" in c.get("networks",{}),"ACTIVATION_INTERNAL_NETWORK_MISSING")
+    # Publisher must join one existing Coordinator network, never the unrelated
+    # shared migration bridge when production uses its project default bridge.
+    cn=set(c.get("networks") or {})
+    pn=set(p.get("networks") or {})
+    require(len(pn)==1 and pn<=cn and pn<= {"migration","default"} and not p.get("network_mode"),"ACTIVATION_INTERNAL_NETWORK_MISSING")
+    key=next(iter(pn))
+    network=config.get("networks",{}).get(key,{})
+    expected=COORD+"_default" if key=="default" else "migration"
+    require(network.get("name")==expected and (key!="default" or not network.get("external")),"ACTIVATION_INTERNAL_NETWORK_IDENTITY_INVALID")
     ce,pe=c.get("environment",{}),p.get("environment",{})
     for name in ("PROJECT","BUCKET","OWNER_UID"):
         require(bool(pe.get("PUBLISHER_FIREBASE_"+name)) and ce.get("COORDINATOR_PUBLISHER_"+name)==pe.get("PUBLISHER_FIREBASE_"+name),"ACTIVATION_FIREBASE_TARGET_MISMATCH")

@@ -80,7 +80,22 @@ class LegacyOverlay(unittest.TestCase):
         self.assertTrue(all(k+": !reset null" in actual for k in a.LEGACY_ENV))
         self.assertNotIn(source,actual)
         with self.assertRaises(RuntimeError):overlay.render(volumes,"/fixtures/wrong.json",template)
+    def test_renderer_selects_production_default_only(self):
+        spec=importlib.util.spec_from_file_location("overlay",pathlib.Path(__file__).with_name("publisher-legacy-overlay.py"))
+        overlay=importlib.util.module_from_spec(spec);spec.loader.exec_module(overlay)
+        source="/fixtures/legacy-account.json"
+        template=pathlib.Path(__file__).resolve().parent.parent.joinpath("docker-compose.publisher.yml").read_text(encoding="utf-8")
+        volumes=[{"type":"bind","source":source,"target":a.LEGACY_DEST}]
+        result=overlay.render(volumes,source,template,"default")
+        self.assertIn("    networks:\n      - default\n",result)
+        self.assertNotIn("      - migration\n",result)
+        self.assertNotIn("\nnetworks:\n  migration:",result)
+        with self.assertRaises(RuntimeError):overlay.render(volumes,source,template,"other")
     def test_compose_merge_of_legacy_overlay(self):
+        self.exercise_compose("migration")
+    def test_compose_merge_production_default_overlay(self):
+        self.exercise_compose("default")
+    def exercise_compose(self,network_key):
         import os, shutil, subprocess
         if os.name!="posix":self.skipTest("Linux Compose fixture runs on CI")
         if not shutil.which("docker"):
@@ -95,19 +110,19 @@ class LegacyOverlay(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root=pathlib.Path(tmp)
             source=str(root/"legacy.json")
-            service={"image":"fixture-coordinator","environment":{"COORDINATOR_FIREBASE_SERVICE_ACCOUNT_FILE":a.LEGACY_DEST,"COORDINATOR_FIREBASE_PROJECT":"fixture-project","OTHER":"keep"},"networks":["migration"],"volumes":[{"type":"volume","source":"data","target":"/data","volume":{"nocopy":True}},{"type":"volume","source":"artifacts","target":"/artifacts"},{"type":"bind","source":source,"target":a.LEGACY_DEST,"read_only":True}]}
-            base={"services":{d.SERVICE:service},"volumes":{"data":{},"artifacts":{}},"networks":{"migration":{"external":True}}}
+            service={"image":"fixture-coordinator","environment":{"COORDINATOR_FIREBASE_SERVICE_ACCOUNT_FILE":a.LEGACY_DEST,"COORDINATOR_FIREBASE_PROJECT":"fixture-project","OTHER":"keep"},"networks":[network_key],"volumes":[{"type":"volume","source":"data","target":"/data","volume":{"nocopy":True}},{"type":"volume","source":"artifacts","target":"/artifacts"},{"type":"bind","source":source,"target":a.LEGACY_DEST,"read_only":True}]}
+            base={"services":{d.SERVICE:service},"volumes":{"data":{},"artifacts":{}},"networks":{network_key:({"external":True} if network_key=="migration" else {})}}
             (root/"compose.json").write_text(json.dumps(base))
             env={"PUBLISHER_FIREBASE_PROJECT":"fixture-project","PUBLISHER_FIREBASE_BUCKET":"fixture-bucket","PUBLISHER_FIREBASE_OWNER_UID":"fixture-owner","PUBLISHER_ELP_SYNC_PROTOCOL":"3","FIREBASE_PUBLISHER_IMAGE":"ghcr.io/kuronekoli/codepilot-publisher@sha256:"+"a"*64,"COORDINATOR_PUBLISHER_TOKEN_FILE":str(root/"shared"),"PUBLISHER_FIREBASE_SERVICE_ACCOUNT_FILE":str(root/"account")}
             (root/".env").write_text("".join(k+"="+v+"\n" for k,v in env.items()))
             def config(*extra):
-                result=subprocess.run(["docker","compose","--project-name","fixture","--env-file",str(root/".env"),"-f",str(root/"compose.json"),*extra,"config","--format","json"],capture_output=True,text=True)
+                result=subprocess.run(["docker","compose","--project-name",d.PROJECT,"--env-file",str(root/".env"),"-f",str(root/"compose.json"),*extra,"config","--format","json"],capture_output=True,text=True)
                 self.assertEqual(result.returncode,0,"Compose render failed")
                 return json.loads(result.stdout)
             before=config()
             template=pathlib.Path(__file__).resolve().parent.parent.joinpath("docker-compose.publisher.yml").read_text(encoding="utf-8")
             out=root/"overlay.yml"
-            out.write_text(overlay.render(before["services"][d.SERVICE]["volumes"],source,template))
+            out.write_text(overlay.render(before["services"][d.SERVICE]["volumes"],source,template,network_key))
             merged=config("-f",str(out))
             a.p.validate(merged)
             a.verify_delta(before,merged,source)

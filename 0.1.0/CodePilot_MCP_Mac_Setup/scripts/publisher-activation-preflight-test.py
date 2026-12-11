@@ -8,9 +8,23 @@ def fixture():
     c={"image":"fixture-coordinator","networks":{"migration":None},"environment":{**shared,"WORKFLOW_FIREBASE_PUBLISHER_URL":"http://firebase-publisher:8091/",**{"COORDINATOR_PUBLISHER_"+k:v for k,v in t.items()}},"secrets":[a.SHARED]}
     p={"image":"ghcr.io/kuronekoli/codepilot-publisher@sha256:"+"b"*64,"container_name":"migration-firebase-publisher","read_only":True,"networks":{"migration":None},"environment":{**shared,"WORKFLOW_COORDINATOR_URL":"http://workflow-coordinator-production:8090","PUBLISHER_FIREBASE_SERVICE_ACCOUNT_FILE":"/run/secrets/"+a.ACCOUNT,"PUBLISHER_ELP_SYNC_PROTOCOL":"3",**{"PUBLISHER_FIREBASE_"+k:v for k,v in t.items()}},"secrets":[a.SHARED,a.ACCOUNT]}
     base=pathlib.Path.cwd().resolve()
-    return {"services":{a.COORD:c,a.PUB:p},"secrets":{a.SHARED:{"file":str(base/"fixture-shared")},a.ACCOUNT:{"file":str(base/"fixture-account")}}}
+    return {"services":{a.COORD:c,a.PUB:p},"networks":{"migration":{"name":"migration","external":True}},"secrets":{a.SHARED:{"file":str(base/"fixture-shared")},a.ACCOUNT:{"file":str(base/"fixture-account")}}}
 class Preflight(unittest.TestCase):
     def test_valid(self): self.assertEqual(set(a.validate(fixture())),{a.SHARED,a.ACCOUNT})
+    def test_production_default_network(self):
+        x=fixture()
+        for service in x["services"].values():service["networks"]={"default":None}
+        x["networks"]={"default":{"name":a.COORD+"_default"}}
+        a.validate(x)
+        x["services"][a.PUB]["networks"]={"migration":None}
+        with self.assertRaisesRegex(RuntimeError,"NETWORK_MISSING"):a.validate(x)
+        x["services"][a.PUB]["networks"]={"default":None,"migration":None}
+        with self.assertRaisesRegex(RuntimeError,"NETWORK_MISSING"):a.validate(x)
+        x["services"][a.PUB]["networks"]={"default":None}
+        x["networks"]["default"]["name"]="unrelated_default"
+        with self.assertRaisesRegex(RuntimeError,"NETWORK_IDENTITY_INVALID"):a.validate(x)
+        x["networks"]["default"]={"name":a.COORD+"_default","external":True}
+        with self.assertRaisesRegex(RuntimeError,"NETWORK_IDENTITY_INVALID"):a.validate(x)
     def test_target_mismatch(self):
         x=fixture();x["services"][a.PUB]["environment"]["PUBLISHER_FIREBASE_OWNER_UID"]="other"
         with self.assertRaisesRegex(RuntimeError,"TARGET_MISMATCH"): a.validate(x)
