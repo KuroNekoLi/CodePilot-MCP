@@ -1,3 +1,4 @@
+import {readSupervisorState,writeSupervisorState,setDesired,retryFailure,retrySuccess,markKnownGood,healthDecision,updateDecision} from './runtime-supervisor-state.mjs';
 import {spawnSync} from 'node:child_process';
 import {existsSync,readFileSync,writeFileSync,renameSync,mkdirSync,rmdirSync,realpathSync,lstatSync,unlinkSync} from 'node:fs';
 import {homedir} from 'node:os';
@@ -6,6 +7,7 @@ import {fileURLToPath} from 'node:url';
 import {randomUUID} from 'node:crypto';
 
 export const APPROVED_REF='refs/heads/runtime-approved-v2';
+export const SUPERVISOR_BOOTSTRAP_PROTOCOL=1;
 export const REPO='https://github.com/KuroNekoLi/CodePilot-MCP.git';
 const SHA=/^[a-f0-9]{40}$/;
 const APP='0.1.0/CodePilot_MCP_Mac_Setup';
@@ -49,7 +51,7 @@ export function approvedRevision(listing){
  if(approved.length!==1||!SHA.test(approved[0][0]))throw Error('AUTO_UPDATE_RELEASE_NOT_APPROVED');
  return approved[0][0];
 }
-export const fetchApproval=()=>approvedRevision(git(['ls-remote','--heads',REPO,APPROVED_REF]));
+export const fetchApproval=()=>approvedRevision(command('git',['ls-remote','--heads',REPO,APPROVED_REF],{timeout:20000}));
 export function ensureRoot(root,sha){
  if(!existsSync(root)||realpathSync(root)!==realpathSync(releaseRoot(sha))||git(['rev-parse','HEAD'],root)!==sha||git(['status','--porcelain','--untracked-files=no'],root))throw Error('AUTO_UPDATE_IMMUTABLE_ROOT_REQUIRED');
 }
@@ -153,15 +155,113 @@ export function acquireSupervisorLock(dir,{platform=process.platform,pid=process
   rmdirSync(released);
  }};
 }
-export function autoUpdateOnce(dir=configDir()){
- const c=readAutoConfig(dir),pin=readAutoPin(dir),lock=acquireSupervisorLock(dir);
+/** Recover only an explicitly stopped, pinned Windows runtime. */
+export function recoverWindowsRuntime({dir,root,revision,readStatus,start,readPin,identity}){
+ if(typeof identity?.alias!=='string'||!identity.alias||typeof identity.tunnelId!=='string'||!identity.tunnelId)throw Error('AUTO_START_IDENTITY_INVALID');
+ const pin=readPin();
+ if(pin.commit!==revision||pin.release!==revision.slice(0,7))throw Error('AUTO_START_PIN_MISMATCH');
+ const expected='"'+process.execPath.replace(/\\/g,'/')+'" "'+join(root,'scripts','codepilot.mjs').replace(/\\/g,'/')+'" start';
+ const check=s=>s?.process_running===true&&s.ready===true&&s.healthy===true&&s.alias===identity.alias&&s.tunnel_id===identity.tunnelId&&s.process?.target_kind==='command'&&s.process.target_value===expected;
+ const before=readStatus();
+ if(check(before))return false;
+ if(before?.process_running!==false||before.alias&&before.alias!==identity.alias||before.tunnel_id&&before.tunnel_id!==identity.tunnelId)throw Error('AUTO_START_RUNNING_TARGET_REVIEW_REQUIRED');
+ assertNoRecovery(dir);
+ start();
+ if(!check(readStatus()))throw Error('AUTO_START_HEALTH_UNVERIFIED');
+ return true;
+}
+export function ensureCoordinatorTask({readTask,startTask}){
+ const task=readTask();
+ if(task?.enabled!==true)throw Error('AUTO_START_COORDINATOR_TASK_DISABLED');
+ if(task.state==='Running')return false;
+ if(task.state!=='Ready')throw Error('AUTO_START_COORDINATOR_TASK_UNAVAILABLE');
+ startTask();
+ return true;
+}
+function ensureWindowsCoordinatorTask(){
+ const task="'CodePilotMCP-BBC-Coordinator-Tunnel'";
+ const ps=script=>command('powershell.exe',['-NoProfile','-NonInteractive','-Command',script],{timeout:15000});
+ return ensureCoordinatorTask({
+  readTask:()=>JSON.parse(ps('$ErrorActionPreference="Stop"; $t=Get-ScheduledTask -TaskPath "\\" -TaskName '+task+'; [pscustomobject]@{enabled=$t.Settings.Enabled;state=$t.State.ToString()}|ConvertTo-Json -Compress')),
+  startTask:()=>ps('$ErrorActionPreference="Stop"; $t=Get-ScheduledTask -TaskPath "\\" -TaskName '+task+'; if(!$t.Settings.Enabled){throw "Disabled"}; if($t.State -eq "Ready"){Start-ScheduledTask -TaskPath "\\" -TaskName '+task+'} elseif($t.State -ne "Running"){throw "Unavailable"}')
+ });
+}
+function ensureWindowsRuntime(dir,root,revision){
+ const cli=join(root,'scripts','codepilot.mjs');
+ const starter=join(dir,'start-approved-windows.ps1');
+ const config=JSON.parse(readFileSync(join(dir,'config.json'),'utf8'));
+ ensureWindowsCoordinatorTask();
+ return recoverWindowsRuntime({dir,root,revision,identity:{alias:config.alias||'codepilot-windows',tunnelId:config.tunnelId},
+  readPin:()=>JSON.parse(readFileSync(join(dir,'approved-windows-release.json'),'utf8')),
+  readStatus:()=>JSON.parse(command(process.execPath,[cli,'status'],{cwd:root,timeout:30000})),
+  start:()=>{
+   if(!existsSync(starter))throw Error('AUTO_START_STARTER_MISSING');
+   command('powershell.exe',['-NoProfile','-NonInteractive','-ExecutionPolicy','RemoteSigned','-File',starter],{cwd:root,timeout:1200000});
+  }
+ });
+}
+
+
+/** Decide the Windows cycle from local verified state before any remote lookup.
+ * A transient remote failure cannot prevent recovery of the installed release.
+ * An invalid/ambiguous approval still fails closed.
+ */
+export function windowsCycleDecision({previous,recover,fetchApproved}){
+ const recovered=recover();
+ let target;
+ try{target=fetchApproved();}
+ catch(e){
+  if(e?.message!=='AUTO_UPDATE_COMMAND_FAILED_git')throw e;
+  return {result:{state:recovered?'RUNTIME_RECOVERED_UPDATE_DEFERRED':'UPDATE_CHECK_DEFERRED',revision:previous,code:'APPROVAL_LOOKUP_UNAVAILABLE'}};
+ }
+ if(!SHA.test(target??''))throw Error('AUTO_UPDATE_RELEASE_NOT_APPROVED');
+ if(recovered)return {result:{state:target===previous?'RUNTIME_RECOVERED':'RUNTIME_RECOVERED_UPDATE_PENDING',revision:previous,target_revision:target}};
+ return {target};
+}
+
+export function autoUpdateOnce(dir=configDir(),{bootstrapRevision,desired}={}){
+ const c=readAutoConfig(dir),lock=acquireSupervisorLock(dir);
  try{
   assertNoRecovery(dir);
-  const previous=pin.commit,target=fetchApproval();
+  const previous=readAutoPin(dir).commit;
+  if(bootstrapRevision!==undefined&&bootstrapRevision!==previous)throw Error('AUTO_UPDATE_BOOTSTRAP_REVISION_CHANGED');
   const oldRoot=releaseRoot(previous);ensureRoot(oldRoot,previous);
-  if(target===previous)return {state:'ALREADY_CURRENT',revision:target,stale_lock_recovered:lock.recovered};
-  lock.markMutating();
-  const root=releaseRoot(target),repo=dirname(dirname(root));
+  let state;
+  const persist=next=>{if(JSON.stringify(state)!==JSON.stringify(next))writeSupervisorState(dir,next);state=next;};
+  if(process.platform==='win32'){
+   state=readSupervisorState(dir,previous);
+   if(desired!==undefined){persist(setDesired(state,desired));return {state:desired==='PAUSED'?'PAUSED':'RESUMED',revision:previous};}
+   const decision=healthDecision(state);
+   if(decision!=='CHECK')return {state:decision,revision:previous,next_attempt_ms:state.health.next_attempt_ms};
+  }
+  let target;
+  if(process.platform==='win32'){
+   let decision;
+   try{
+    decision=windowsCycleDecision({previous,recover:()=>{
+     let recovered;
+     try{recovered=ensureWindowsRuntime(dir,oldRoot,previous);}
+     catch(e){persist(retryFailure(state,'health'));throw e;}
+     persist(markKnownGood(retrySuccess(state,'health'),previous));
+     return recovered;
+    },fetchApproved:()=>{
+     if(updateDecision(state)!=='CHECK')throw Error('AUTO_UPDATE_BACKOFF_ACTIVE');
+     try{return fetchApproval();}
+     catch(e){if(e?.message==='AUTO_UPDATE_COMMAND_FAILED_git')persist(retryFailure(state,'update'));throw e;}
+    }});
+   }catch(e){
+    if(e?.message==='AUTO_UPDATE_BACKOFF_ACTIVE')return {state:'UPDATE_BACKOFF',revision:previous,next_attempt_ms:state.update.next_attempt_ms};
+    throw e;
+   }
+   if(decision.result)return {...decision.result,stale_lock_recovered:lock.recovered};
+   target=decision.target;
+  }else target=fetchApproval();
+  if(target===previous){if(state)persist(retrySuccess(state,'update'));return {state:'ALREADY_CURRENT',revision:target,stale_lock_recovered:lock.recovered};}
+
+
+  const root=releaseRoot(target);
+  try{
+  const repo=dirname(dirname(root));
   if(!existsSync(repo)){
    mkdirSync(dirname(repo),{recursive:true});
    git(['clone','--no-checkout','--single-branch','--branch','runtime-approved-v2','--no-tags',REPO,repo]);
@@ -176,17 +276,32 @@ export function autoUpdateOnce(dir=configDir()){
   command(process.execPath,[npm,'ci'],{cwd:root,env});
   command(process.execPath,[npm,'run','build'],{cwd:root,env});
   if(!existsSync(join(root,'dist','index.js'))||fetchApproval()!==target)throw Error('AUTO_UPDATE_BUILD_OR_APPROVAL_INVALID');
+   if(bootstrapRevision!==undefined&&(!/^export const SUPERVISOR_BOOTSTRAP_PROTOCOL=1;\s*$/m.test(readFileSync(join(root,'scripts','runtime-auto-update.mjs'),'utf8'))||!existsSync(join(root,'scripts','runtime-supervisor-state.mjs'))))throw Error('AUTO_UPDATE_SUPERVISOR_PROTOCOL_UNSUPPORTED');
+  }catch(e){
+   if(!state)throw e;
+   persist(retryFailure(state,'update'));
+   return {state:'UPDATE_PREPARATION_FAILED',revision:previous,target_revision:target,next_attempt_ms:state.update.next_attempt_ms,code:e instanceof Error&&/^[A-Z0-9_]+$/.test(e.message)?e.message:'AUTO_UPDATE_PREPARATION_FAILED'};
+  }
+  assertNoRecovery(dir);
+  lock.markMutating();
   command(process.execPath,[join(root,'scripts','codepilot.mjs'),'update-v2-auto','--previous-root',oldRoot],{cwd:root,env:{...process.env,CODEPILOT_RELEASE_DRAIN_SSH_TARGET:c.ssh_target,CODEPILOT_RELEASE_DRAIN_SSH_IDENTITY:c.ssh_identity},timeout:2400000});
   if(readAutoPin(dir).commit!==target)throw Error('AUTO_UPDATE_PIN_NOT_VERIFIED');
   const journal=JSON.parse(readFileSync(join(dir,'maintenance-deployment-v2.json'),'utf8'));
   if(journal.state!=='COMPLETED'||journal.session?.target_revision!==target)throw Error('AUTO_UPDATE_COMPLETION_UNVERIFIED');
   lock.markFinished();
+  if(state)persist(markKnownGood(retrySuccess(state,'update'),target));
   return {state:'COMPLETED',revision:target,stale_lock_recovered:lock.recovered};
  }finally{lock.release();}
 }
 if(process.argv[1]&&resolve(process.argv[1])===fileURLToPath(import.meta.url)){
  const dir=configDir();
  const record=value=>{if(!existsSync(dir))return;const path=join(dir,'runtime-auto-update-status.json'),temp=path+'.'+randomUUID();writeFileSync(temp,JSON.stringify({...value,observed_at_ms:Date.now()},null,2)+'\n',{flag:'wx',mode:0o600});renameSync(temp,path);};
- try{if(process.argv.length!==2)throw Error('AUTO_UPDATE_ARGUMENTS_INVALID');const result=autoUpdateOnce(dir);record(result);console.log(JSON.stringify(result));}
+ try{
+  const args=process.argv.slice(2);
+  const control=process.platform==='win32'&&['--pause','--resume'].includes(args.at(-1))&&(args.length===1||args.length===3&&args[0]==='--bootstrap-revision'&&SHA.test(args[1]));
+  if(!control&&args.length!==0&&!(args.length===2&&args[0]==='--bootstrap-revision'&&SHA.test(args[1])))throw Error('AUTO_UPDATE_ARGUMENTS_INVALID');
+  const result=autoUpdateOnce(dir,{bootstrapRevision:args[1],desired:control?(args.at(-1)==='--pause'?'PAUSED':'RUNNING'):undefined});
+  record({...result,...(args[1]?{supervisor_revision:args[1]}:{})});console.log(JSON.stringify(result));
+ }
  catch(e){const code=e instanceof Error&&/^[A-Z0-9_]+$/.test(e.message)?e.message:'AUTO_UPDATE_FAILED';try{record({state:'BLOCKED',code});}catch{}console.error(code);process.exitCode=1;}
 }

@@ -1,4 +1,5 @@
-import { verifyAutoInvocation, saveAutoPin } from "./runtime-auto-update.mjs";
+import {readSupervisorState,writeSupervisorState,setDesired} from './runtime-supervisor-state.mjs';
+import { verifyAutoInvocation, saveAutoPin, acquireSupervisorLock, readAutoPin, assertNoRecovery } from "./runtime-auto-update.mjs";
 import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { readWorkerJournal, superviseWorkerRelease, runInstaller, updateWindowsPin, superviseCutoverWorker, ownerAdminRequest } from './worker-native-deployment.mjs';
 import { homedir } from 'node:os';
@@ -450,6 +451,15 @@ export async function main(args = process.argv.slice(2)) {
     return run(process.execPath, [join(projectRoot, 'dist', action === 'start' ? 'index.js' : 'cli.js'), ...rest], { env });
   }
   const tunnel = findTunnel(config);
+  if(action==='stop'&&process.platform==='win32'&&existsSync(join(paths.configDir,'automatic-runtime-update.json'))){
+    const lock=acquireSupervisorLock(paths.configDir);
+    try{
+      assertNoRecovery(paths.configDir);
+      const pin=readAutoPin(paths.configDir);
+      writeSupervisorState(paths.configDir,setDesired(readSupervisorState(paths.configDir,pin.commit),'PAUSED'));
+      return withReleaseLock(paths.configDir,()=>run(tunnel,['runtimes','stop',config.alias||paths.alias]));
+    }finally{lock.release();}
+  }
   if (action === 'status' || action === 'stop') return run(tunnel, ['runtimes', action, config.alias || paths.alias, ...(action === 'status' ? ['--json'] : [])]);
   if (action === 'update' && (env.BBC_WORKFLOW_COORDINATOR_URL || env.BBC_WORKFLOW_REQUIRE_COORDINATOR === '1')) throw Error('UPDATE_REQUIRED_USE_NATIVE_V2');
   if (process.platform === 'darwin' && action === 'update') {
