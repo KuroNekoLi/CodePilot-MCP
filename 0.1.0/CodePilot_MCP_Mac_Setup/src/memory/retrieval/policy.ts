@@ -1,3 +1,5 @@
+import { isEngineeringLead, ENGINEERING_HISTORY_PREFIX, ENGINEERING_LINK_PREFIX } from "../engineering-markers.js";
+
 export type MemoryCategory = "decision" | "constraint" | "bug_cause" | "api_fact" | "postman_sync";
 export type MemorySourceKind = "user" | "file" | "commit" | "task";
 export type MemoryScope = "project" | "branch";
@@ -17,6 +19,7 @@ const revisionBoundCategorySql = revisionBoundCategories.map((category) => "'" +
 export const visibleMemorySql = `m.project_id = @projectId
   AND m.sensitivity IN ('public', 'internal')
   AND (m.scope = 'project' OR (m.scope = 'branch' AND m.branch_scope = @branch))
+  AND (@historical = 1 OR (substr(m.source_ref,1,${ENGINEERING_HISTORY_PREFIX.length}) <> '${ENGINEERING_HISTORY_PREFIX}' AND substr(m.source_ref,1,${ENGINEERING_LINK_PREFIX.length}) <> '${ENGINEERING_LINK_PREFIX}'))
   AND ((@historical = 1 AND m.status IN ('approved','active','stale','superseded'))
     OR (m.status IN ('approved','active') AND (
       @evidenceAware = 1 OR m.category NOT IN (${revisionBoundCategorySql})
@@ -40,6 +43,7 @@ export function staleReason(row: MemoryRow, current: Revision): string | null {
 export function memoryIsVisible(row: MemoryRow, projectId: string, current: Revision, historical = false, evidenceAware = false): boolean {
   return row.project_id === projectId && ["public", "internal"].includes(row.sensitivity)
     && staleReason(row, current) !== "branch_changed"
+    && (historical || !isEngineeringLead(row.source_ref))
     && (historical ? ["approved", "active", "stale", "superseded"].includes(row.status)
       : ["approved", "active"].includes(row.status) && (evidenceAware || staleReason(row, current) === null));
 }

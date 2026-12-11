@@ -10,6 +10,8 @@ import { stampOf } from "./files.js";
 import { checkEvidence, evidenceLocator, type EvidenceCheck } from "./validators.js";
 import type { EvidenceRow, EvidenceResult, MemoryFreshness, VerificationStatus } from "./types.js";
 
+import { isEngineeringLead } from "../engineering-markers.js";
+
 export const FRESHNESS_POLICY_VERSION = 1;
 const DEFAULT_MAX_EVIDENCE = 20;
 type Bound = { now: number; signal?: AbortSignal; remaining: number };
@@ -25,7 +27,7 @@ export function fallbackFreshness(row: MemoryRow, revision: Revision, now: numbe
   const applicability = row.scope === "project" ? "applicable" : !revision.branch ? "unknown" :
     revision.branch === row.branch_scope ? "applicable" : "wrong_branch";
   return { lifecycle_status: row.status, verification_status: "unknown", applicability,
-    reason: applicability === "wrong_branch" ? "WRONG_BRANCH" : applicability === "unknown" ? "BRANCH_UNAVAILABLE" : reason,
+    reason: applicability === "wrong_branch" ? "WRONG_BRANCH" : applicability === "unknown" ? "BRANCH_UNAVAILABLE" : isEngineeringLead(row.source_ref) ? "HISTORICAL_ENGINEERING_OR_NAVIGATION_LEAD" : reason,
     checked_at: new Date(now).toISOString(), policy_version: FRESHNESS_POLICY_VERSION, usable_as_current_fact: false, verification_evidence: [] };
 }
 
@@ -74,7 +76,7 @@ export async function verifyMemoryEvidence(db: Database.Database, project: Appro
     verification_status = "partial";
     reason = "SUPPORTING_DEPENDENCY_UNSPECIFIED";
   }
-  return { ...start, verification_status, reason, usable_as_current_fact: verification_status === "verified",
+  return { ...start, verification_status, reason: isEngineeringLead(row.source_ref) ? "HISTORICAL_ENGINEERING_OR_NAVIGATION_LEAD" : reason, usable_as_current_fact: verification_status === "verified" && !isEngineeringLead(row.source_ref),
     verification_evidence: checks.map(({ result }) => result) };
 }
 

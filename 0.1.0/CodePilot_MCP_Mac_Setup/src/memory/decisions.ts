@@ -224,6 +224,8 @@ function loadEvidence(db: ReturnType<typeof openDatabase>, projectId: string, id
   return byMemory;
 }
 
+import { isEngineeringLead } from "./engineering-markers.js";
+
 function memoryResult(row: MemoryRow, current: Revision, evidence: Array<Record<string, unknown>>, summary: boolean, hit?: LexicalHit, debug = false, freshness?: MemoryFreshness) {
   const legacyReason = staleReason(row, current);
   const reason = freshness?.usable_as_current_fact && legacyReason === "source_revision_changed" ? null : legacyReason;
@@ -234,6 +236,7 @@ function memoryResult(row: MemoryRow, current: Revision, evidence: Array<Record<
     stale: reason !== null, stale_reason: reason,
     ...(reason ? { historical: true } : {}),
     ...(freshness ?? {}),
+    ...(isEngineeringLead(row.source_ref) ? { historical: true, usable_as_current_fact: false } : {}),
     revision: { valid_from: row.valid_from_sha, last_verified: row.last_verified_sha, current: current.head },
     source: { kind: row.source_kind, ref: scrubMemoryText(row.source_ref) }, supersedes_id: row.supersedes_id, updated_at: row.updated_at,
     evidence,
