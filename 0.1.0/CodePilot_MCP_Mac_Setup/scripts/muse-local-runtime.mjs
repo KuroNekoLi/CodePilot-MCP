@@ -1,5 +1,7 @@
 import {spawn,spawnSync} from "node:child_process";
 import {createHash} from "node:crypto";
+import {request as httpRequest} from "node:http";
+import {request as httpsRequest} from "node:https";
 import {existsSync,readFileSync,lstatSync} from "node:fs";
 import {join,isAbsolute,resolve} from "node:path";
 import {resolveVersionedSupervisor} from "./runtime-supervisor-bootstrap.mjs";
@@ -101,9 +103,19 @@ export async function main(args=process.argv.slice(2)){
     for(const [endpoint,url] of [["local","http://127.0.0.1:"+config.port+"/mcp"],["https","https://"+config.publicHost+"/mcp"]]){
       let serial=0;
       const rpc=async(method,params)=>{
-        const response=await fetch(url,{method:"POST",redirect:"error",signal:AbortSignal.timeout(10000),headers:{host:config.publicHost,authorization:"Bearer "+key,accept:"application/json, text/event-stream","content-type":"application/json","mcp-protocol-version":version},body:JSON.stringify({jsonrpc:"2.0",id:++serial,method,params})});
-        if(!response.ok)fail("MUSE_LOCAL_PROBE_HTTP_"+response.status);
-        const data=await response.json();
+        const body=JSON.stringify({jsonrpc:"2.0",id:++serial,method,params});
+        const data=await new Promise((resolve,reject)=>{
+          const request=url.startsWith("https:")?httpsRequest:httpRequest;
+          const req=request(url,{method:"POST",headers:{host:config.publicHost,authorization:"Bearer "+key,accept:"application/json, text/event-stream","content-type":"application/json","content-length":Buffer.byteLength(body),"mcp-protocol-version":version}},res=>{
+            if(res.statusCode!==200){res.resume();reject(Error("MUSE_LOCAL_PROBE_HTTP_"+res.statusCode));return;}
+            const chunks=[];let size=0;
+            res.on("data",chunk=>{size+=chunk.length;if(size>1024*1024){res.destroy();reject(Error("MUSE_LOCAL_PROBE_RESPONSE_TOO_LARGE"));}else chunks.push(chunk);});
+            res.on("error",reject);
+            res.on("end",()=>{try{resolve(JSON.parse(Buffer.concat(chunks).toString("utf8")));}catch{reject(Error("MUSE_LOCAL_PROBE_RESPONSE_INVALID"));}});
+          });
+          req.setTimeout(10000,()=>req.destroy(Error("MUSE_LOCAL_PROBE_TIMEOUT")));
+          req.on("error",reject);req.end(body);
+        });
         if(data.error||!data.result||data.result.isError)fail("MUSE_LOCAL_PROBE_RPC_FAILED");
         return data.result;
       };
