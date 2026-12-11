@@ -254,6 +254,11 @@ export function createCoordinatorServer(options:CoordinatorServerOptions):Server
       if(method==="GET"&&path==="/readyz"){db.prepare("SELECT 1").get();return send(res,200,{status:"ready",schema_version:4,database_schema_version:Number(db.pragma("user_version",{simple:true})),maintenance_protocol:MAINTENANCE_PROTOCOL});}
       if(path.startsWith(`${API}/publisher/`)){
         if(!publisherAllowed(req,options.publisherToken))return fail(res,401,"COORDINATOR_PUBLISHER_AUTH_REQUIRED",requestId);
+        if(method==="GET"&&path===`${API}/publisher/readiness`){
+          const target=options.publisherTarget;
+          if(!target||!options.publisherBaseUrl)return fail(res,503,"COORDINATOR_PUBLISHER_NOT_CONFIGURED",requestId);
+          return send(res,200,{status:"ready",schema_version:4,maintenance_protocol:MAINTENANCE_PROTOCOL,target:{project:target.project,bucket:target.bucket,uid:target.uid}});
+        }
         if(method==="POST"&&path===`${API}/publisher/claim`){
           const input=parsed(z.object({owner:idSchema}).strict(),await jsonBody(req)),row=claimPublication(db,input.owner);
           if(!row)return send(res,200,{publication:null});

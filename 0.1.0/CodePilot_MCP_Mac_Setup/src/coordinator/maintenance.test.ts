@@ -157,3 +157,17 @@ test("v4 Maintenance V2 migration preserves active sessions and adds PUBLISHER s
   }finally{migrated.close();}
  }finally{f.close();}
 });
+
+test("owner configuration-only first activation can attest the same immutable image revision",()=>{
+ const f=fixture();try{
+ const revision="sha256:"+"a".repeat(64);
+ let s=beginMaintenance(f.db,ADMIN,{scope:{type:"GLOBAL",id:"GLOBAL"},operation_kind:"DEPLOY",reason_code:"PUBLISHER_FIRST_ACTIVATION",deployment_id:"activation-fixture",target_revision:revision,previous_revision:revision},N);
+ const change=(action:Parameters<typeof transitionMaintenance>[3]["action"],evidence?:Parameters<typeof transitionMaintenance>[3]["evidence"])=>{s=transitionMaintenance(f.db,ADMIN,s.session_id,{generation:s.generation,expected_state_version:s.state_version,action,...(evidence?{evidence}:{})},N+1);};
+ change("observe-drain");
+ const receipt={kind:"NATIVE_RECEIPT" as const,receipt_id:"activation-intent",session_id:s.session_id,generation:s.generation,deployment_id:"activation-fixture",scope_type:"GLOBAL" as const,scope_id:"GLOBAL",target_revision:revision,observed_revision:revision,observed_at_ms:N+1,lock_held:true as const};
+ change("begin-deploy",{...receipt,phase:"INTENT"});
+ change("verify-deploy",{...receipt,receipt_id:"activation-verified",phase:"VERIFIED",health_ready:true,protocol:2,round_trip:true,mounts_verified:true,unrelated_services_verified:true});
+ change("complete");assert.equal(s.state,"COMPLETED");
+ assert.equal(maintenanceStatus(f.db,ADMIN,N+2).global.admission,"OPEN");
+ }finally{f.close();}
+});

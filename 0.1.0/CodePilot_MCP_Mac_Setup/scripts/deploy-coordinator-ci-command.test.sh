@@ -12,9 +12,12 @@ chmod +x "$tmp/sudo"
 valid_commit=0123456789abcdef0123456789abcdef01234567
 valid_image=ghcr.io/kuronekoli/codepilot-coordinator@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
 valid_fingerprint=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+publisher_image=ghcr.io/kuronekoli/codepilot-publisher@sha256:abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789
 export PATH="$tmp:$PATH" CAPTURE_ARGS="$tmp/captured" CAPTURE_STDIN="$tmp/captured-stdin"
 SSH_ORIGINAL_COMMAND="deploy $valid_commit $valid_image $valid_commit $valid_fingerprint" bash "$root/codepilot-coordinator-ci-command.sh"
 grep -Fx -- "-n /usr/local/sbin/codepilot-coordinator-deploy $valid_commit /tmp/codepilot-coordinator-$valid_commit $valid_image $valid_commit $valid_fingerprint" "$CAPTURE_ARGS" >/dev/null
+SSH_ORIGINAL_COMMAND="publisher-deploy $valid_commit $publisher_image $valid_commit $valid_fingerprint" bash "$root/codepilot-coordinator-ci-command.sh"
+grep -Fx -- "-n /usr/local/sbin/codepilot-publisher-deploy $valid_commit $publisher_image $valid_commit $valid_fingerprint" "$CAPTURE_ARGS" >/dev/null
 printf '%s\n' "token-test-sentinel" > "$tmp/token-input"
 printf '%s\n' "token-test-sentinel" | SSH_ORIGINAL_COMMAND="ghcr-login" bash "$root/codepilot-coordinator-ci-command.sh" > "$tmp/login-stdout"
 grep -Fx -- "-n /usr/local/sbin/codepilot-coordinator-ghcr-login" "$CAPTURE_ARGS" >/dev/null
@@ -25,6 +28,9 @@ if SSH_ORIGINAL_COMMAND="ghcr-login extra" bash "$root/codepilot-coordinator-ci-
 fi
 if SSH_ORIGINAL_COMMAND="bash -c id" bash "$root/codepilot-coordinator-ci-command.sh" >/dev/null 2>&1; then
   echo "Arbitrary SSH command unexpectedly accepted" >&2; exit 1
+fi
+if SSH_ORIGINAL_COMMAND="publisher-deploy $valid_commit $publisher_image $valid_commit $valid_fingerprint; id" bash "$root/codepilot-coordinator-ci-command.sh" >/dev/null 2>&1; then
+  echo "Publisher command injection unexpectedly accepted" >&2; exit 1
 fi
 if SSH_ORIGINAL_COMMAND="deploy $valid_commit $valid_image $valid_commit $valid_fingerprint; id" bash "$root/codepilot-coordinator-ci-command.sh" >/dev/null 2>&1; then
   echo "Command injection unexpectedly accepted" >&2; exit 1

@@ -35,7 +35,18 @@ flock -n 9 || { echo "Coordinator deployment is already running" >&2; exit 1; }
 source_dir="$staging_root/0.1.0/CodePilot_MCP_Mac_Setup"
 [[ -n "$registry_image" || -f "$source_dir/Dockerfile.coordinator" ]] || { echo "Archived build context is missing" >&2; exit 1; }
 
-compose() { docker compose --project-name "$project" --env-file "$env_file" -f "$compose_file" "$@"; }
+compose_files=(-f "$compose_file")
+publisher_overlay="$base/compose.publisher.yml"
+[[ ! -e "$base/.publisher-deployment-state" ]] || { echo "PUBLISHER_DEPLOYMENT_RECOVERY_REQUIRED" >&2; exit 1; }
+[[ ! -e "$base/.publisher-activation-state" ]] || { echo "PUBLISHER_FIRST_ACTIVATION_RECOVERY_REQUIRED" >&2; exit 1; }
+if [[ -e "$publisher_overlay" ]]; then
+  [[ -f "$publisher_overlay" && ! -L "$publisher_overlay" ]] || { echo "PUBLISHER_COMPOSE_OVERLAY_INVALID" >&2; exit 1; }
+  [[ -f "$base/.publisher-activation-receipt.json" || -f "$base/.publisher-deployment-last-receipt.json" ]] || { echo "PUBLISHER_FIRST_ACTIVATION_REQUIRED" >&2; exit 1; }
+  compose_files+=(-f "$publisher_overlay")
+elif [[ -e "$base/.publisher-deployment-last-receipt.json" || -e "$base/.publisher-activation-receipt.json" ]]; then
+  echo "PUBLISHER_COMPOSE_OVERLAY_MISSING" >&2; exit 1
+fi
+compose() { docker compose --project-name "$project" --env-file "$env_file" "${compose_files[@]}" "$@"; }
 die() { echo "$*" >&2; exit 1; }
 image_tag() {
   docker inspect --format '{{.Config.Image}}' "$container"

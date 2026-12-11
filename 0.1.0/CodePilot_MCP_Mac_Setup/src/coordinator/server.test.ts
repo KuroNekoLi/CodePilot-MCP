@@ -34,6 +34,26 @@ function seedDiscoveryMetadata(body:unknown):unknown{
 }
 const worker=(token:string,method:string,body?:unknown,headers:Record<string,string>={})=>({method,headers:{"x-maintenance-protocol":"2",authorization:`Bearer ${token}`,...(body?{"content-type":"application/json"}:{}),...headers},...(body?{body:JSON.stringify(seedDiscoveryMetadata(body))}:{})});
 
+test("publisher readiness requires authenticated and configured target, without claiming jobs",async()=>{
+  const root=mkdtempSync(join(tmpdir(),"publisher-readiness-"));
+  const credential="p".repeat(48);
+  const target={project:"demo-readiness",bucket:"demo-readiness-bucket",uid:"fixture-owner"};
+  for(const configured of [false,true]){
+    const server=createCoordinatorServer({databasePath:join(root,String(configured)+".sqlite"),artifactDirectory:join(root,"artifacts"),adminToken:ADMIN,publisherToken:credential,...(configured?{publisherTarget:target,publisherBaseUrl:"http://publisher:8091"}:{})});
+    await new Promise<void>(resolve=>server.listen(0,"127.0.0.1",resolve));
+    const address=server.address();assert.ok(address&&typeof address!=="string");
+    const base="http://127.0.0.1:"+address.port,path="/api/v1/publisher/readiness";
+    try{
+      assert.equal((await json(base,path)).response.status,401);
+      const headers={"x-coordinator-publisher-token":credential};
+      const actual=await json(base,path,{headers});
+      assert.equal(actual.response.status,configured?200:503);
+      if(configured)assert.deepEqual(actual.body,{status:"ready",schema_version:4,maintenance_protocol:2,target});
+    }finally{await new Promise<void>(resolve=>server.close(()=>resolve()));}
+  }
+  rmSync(root,{recursive:true,force:true});
+});
+
 test("publisher resolves a revised artifact from the current Coordinator checkpoint",()=>{
   const old={artifact_type:"bilingual_srt",sha256:"a".repeat(64)},current={artifact_type:"bilingual_srt",sha256:"b".repeat(64)};
   assert.equal(selectPublicationArtifactByRole([old,current],"subtitle",current.sha256),current);

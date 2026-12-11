@@ -70,6 +70,18 @@ Publisher supervisor and forced SSH command that implement the contract above,
 then record its independent immutable deployment receipt. The current
 `publisher-cicd.yml` deliberately builds and publishes a candidate only.
 
+Production Storage API reads use the GCS JSON API base `https://storage.googleapis.com/storage/v1` with the existing service-account OAuth token. Direct Firebase Storage metadata requests returned 403, while the same bucket and existing media object were readable through GCS JSON API (HTTP 200). Uploads already use the GCS multipart API. No new credential is required.
+
+## ELP Sync V3 and category snapshot compatibility
+
+Production Publisher requires the explicit `PUBLISHER_ELP_SYNC_PROTOCOL=3` value in Compose; runtime startup rejects V2 and any other value. An unset production variable therefore fails configuration rather than silently downgrading the current ELP catalog contract. The Sync V3 Catalog Snapshot (`syncV3/manifest`,
+`catalogState`, and partition snapshots) is distinct from the Atomic Category
+Snapshot document. The category reader checks the atomic snapshot first; when
+it is absent under protocol 3, it uses the existing V3 taxonomy snapshot and
+revision fence. Atomic snapshot absence does not block readiness or publication.
+No startup, deployment, or recovery operation initializes or deletes it.
+Publication and taxonomy read-budget telemetry remain enabled for P0.4.4
+comparison.
 ## Verification boundaries
 
 Local Coordinator tests cover the additive schema migration, scoped drain,
@@ -120,3 +132,93 @@ Production acceptance remains incomplete pending Publisher-only deployment
 and rollback, a real Firebase publication/readback, independent Worker lease
 and artifact continuity evidence, VPS resource/disk measurements, and layer
 byte/throughput plus IPv4/IPv6 measurements.
+
+## Publisher supervisor hardening and initial activation boundary
+
+The routine Publisher deployment helper is intentionally fail-closed when
+the production overlay or existing Publisher container is absent. It is
+not the first-activation installer. Before production use, an owner-approved
+initial activation must establish the permanent Coordinator-side Publisher
+configuration, the internal service endpoint and the protected local mounts.
+The same Coordinator-side configuration must be retained by subsequent
+Coordinator-only releases. Merely running the routine Publisher helper
+cannot establish these prerequisites.
+
+The first activation may require one controlled GLOBAL cutover to add the
+expected Coordinator configuration/mounts and update the native receipt API.
+Record the expected intentional mount changes before the cutover, retain
+the previous config/image and database/Artifact volumes, and do not treat
+this initial cutover as Publisher-only continuity evidence. The existing
+Coordinator release supervisor ordinarily requires unchanged mounts; it
+must not be used to attest a configuration migration without checking the
+intended changes. The Publisher-side ELP protocol must be 3 and the
+existing ACTIVE Atomic Category Snapshot must be consumed read-only.
+
+The routine Publisher supervisor uses the shared production deployment host
+mutex, validates session ownership, keeps the heartbeat alive during the
+cutover, records the complete pending request for recovery, and verifies
+a healthy same-digest no-op without overwriting the previous cutover receipt.
+A reused fingerprint image may have a source revision older than the current
+deployment commit; immutable image metadata and the verified build fingerprint
+remain authoritative. The CI receipt must match the exact requested image,
+revision, source commit and fingerprint.
+
+Local checks do not authorize installing a new privileged entrypoint or
+accessing protected production configuration. Do not expose Firebase or
+registry credential values. First activation, authenticated Publisher readiness,
+successful production publication, receipt-backed rollback and live-worker
+continuity remain production gates, not results established by local tests.
+
+### First-activation preflight and read-only category policy
+
+The owner-local preflight at scripts/publisher-activation-preflight.py checks
+the staged production Compose overlay, matching targets, Sync V3, internal
+network isolation, local file mount scope and private permissions. It emits
+only sanitized status/error codes, never configuration values. A CONFIG_READY
+receipt is not a production deployment receipt. The existing credential
+files remain on the owner-controlled host; no values should be sent to CI or
+chat. The node UID 1000 file-backed secret requirement assumes the existing
+rootful Docker setup without UID remapping; verify the actual runtime.
+
+The Publisher requires an authenticated, configured Coordinator readiness
+response with matching project, bucket and UID before claiming work. It uses
+its own configured provider endpoints after verifying that a work package
+has the same target. Its production category path requires the ACTIVE atomic
+snapshot, rejects missing or invalid snapshots and new category provisioning,
+and uses the existing fenced transaction without rewriting the taxonomy.
+Legacy non-Publisher callers keep their original behavior.
+
+Routine Coordinator deployments include the permanent Publisher overlay after
+a real first-activation receipt exists. A staged overlay, missing previously
+activated overlay or unresolved activation/deployment journal blocks routine
+cutover. This deliberately does not implement or authorize the owner-only
+first activation cutover; that migration must explicitly verify the intended
+mount changes, retain prior configuration and preserve existing data volumes.
+
+### Owner-local first activation executor
+
+The reviewed first-activation executor is scripts/publisher-first-activation.py.
+It is deliberately not a CI forced command. The VPS owner prepares the
+permanent overlay and its local file-backed configuration using the approved
+host administration procedure; existing base Compose and data mounts must
+remain unchanged. Run the owner-local activation preflight before cutover.
+Use both immutable CI image references and their verified revision/fingerprint
+metadata, already pulled on the host before maintenance. The executor requires
+explicit --apply and the common production host lock. It reuses the GLOBAL
+supervisor and incremental backup, only allows the declared Coordinator-side
+configuration changes, verifies real container recreation and the exact new
+read-only mount, starts the Publisher, checks readiness, and invokes the
+Publisher's read-only --verify-category-snapshot mode (no job claim).
+The same Coordinator image can be used for this configuration-only migration;
+the actual container recreation and mount change are mandatory evidence.
+
+The first-activation receipt is distinct from independent Publisher update
+receipts. The executor does not grant host access, provision credentials or
+install the routine deployment identity. On failure after native intent, the
+existing deployment journal and owned maintenance state remain authoritative.
+Do not delete the journal, force-unlock maintenance or retry a cutover whose
+result is ambiguous. Use the existing owner-controlled Maintenance V2 recovery
+procedure and the verified previous image/base Compose and backup; automated
+first-activation rollback has not been established. Successful production
+publication and routine Publisher-only rollback/worker continuity still
+require live acceptance.

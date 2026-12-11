@@ -52,30 +52,45 @@ def set_image(image):
     matches=list(re.finditer(r"(?m)^WORKFLOW_COORDINATOR_IMAGE=.*$",raw))
     require(len(matches)==1,"NATIVE_DEPLOYMENT_ENV_INVALID")
     m=matches[0];atomic(p,(raw[:m.start()]+"WORKFLOW_COORDINATOR_IMAGE="+image+raw[m.end():]).encode())
-def compose(*args):execute("docker","compose","--project-name",PROJECT,"--env-file",str(BASE/".env"),"-f",str(BASE/"compose.yml"),*args,timeout=300)
+def compose(*args):
+    files=["-f",str(BASE/"compose.yml")]
+    overlay=BASE/"compose.publisher.yml"
+    if overlay.exists():
+        require(overlay.is_file() and not overlay.is_symlink(),"PUBLISHER_COMPOSE_OVERLAY_INVALID")
+        require((BASE/".publisher-activation-receipt.json").is_file() or (BASE/".publisher-deployment-last-receipt.json").is_file(),"PUBLISHER_FIRST_ACTIVATION_REQUIRED")
+        files+=["-f",str(overlay)]
+    elif (BASE/".publisher-deployment-last-receipt.json").exists() or (BASE/".publisher-activation-receipt.json").exists():
+        raise RuntimeError("PUBLISHER_COMPOSE_OVERLAY_MISSING")
+    execute("docker","compose","--project-name",PROJECT,"--env-file",str(BASE/".env"),*files,*args,timeout=300)
 def assert_host_lock():
     import fcntl
     lock=pathlib.Path("/run/lock/codepilot-coordinator-production-deploy.lock")
     actual=os.fstat(9);expected=lock.stat()
     require((actual.st_dev,actual.st_ino)==(expected.st_dev,expected.st_ino),"NATIVE_DEPLOYMENT_LOCK_REQUIRED")
     fcntl.flock(9,fcntl.LOCK_EX|fcntl.LOCK_NB)
-def main():
+def main(activation=None,argv=None):
     assert_host_lock()
-    require(len(sys.argv)==5,"NATIVE_DEPLOYMENT_ARGUMENTS_INVALID")
-    commit,image,previous,configured=sys.argv[1:]
+    args=sys.argv[1:] if argv is None else argv
+    require(len(args)==4,"NATIVE_DEPLOYMENT_ARGUMENTS_INVALID")
+    commit,image,previous,configured=args
     require(SHA.fullmatch(commit) and IMAGE.fullmatch(image) and IMAGE.fullmatch(previous) and configured==previous,"NATIVE_DEPLOYMENT_ARGUMENTS_INVALID")
     require(ready(),"COORDINATOR_V2_CUTOVER_REQUIRED")
     require(not STATE.exists(),"NATIVE_DEPLOYMENT_RECOVERY_REQUIRED")
+    require(not (BASE/".publisher-deployment-state").exists(),"PUBLISHER_DEPLOYMENT_RECOVERY_REQUIRED")
+    require(not (BASE/".publisher-activation-state").exists(),"PUBLISHER_FIRST_ACTIVATION_RECOVERY_REQUIRED")
     old=image_id(previous);target=image_id(image)
     require(DIGEST.fullmatch(old) and DIGEST.fullmatch(target) and inspect("{{.Image}}")==old and image_revision(image)==commit,"NATIVE_DEPLOYMENT_TARGET_UNVERIFIED")
     status=api("GET","/status")
     require(status.get("maintenance_protocol")==2 and status["global"]["admission"]=="OPEN","NATIVE_DEPLOYMENT_SCOPE_UNAVAILABLE")
-    if old==target:
+    if activation is not None:
+        activation.preflight(previous,image)
+    if old==target and activation is None:
         require(ready() and image_revision(previous)==commit,"NATIVE_DEPLOYMENT_TARGET_UNVERIFIED")
         print("Coordinator already runs the verified V4 image.");return
     before_mounts,before_others=mounts(),others()
-    data={"scope":{"type":"GLOBAL","id":"GLOBAL"},"operation_kind":"DEPLOY","reason_code":"COORDINATOR_RELEASE","deployment_id":str(uuid.uuid4()),"target_revision":target,"previous_revision":old}
+    data={"scope":{"type":"GLOBAL","id":"GLOBAL"},"operation_kind":"DEPLOY","reason_code":"PUBLISHER_FIRST_ACTIVATION" if activation is not None else "COORDINATOR_RELEASE","deployment_id":str(uuid.uuid4()),"target_revision":target,"previous_revision":old}
     journal={"schema_version":2,"target_commit":commit,"target_image":image,"previous_image":previous,"input":data,"session":None,"pending_request":None}
+    if activation is not None:journal["activation"]=activation.evidence()
     s=None;stop=threading.Event();thread=None;last_heartbeat=0;heartbeat_error=[]
     def record(state,**extra):
         journal.update(state=state,session=s,updated_at_ms=now(),**extra);write_json(STATE,journal)
@@ -104,7 +119,9 @@ def main():
         e={"kind":"NATIVE_RECEIPT","phase":phase,"receipt_id":str(uuid.uuid4()),"session_id":s["session_id"],"generation":s["generation"],"deployment_id":s["deployment_id"],"scope_type":"GLOBAL","scope_id":"GLOBAL","target_revision":target,"observed_revision":observed,"observed_at_ms":now(),"lock_held":True}
         if phase=="VERIFIED":
             check=api("GET","/status")
-            require(ready() and inspect('{{ index .Config.Labels "org.opencontainers.image.revision" }}')==commit and mounts()==before_mounts and others()==before_others and check["global"]["active_session"]["session_id"]==s["session_id"],"NATIVE_DEPLOYMENT_TARGET_UNVERIFIED")
+            require(ready() and inspect('{{ index .Config.Labels "org.opencontainers.image.revision" }}')==commit and check["global"]["active_session"]["session_id"]==s["session_id"],"NATIVE_DEPLOYMENT_TARGET_UNVERIFIED")
+            if activation is None:require(mounts()==before_mounts and others()==before_others,"NATIVE_DEPLOYMENT_TARGET_UNVERIFIED")
+            else:activation.verify(before_mounts,before_others)
             e.update(health_ready=True,protocol=2,round_trip=True,mounts_verified=True,unrelated_services_verified=True)
         return e
     try:
@@ -125,17 +142,23 @@ def main():
         require(not heartbeat_error and now()-last_heartbeat<90_000,"NATIVE_DEPLOYMENT_HEARTBEAT_LOST")
         v=api("GET","/status");a=v["global"]["active_session"]
         require(a["session_id"]==s["session_id"] and a["generation"]==s["generation"] and a["state"]=="DEPLOYING" and v["central_leases"]["drained"],"NATIVE_DEPLOYMENT_OWNERSHIP_LOST")
-        set_image(image);compose("up","-d","--no-deps","--no-build","--pull","never","--force-recreate",SERVICE)
+        if activation is None:
+            set_image(image);compose("up","-d","--no-deps","--no-build","--pull","never","--force-recreate",SERVICE)
+        else:
+            activation.assert_prepared()
+            set_image(image);activation.install()
         while True:
             require(now()<s["deadline_at_ms"] and not heartbeat_error and now()-last_heartbeat<120_000,"NATIVE_DEPLOYMENT_HEARTBEAT_LOST")
             try:
-                if ready():break
+                if ready() and (activation is None or activation.ready()):break
             except Exception:pass
             time.sleep(2)
+        if activation is not None:activation.verify_category()
         stop.set();thread.join();thread=None
         require(not heartbeat_error,"NATIVE_DEPLOYMENT_HEARTBEAT_LOST");heartbeat()
         transition("verify-deploy",receipt("VERIFIED"));transition("complete")
         require(s["state"]=="COMPLETED","NATIVE_DEPLOYMENT_COMPLETION_UNVERIFIED")
+        if activation is not None:activation.complete(s)
         os.replace(STATE,LAST)
         print("Verified V4 Coordinator deployment and released owned maintenance session.")
     except Exception as error:
