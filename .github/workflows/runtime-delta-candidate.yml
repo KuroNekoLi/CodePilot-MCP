@@ -1,0 +1,70 @@
+name: Shared Runtime Delta Benchmark
+on:
+  push:
+    branches: [feat/shared-runtime-base-v2]
+    paths:
+      - '.github/workflows/runtime-delta-candidate.yml'
+      - '0.1.0/CodePilot_MCP_Mac_Setup/Dockerfile.*'
+      - '0.1.0/CodePilot_MCP_Mac_Setup/runtime-base*.lock.json'
+      - '0.1.0/CodePilot_MCP_Mac_Setup/scripts/runtime-*'
+      - '0.1.0/CodePilot_MCP_Mac_Setup/scripts/*image-release*'
+      - '.github/workflows/coordinator-cicd.yml'
+      - '.github/workflows/publisher-cicd.yml'
+permissions:
+  contents: read
+  packages: read
+concurrency:
+  group: runtime-delta-candidate-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  benchmark:
+    if: github.repository == 'KuroNekoLi/CodePilot-MCP' && github.ref == 'refs/heads/feat/shared-runtime-base-v2'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+        working-directory: 0.1.0/CodePilot_MCP_Mac_Setup
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Verify contracts and selective build scenarios
+        run: |
+          set -euo pipefail
+          node --test scripts/runtime-base-contract.test.mjs scripts/runtime-layer-delta.test.mjs scripts/coordinator-build-fingerprint.test.mjs scripts/publisher-build-fingerprint.test.mjs scripts/coordinator-deployment-plan.test.mjs
+          bash scripts/coordinator-image-release.test.sh coordinator
+          bash scripts/coordinator-image-release.test.sh publisher
+      - name: Export real OCI baseline and application-only variants
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          unset GHCR_TOKEN
+          docker buildx create --name delta-candidate --driver docker-container --use
+          docker buildx inspect --bootstrap
+          epoch="$(git show -s --format=%ct HEAD)"
+          for service in coordinator publisher; do
+            source="src/$service/main.ts"
+            cp "$source" "$RUNNER_TEMP/$service-main.ts"
+            for variant in baseline changed; do
+              if [[ "$variant" == changed ]]; then
+                printf '\nexport const __sharedRuntimeDeltaFixture = "candidate-only";\n' >> "$source"
+              fi
+              docker buildx build --platform linux/amd64 --provenance=false --sbom=false \
+                --build-arg "SOURCE_DATE_EPOCH=$epoch" -f "Dockerfile.$service" \
+                --output "type=oci,dest=$RUNNER_TEMP/$service-$variant.tar,compression=gzip,rewrite-timestamp=true" .
+            done
+            cp "$RUNNER_TEMP/$service-main.ts" "$source"
+          done
+          node scripts/runtime-delta-oci-benchmark.mjs "$RUNNER_TEMP/coordinator-baseline.tar" "$RUNNER_TEMP/coordinator-changed.tar" "$RUNNER_TEMP/publisher-baseline.tar" "$RUNNER_TEMP/publisher-changed.tar" | tee "$RUNNER_TEMP/runtime-delta-benchmark.json"
+      - name: Save measured manifest comparison
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: runtime-delta-benchmark-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/runtime-delta-benchmark.json
+          if-no-files-found: error
+      - name: Registry logout
+        if: always()
+        run: docker logout ghcr.io

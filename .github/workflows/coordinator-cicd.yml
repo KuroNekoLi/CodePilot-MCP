@@ -47,7 +47,7 @@ jobs:
           set -euo pipefail
           npm ci
           command -v ffmpeg >/dev/null || { sudo apt-get update && sudo apt-get install -y ffmpeg; }
-          node --test scripts/coordinator-build-fingerprint.test.mjs scripts/coordinator-deployment-plan.test.mjs
+          node --test scripts/coordinator-build-fingerprint.test.mjs scripts/coordinator-deployment-plan.test.mjs scripts/runtime-base-contract.test.mjs scripts/runtime-layer-delta.test.mjs
           node scripts/coordinator-build-fingerprint.mjs HEAD
           bash scripts/coordinator-image-release.test.sh
           python3 -B scripts/backup-coordinator-incremental-test.py
@@ -155,8 +155,6 @@ jobs:
           COORDINATOR_BUILD_EPOCH: ${{ vars.COORDINATOR_BUILD_EPOCH }}
         run: |
           set -euo pipefail
-          docker buildx create --name coordinator-builder --driver docker-container --use
-          docker buildx inspect --bootstrap
           printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
           unset GHCR_TOKEN
           bash scripts/coordinator-image-release.sh

@@ -1,0 +1,38 @@
+import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import assert from "node:assert/strict";
+import { layerDelta } from "./runtime-layer-delta.mjs";
+const [coordinatorA,coordinatorB,publisherA,publisherB] = process.argv.slice(2);
+if (!coordinatorA || !coordinatorB || !publisherA || !publisherB) throw Error("Expected four OCI archives");
+const sha = /^sha256:[0-9a-f]{64}$/;
+function manifest(archive) {
+  const read = path => execFileSync("tar",["-xOf",archive,path],{maxBuffer:8*1024*1024});
+  const index=JSON.parse(read("index.json"));
+  assert.equal(index.schemaVersion,2);
+  assert.equal(index.manifests.length,1,"Expected one platform manifest; disable attestations");
+  const d=index.manifests[0];
+  assert.match(d.digest,sha);
+  const raw=read("blobs/sha256/"+d.digest.slice(7));
+  assert.equal(raw.length,d.size);
+  assert.equal("sha256:"+createHash("sha256").update(raw).digest("hex"),d.digest);
+  const m=JSON.parse(raw);
+  assert.match(m.config.digest,sha);
+  const configRaw=read("blobs/sha256/"+m.config.digest.slice(7));
+  assert.equal("sha256:"+createHash("sha256").update(configRaw).digest("hex"),m.config.digest);
+  const config=JSON.parse(configRaw);
+  assert.equal(config.os,"linux");
+  assert.equal(config.architecture,"amd64");
+  return m;
+}
+const ca=manifest(coordinatorA), cb=manifest(coordinatorB), pa=manifest(publisherA), pb=manifest(publisherB);
+const digests=m=>m.layers.map(l=>l.digest);
+const common=digests(ca).findIndex((d,i)=>d!==digests(pa)[i]);
+const shared=common<0?Math.min(ca.layers.length,pa.layers.length):common;
+assert.ok(shared>=7,"Expected at least seven common base layers");
+const coordinator=layerDelta(cb,[ca]), publisher=layerDelta(pb,[pa]);
+assert.deepEqual(digests(cb).slice(0,-1),digests(ca).slice(0,-1),"Coordinator stable layers changed");
+assert.ok(coordinator.missingLayerBytes>0,"Coordinator fixture did not change emitted application");
+assert.ok(publisher.missingLayerBytes>0,"Publisher fixture did not change emitted application");
+assert.ok(publisher.missingLayerBytes<1_000_000,"Publisher delta exceeds 1 MB");
+assert.deepEqual(digests(pb).slice(0,shared),digests(pa).slice(0,shared),"Publisher base layers changed");
+console.log(JSON.stringify({schema:1,platform:"linux/amd64",sharedLayerCount:shared,coordinator,publisher},null,2));
