@@ -52,7 +52,16 @@ def set_image(image):
     matches=list(re.finditer(r"(?m)^WORKFLOW_COORDINATOR_IMAGE=.*$",raw))
     require(len(matches)==1,"NATIVE_DEPLOYMENT_ENV_INVALID")
     m=matches[0];atomic(p,(raw[:m.start()]+"WORKFLOW_COORDINATOR_IMAGE="+image+raw[m.end():]).encode())
-def compose(*args):execute("docker","compose","--project-name",PROJECT,"--env-file",str(BASE/".env"),"-f",str(BASE/"compose.yml"),*args,timeout=300)
+def compose(*args):
+    files=["-f",str(BASE/"compose.yml")]
+    overlay=BASE/"compose.publisher.yml"
+    if overlay.exists():
+        require(overlay.is_file() and not overlay.is_symlink(),"PUBLISHER_COMPOSE_OVERLAY_INVALID")
+        require((BASE/".publisher-activation-receipt.json").is_file() or (BASE/".publisher-deployment-last-receipt.json").is_file(),"PUBLISHER_FIRST_ACTIVATION_REQUIRED")
+        files+=["-f",str(overlay)]
+    elif (BASE/".publisher-deployment-last-receipt.json").exists() or (BASE/".publisher-activation-receipt.json").exists():
+        raise RuntimeError("PUBLISHER_COMPOSE_OVERLAY_MISSING")
+    execute("docker","compose","--project-name",PROJECT,"--env-file",str(BASE/".env"),*files,*args,timeout=300)
 def assert_host_lock():
     import fcntl
     lock=pathlib.Path("/run/lock/codepilot-coordinator-production-deploy.lock")
@@ -66,6 +75,8 @@ def main():
     require(SHA.fullmatch(commit) and IMAGE.fullmatch(image) and IMAGE.fullmatch(previous) and configured==previous,"NATIVE_DEPLOYMENT_ARGUMENTS_INVALID")
     require(ready(),"COORDINATOR_V2_CUTOVER_REQUIRED")
     require(not STATE.exists(),"NATIVE_DEPLOYMENT_RECOVERY_REQUIRED")
+    require(not (BASE/".publisher-deployment-state").exists(),"PUBLISHER_DEPLOYMENT_RECOVERY_REQUIRED")
+    require(not (BASE/".publisher-activation-state").exists(),"PUBLISHER_FIRST_ACTIVATION_RECOVERY_REQUIRED")
     old=image_id(previous);target=image_id(image)
     require(DIGEST.fullmatch(old) and DIGEST.fullmatch(target) and inspect("{{.Image}}")==old and image_revision(image)==commit,"NATIVE_DEPLOYMENT_TARGET_UNVERIFIED")
     status=api("GET","/status")

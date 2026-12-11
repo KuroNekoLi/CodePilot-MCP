@@ -59,6 +59,7 @@ async function execute(work:WorkPackage){
  let lost=false;
  const renew=setInterval(()=>{void jsonRequest(`/api/v1/publisher/publications/${encodeURIComponent(publication.publication_id)}/renew`,{method:"POST",body:JSON.stringify({owner})}).catch(()=>{lost=true;});},30_000);renew.unref();
  try{
+  if(work.target.project!==target.project||work.target.bucket!==target.bucket||work.target.uid!==target.uid)throw Error("FIREBASE_PUBLISHER_TARGET_MISMATCH");
   const paths={media:join(temp,`[${job.video_id}].m4a`),subtitle:join(temp,`[${job.video_id}].srt`),learning_content:join(temp,`[${job.video_id}].learning.json`)};
   await Promise.all([
    downloadArtifact(publication.publication_id,work.artifacts.media.sha256,work.artifacts.media.size_bytes,paths.media),
@@ -68,7 +69,7 @@ async function execute(work:WorkPackage){
   if(lost)throw Error("COORDINATOR_PUBLISHER_OWNERSHIP_LOST");
   const input:BbcPublicationJob={video_id:job.video_id,title:job.title,category:job.category,media_path:paths.media,subtitle_path:paths.subtitle,learning_content_path:paths.learning_content,
    media_hash:work.artifacts.media.sha256,subtitle_hash:work.artifacts.subtitle.sha256,learning_content_hash:work.artifacts.learning_content.sha256,quality_review_status:"PASSED",checkpoint_json:JSON.stringify(job.checkpoint)};
-  const result=await publishBbcArtifacts(input,{target:work.target,requireCategory:true,catalogProtocol,publisherIdentity:{service:"firebase-publisher",publication_id:publication.publication_id,generation:publication.publication_generation},credentialProvider,
+  const result=await publishBbcArtifacts(input,{target,requireCategory:true,requireReadOnlyAtomicCategorySnapshot:true,catalogProtocol,publisherIdentity:{service:"firebase-publisher",publication_id:publication.publication_id,generation:publication.publication_generation},credentialProvider,
    artifactProvider:{root:temp,resolve:async()=>({media_path:paths.media,subtitle_path:paths.subtitle,learning_content_path:paths.learning_content})}});
   if(lost)throw Error("COORDINATOR_PUBLISHER_OWNERSHIP_LOST");
   const receipt={schema_version:1,source:"coordinator-external-publisher",publication_id:publication.publication_id,publication_generation:publication.publication_generation,manifest_hash:publication.manifest_hash,
@@ -84,13 +85,13 @@ async function execute(work:WorkPackage){
 }
 async function tick(){
  if(stopping||active)return;active=true;
- try{const response=await jsonRequest<{publication:WorkPackage|null}>("/api/v1/publisher/claim",{method:"POST",body:JSON.stringify({owner})});if(response.publication)await execute(response.publication);}
+ try{if(!await checkCoordinator())throw Error("COORDINATOR_PUBLISHER_NOT_READY");const response=await jsonRequest<{publication:WorkPackage|null}>("/api/v1/publisher/claim",{method:"POST",body:JSON.stringify({owner})});if(response.publication)await execute(response.publication);}
  catch(error){console.error(JSON.stringify({event:"firebase_publisher_poll_failed",error_code:error instanceof Error?error.message:"COORDINATOR_PUBLISHER_POLL_FAILED"}));}
  finally{active=false;if(!stopping)setTimeout(()=>void tick(),2_000).unref();}
 }
 let coordinatorReady=false;
 function credentialReady(){try{const stat=lstatSync(credentialPath);if(!stat.isFile()||stat.isSymbolicLink())return false;const value=JSON.parse(readFileSync(credentialPath,"utf8")) as Record<string,unknown>;return value.type==="service_account"&&value.project_id===target.project&&typeof value.client_email==="string"&&typeof value.private_key==="string";}catch{return false;}}
-async function checkCoordinator(){try{const response=await fetch(endpoint("/readyz"),{redirect:"error",signal:AbortSignal.timeout(5_000)});const value=await response.json() as {status?:string;schema_version?:number};coordinatorReady=credentialReady()&&response.ok&&value.status==="ready"&&value.schema_version===4;return coordinatorReady;}catch{coordinatorReady=false;return false;}}
+async function checkCoordinator(){try{if(!credentialReady()){coordinatorReady=false;return false;}const value=await jsonRequest<{status?:string;schema_version?:number;maintenance_protocol?:number;target?:BbcFirebaseTarget}>("/api/v1/publisher/readiness",{},5_000);coordinatorReady=value.status==="ready"&&value.schema_version===4&&value.maintenance_protocol===2&&value.target?.project===target.project&&value.target?.bucket===target.bucket&&value.target?.uid===target.uid;return coordinatorReady;}catch{coordinatorReady=false;return false;}}
 const server=createServer(async(req,res)=>{
  const path=new URL(req.url??"/","http://publisher.local").pathname;
  if(req.method==="GET"&&path==="/healthz"){res.writeHead(200,{"content-type":"application/json"}).end(JSON.stringify({status:"ok"}));return;}
@@ -98,7 +99,7 @@ const server=createServer(async(req,res)=>{
  if(req.method==="GET"&&path==="/api/v1/categories"){
   const received=req.headers["x-coordinator-publisher-token"];
   if(typeof received!=="string"||received.length!==publisherToken.length||!timingSafeEqual(Buffer.from(received),Buffer.from(publisherToken))){res.writeHead(401).end();return;}
-  try{const value=await listBbcCategoryTaxonomy(target,credentialProvider,catalogProtocol);res.writeHead(200,{"content-type":"application/json","cache-control":"no-store"}).end(JSON.stringify(value));}
+  try{const value=await listBbcCategoryTaxonomy(target,credentialProvider,catalogProtocol,true);res.writeHead(200,{"content-type":"application/json","cache-control":"no-store"}).end(JSON.stringify(value));}
   catch{res.writeHead(503,{"content-type":"application/json"}).end(JSON.stringify({error:{code:"FIREBASE_CATEGORY_READ_FAILED"}}));}return;
  }
  res.writeHead(404).end();

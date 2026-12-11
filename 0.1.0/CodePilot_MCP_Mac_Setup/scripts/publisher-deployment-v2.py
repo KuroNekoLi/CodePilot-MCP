@@ -98,6 +98,8 @@ def main():
         except BlockingIOError: raise RuntimeError('PUBLISHER_DEPLOYMENT_ALREADY_RUNNING')
         require(OVERLAY.read_bytes() and SERVICE in json.loads(configured())['services'],'PUBLISHER_COMPOSE_OVERLAY_INVALID')
         require(not (BASE/'.deployment-state').exists(),'COORDINATOR_DEPLOYMENT_RECOVERY_REQUIRED')
+        require(not (BASE/'.publisher-activation-state').exists(),'PUBLISHER_FIRST_ACTIVATION_RECOVERY_REQUIRED')
+        require((BASE/'.publisher-activation-receipt.json').is_file() or LAST.is_file(),'PUBLISHER_FIRST_ACTIVATION_REQUIRED')
         current_config=json.loads(configured())['services'][SERVICE]['image']
         initial=status();require(initial.get('maintenance_protocol')==2 and initial['global']['admission']=='OPEN' and initial['publisher']['admission']=='OPEN','PUBLISHER_MAINTENANCE_UNAVAILABLE')
         require(initial['publisher']['leases']['unresolved_publisher']==0,'PUBLISHER_RECONCILIATION_REQUIRED')

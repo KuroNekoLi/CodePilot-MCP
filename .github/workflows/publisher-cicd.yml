@@ -59,6 +59,7 @@ jobs:
           bash -n scripts/deploy-publisher-production.sh scripts/codepilot-coordinator-ci-command.sh scripts/install-coordinator-ci-deployment-identity.sh
           bash scripts/deploy-coordinator-ci-command.test.sh
           python3 -B scripts/publisher-deployment-v2-test.py
+          python3 -B scripts/publisher-activation-preflight-test.py
           bash scripts/coordinator-image-release.test.sh
           sudo apt-get update
           sudo apt-get install -y ffmpeg

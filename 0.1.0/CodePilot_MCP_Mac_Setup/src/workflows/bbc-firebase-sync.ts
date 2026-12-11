@@ -22,6 +22,7 @@ export type BbcPublicationJob = {
 export type BbcPublicationContext = {
   target:BbcFirebaseTarget;
   requireCategory?:boolean;
+  requireReadOnlyAtomicCategorySnapshot?:boolean;
   requireCatalogProjection?:boolean;
   catalogProtocol?:2|3;
   publisherIdentity:{service:string;publication_id:string;generation:number};
@@ -553,9 +554,11 @@ export async function publishBbcArtifacts(job: BbcPublicationJob, context:BbcPub
   const libraryChanges = ["users", uid, "libraryChanges"];
   if(context.requireCategory&&!job.category?.trim())throw new Error("BBC_FIREBASE_CATEGORY_REQUIRED");
   const categorySnapshot=job.category?.trim()?await client.readCategorySnapshot(uid):null;
+  if(context.requireReadOnlyAtomicCategorySnapshot&&!categorySnapshot)throw Error("BBC_FIREBASE_CATEGORY_SNAPSHOT_REQUIRED");
   const destination=categorySnapshot
     ?planBbcCategoryFolder(categorySnapshot.rows,uid,job.category,checkpoint.category_resolution)
     :await planCategory(client,libraryChanges,uid,job.category,checkpoint.category_resolution,context.credentialProvider);
+  if(context.requireReadOnlyAtomicCategorySnapshot&&destination?.provision)throw Error("BBC_FIREBASE_CATEGORY_SNAPSHOT_READ_ONLY");
   const folderId = destination?.id ?? null;
   const opId = randomUUID(), payloadHash = hash(Buffer.from([job.video_id, mediaHash, subtitleHash, reviewedLearningHash].join("\n")));
   const uploaded: string[] = [], skipped: string[] = [];
@@ -848,17 +851,20 @@ function invalidateCategoryReads(target:BbcFirebaseTarget,provider:CategoryCrede
   const key=categoryReadKey(target);
   advisoryCategoryReads.get(provider)?.invalidate(key+":2");
   advisoryCategoryReads.get(provider)?.invalidate(key+":3");
+  advisoryCategoryReads.get(provider)?.invalidate(key+":2:atomic");
+  advisoryCategoryReads.get(provider)?.invalidate(key+":3:atomic");
   planningCategoryReads.get(provider)?.invalidate(key);
 }
-export async function listBbcCategoryTaxonomy(target:BbcFirebaseTarget,credentialProvider:CategoryCredentialProvider,catalogProtocol:2|3=2){
+export async function listBbcCategoryTaxonomy(target:BbcFirebaseTarget,credentialProvider:CategoryCredentialProvider,catalogProtocol:2|3=2,requireAtomicSnapshot=false){
   // Advisory only: semantic creation decisions are revalidated against fresh
   // canonical rows in planCategory, including taxonomy_hash and ID conflicts.
-  const {value,reused}=await categoryCoalescer(advisoryCategoryReads,credentialProvider).read(categoryReadKey(target)+":"+catalogProtocol,async()=>{
+  const {value,reused}=await categoryCoalescer(advisoryCategoryReads,credentialProvider).read(categoryReadKey(target)+":"+catalogProtocol+(requireAtomicSnapshot?":atomic":""),async()=>{
     const client=new FirebaseOwnerClient(target,await credentialProvider());
     let source="canonical",fallbackReason:string|undefined;
     try{
       const atomic=await client.readCategorySnapshot(target.uid);
       if(atomic){source="atomic_category_snapshot";return bbcCategoryTaxonomy(atomic.rows,target.uid);}
+      if(requireAtomicSnapshot)throw Error("BBC_FIREBASE_CATEGORY_SNAPSHOT_REQUIRED");
       if(catalogProtocol===3){
         try{
           const taxonomy=await readV3CategoryTaxonomy(client,target.uid);

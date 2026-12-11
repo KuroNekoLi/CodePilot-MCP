@@ -187,7 +187,7 @@ test("Storage uploads enforce create-only generation preconditions and reject co
   const base = `http://127.0.0.1:${address.port}`;
   try {
     const provider=()=>"adapter-test-token";
-    const publish = (category:string|null=null,decision?:unknown,requireCategory=false) => publishBbcArtifacts({
+    const publish = (category:string|null=null,decision?:unknown,requireCategory=false,requireReadOnlyAtomicCategorySnapshot=false) => publishBbcArtifacts({
       video_id: videoId,
       title: "Synthetic BBC publication",
       category,
@@ -202,6 +202,7 @@ test("Storage uploads enforce create-only generation preconditions and reject co
     }, {
       target: { project: "adapter-test-project", bucket: "adapter-test-bucket", uid: "adapter-test-owner", firestoreBase: base, storageBase: base, storageUploadBase: base },
       requireCategory,
+      requireReadOnlyAtomicCategorySnapshot,
       publisherIdentity: { service: "adapter-test", publication_id: "adapter-test-publication", generation: 1 },
       credentialProvider: provider,
       artifactProvider: { root: fixtureRoot, resolve: async () => ({ media_path: mediaPath, subtitle_path: subtitlePath, learning_content_path: learningPath }) },
@@ -256,6 +257,9 @@ test("Storage uploads enforce create-only generation preconditions and reject co
     assert.equal(categoryQueries,beforeSnapshot+1,"missing partition falls back to canonical query");
     for(const key of db.keys())if(key.includes("/syncV3/"))db.delete(key);
     const beforePublication=categoryQueries;
+    await assert.rejects(listBbcCategoryTaxonomy(target,provider,3,true),/CATEGORY_SNAPSHOT_REQUIRED/);
+    await assert.rejects(publish(decision.category,decision,true,true),/CATEGORY_SNAPSHOT_REQUIRED/);
+    assert.equal(categoryQueries,beforePublication,"strict atomic mode never uses fallback taxonomy query");
     const first=await publish(decision.category,decision);
     assert.equal(categoryQueries-beforePublication,2,"publication always has canonical planning and readback queries");
     const afterCreation=categoryQueries;
@@ -306,13 +310,13 @@ test("Storage uploads enforce create-only generation preconditions and reject co
     const snapshotKey=prefix+"syncV3/categoryTaxonomy";
     const beforeAtomicQuery=categoryQueries,beforeAtomicRead=snapshotReads,beforeFences=fences;
     const atomicProvider=()=>"adapter-test-token";
-    const atomicTaxonomy=await listBbcCategoryTaxonomy(target,atomicProvider,3);
+    const atomicTaxonomy=await listBbcCategoryTaxonomy(target,atomicProvider,3,true);
     assert.equal(snapshotReads-beforeAtomicRead,1,"cold atomic taxonomy is one document read");
     assert.equal(categoryQueries,beforeAtomicQuery);
     assert.ok(atomicTaxonomy.categories.includes(decision.category));
     const beforePublishReads=snapshotReads;
     const beforeSnapshotTime=db.get(snapshotKey)!.updateTime;
-    const existing=await publish(decision.category,decision);
+    const existing=await publish(decision.category,decision,true,true);
     assert.equal(existing.firebase_sync_status,"VERIFIED");
     assert.equal(categoryQueries,beforeAtomicQuery,"no full category query for existing folder");
     assert.equal(snapshotReads-beforePublishReads,3,"plan, transactional fence and readback");
@@ -328,6 +332,9 @@ test("Storage uploads enforce create-only generation preconditions and reject co
     assert.equal(rollbacks,priorRollbacks+2);
     const newCategory="Language science";
     const newDecision={mode:"create",category:newCategory,taxonomy_hash:atomicTaxonomy.taxonomy_hash,reason:"A genuinely different topic needs its own folder."};
+    const beforeDeniedWrites=batches.length;
+    await assert.rejects(publish(newCategory,newDecision,true,true),/CATEGORY_SNAPSHOT_READ_ONLY/);
+    assert.equal(batches.length,beforeDeniedWrites,"read-only category mode cannot provision or write a category");
     const created=await publish(newCategory,newDecision);
     assert.equal(created.firebase_sync_status,"VERIFIED");
     assert.equal(categoryQueries,beforeAtomicQuery,"new category also avoids full query");

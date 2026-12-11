@@ -168,3 +168,29 @@ accessing protected production configuration. Do not expose Firebase or
 registry credential values. First activation, authenticated Publisher readiness,
 successful production publication, receipt-backed rollback and live-worker
 continuity remain production gates, not results established by local tests.
+
+### First-activation preflight and read-only category policy
+
+The owner-local preflight at scripts/publisher-activation-preflight.py checks
+the staged production Compose overlay, matching targets, Sync V3, internal
+network isolation, local file mount scope and private permissions. It emits
+only sanitized status/error codes, never configuration values. A CONFIG_READY
+receipt is not a production deployment receipt. The existing credential
+files remain on the owner-controlled host; no values should be sent to CI or
+chat. The node UID 1000 file-backed secret requirement assumes the existing
+rootful Docker setup without UID remapping; verify the actual runtime.
+
+The Publisher requires an authenticated, configured Coordinator readiness
+response with matching project, bucket and UID before claiming work. It uses
+its own configured provider endpoints after verifying that a work package
+has the same target. Its production category path requires the ACTIVE atomic
+snapshot, rejects missing or invalid snapshots and new category provisioning,
+and uses the existing fenced transaction without rewriting the taxonomy.
+Legacy non-Publisher callers keep their original behavior.
+
+Routine Coordinator deployments include the permanent Publisher overlay after
+a real first-activation receipt exists. A staged overlay, missing previously
+activated overlay or unresolved activation/deployment journal blocks routine
+cutover. This deliberately does not implement or authorize the owner-only
+first activation cutover; that migration must explicitly verify the intended
+mount changes, retain prior configuration and preserve existing data volumes.
