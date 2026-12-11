@@ -242,3 +242,7 @@ removal and new read-only shared mount; unrelated services and data or
 artifact volumes cannot change. This is an owner-local migration, not
 a grant of additional CI privileges. No credential provisioning is
 implemented by the renderer.
+
+### Production project network
+
+Production uses the Compose-managed default network workflow-coordinator-production_default, not the older shared migration bridge. Render its legacy overlay with --network-key default. The Coordinator and Muse Gateway retain their existing network membership; Publisher joins only the same project default network. Preflight checks the normalized network identity and rejects unrelated or additional Publisher networks. Legacy migration-network fixtures remain supported.
