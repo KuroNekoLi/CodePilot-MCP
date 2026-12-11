@@ -70,6 +70,16 @@ Publisher supervisor and forced SSH command that implement the contract above,
 then record its independent immutable deployment receipt. The current
 `publisher-cicd.yml` deliberately builds and publishes a candidate only.
 
+## ELP Sync V3 and category snapshot compatibility
+
+Production Publisher requires the explicit `PUBLISHER_ELP_SYNC_PROTOCOL=3` value in Compose; runtime startup rejects V2 and any other value. An unset production variable therefore fails configuration rather than silently downgrading the current ELP catalog contract. The Sync V3 Catalog Snapshot (`syncV3/manifest`,
+`catalogState`, and partition snapshots) is distinct from the Atomic Category
+Snapshot document. The category reader checks the atomic snapshot first; when
+it is absent under protocol 3, it uses the existing V3 taxonomy snapshot and
+revision fence. Atomic snapshot absence does not block readiness or publication.
+No startup, deployment, or recovery operation initializes or deletes it.
+Publication and taxonomy read-budget telemetry remain enabled for P0.4.4
+comparison.
 ## Verification boundaries
 
 Local Coordinator tests cover the additive schema migration, scoped drain,

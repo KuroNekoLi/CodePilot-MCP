@@ -27,9 +27,9 @@ const target:BbcFirebaseTarget={project:process.env.PUBLISHER_FIREBASE_PROJECT??
  ...(process.env.PUBLISHER_FIREBASE_STORAGE_BASE?{storageBase:process.env.PUBLISHER_FIREBASE_STORAGE_BASE}:{}),
  ...(process.env.PUBLISHER_FIREBASE_STORAGE_API_BASE?{storageApiBase:process.env.PUBLISHER_FIREBASE_STORAGE_API_BASE}:{}),
  ...(process.env.PUBLISHER_FIREBASE_STORAGE_UPLOAD_BASE?{storageUploadBase:process.env.PUBLISHER_FIREBASE_STORAGE_UPLOAD_BASE}:{})};
-const protocolRaw=process.env.PUBLISHER_ELP_SYNC_PROTOCOL??"2";
-if(!coordinatorUrl||!publisherToken||publisherToken.length<32||!serviceAccountFile||![target.project,target.bucket,target.uid].every(Boolean)||!(["2","3"].includes(protocolRaw)))throw Error("FIREBASE_PUBLISHER_CONFIGURATION_INVALID");
-const catalogProtocol:2|3=protocolRaw==="3"?3:2;
+const protocolRaw=process.env.PUBLISHER_ELP_SYNC_PROTOCOL??"3";
+if(!coordinatorUrl||!publisherToken||publisherToken.length<32||!serviceAccountFile||![target.project,target.bucket,target.uid].every(Boolean)||protocolRaw!=="3")throw Error("FIREBASE_PUBLISHER_CONFIGURATION_INVALID");
+const catalogProtocol:2|3=3;
 const credentialPath=resolve(serviceAccountFile);
 const credentialProvider=createFirebaseServiceAccountTokenProvider({credentialFile:credentialPath,expectedProject:target.project});
 const root=resolve(process.env.WORKFLOW_PUBLISHER_TMP_DIR??join(tmpdir(),"workflow-publisher"));mkdirSync(root,{recursive:true,mode:0o700});
