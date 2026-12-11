@@ -3,6 +3,8 @@ on:
   pull_request:
   push:
     branches: [main, feat/maintenance-v2-release-candidate]
+  schedule:
+    - cron: '23 3 * * 1'
   workflow_dispatch:
     inputs:
       deploy:
@@ -77,11 +79,36 @@ jobs:
           path: ${{ runner.temp }}/coordinator-deployment-receipt.json
           if-no-files-found: error
 
+  plan-runtime:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+      required_count: ${{ steps.plan.outputs.required_count }}
+      evidence: ${{ steps.plan.outputs.evidence }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Test runtime verification policy
+        run: node --test scripts/runtime-verification-plan.test.mjs
+      - name: Plan runtime verification
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/runtime-verification-plan.mjs plan
+
   verify-runtime:
+    needs: plan-runtime
+    if: needs.plan-runtime.outputs.required_count != '0'
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, windows-2022]
+        os: ${{ fromJSON(needs.plan-runtime.outputs.matrix) }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 25
     permissions:
@@ -128,9 +155,33 @@ jobs:
         run: |
           node --test --test-concurrency=1 dist/git/governance.test.js dist/git/authentication.test.js scripts/secret-review-precision.test.mjs dist/trust/local-ui.test.js
 
+  runtime-verification-gate:
+    if: always()
+    needs: [plan-runtime, verify-runtime]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Require valid evidence for both runtime platforms
+        env:
+          PLAN_RESULT: ${{ needs.plan-runtime.result }}
+          MATRIX_RESULT: ${{ needs.verify-runtime.result }}
+          EVIDENCE: ${{ needs.plan-runtime.outputs.evidence }}
+        run: node scripts/runtime-verification-plan.mjs gate
+      - name: Preserve verification decision
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: runtime-verification-evidence-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/runtime-verification-evidence.json
+          if-no-files-found: error
+
   publish:
-    needs: [verify, verify-runtime]
-    if: (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/feat/maintenance-v2-release-candidate') && github.event_name != 'pull_request' && needs.verify.outputs.decision != 'skip'
+    needs: [verify, runtime-verification-gate]
+    if: (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/feat/maintenance-v2-release-candidate') && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && needs.verify.outputs.decision != 'skip'
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     permissions:
