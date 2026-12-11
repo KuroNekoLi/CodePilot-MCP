@@ -35,6 +35,82 @@ class Contract(unittest.TestCase):
         a.verify_mounts(before,before+[added],"/fixtures/shared")
         for after in ([added],before+[added.replace("|false","|true")],before+[added,"bind||/other|/other|false"]):
             with self.assertRaises(RuntimeError):a.verify_mounts(before,after,"/fixtures/shared")
+    def legacy_fixture(self):
+        b,m=self.fixture()
+        source="/fixtures/legacy-account.json"
+        c=b["services"][d.SERVICE]
+        c["environment"]["COORDINATOR_FIREBASE_SERVICE_ACCOUNT_FILE"]=a.LEGACY_DEST
+        c["environment"]["COORDINATOR_FIREBASE_PROJECT"]="fixture-project"
+        c["volumes"].append({"type":"bind","source":source,"target":a.LEGACY_DEST,"read_only":True})
+        return b,m,source
+    def test_legacy_delta_requires_explicit_exact_source(self):
+        b,m,source=self.legacy_fixture()
+        a.verify_delta(b,m,source)
+        for wrong in (None,"/fixtures/other.json"):
+            with self.assertRaises(RuntimeError):a.verify_delta(b,m,wrong)
+    def test_legacy_delta_preserves_other_environment_and_volumes(self):
+        b,m,source=self.legacy_fixture()
+        for edit in ("volume","env","legacy"):
+            changed=copy.deepcopy(m)
+            c=changed["services"][d.SERVICE]
+            if edit=="volume":c["volumes"]=[]
+            elif edit=="env":c["environment"]["EXISTING"]="changed"
+            else:c["environment"]["COORDINATOR_FIREBASE_PROJECT"]="fixture-project"
+            with self.assertRaises(RuntimeError):a.verify_delta(b,changed,source)
+    def test_exact_legacy_bind_replaced_with_readonly_shared(self):
+        source="/fixtures/legacy-account.json"
+        data=["volume|data|/vol/data|/data|true","volume|artifacts|/vol/artifacts|/artifacts|true"]
+        old="bind||"+source+"|"+a.LEGACY_DEST+"|false"
+        shared="bind||/fixtures/shared|/run/secrets/"+a.p.SHARED+"|false"
+        before=data+[old]
+        a.verify_mounts(before,data+[shared],"/fixtures/shared",source)
+        for invalid in (data+[old,shared],data[:1]+[shared],data+[shared.replace("|false","|true")]):
+            with self.assertRaises(RuntimeError):a.verify_mounts(before,invalid,"/fixtures/shared",source)
+class LegacyOverlay(unittest.TestCase):
+    def test_renderer_preserves_exact_volume_metadata(self):
+        spec=importlib.util.spec_from_file_location("overlay",pathlib.Path(__file__).with_name("publisher-legacy-overlay.py"))
+        overlay=importlib.util.module_from_spec(spec);spec.loader.exec_module(overlay)
+        source="/fixtures/legacy-account.json"
+        data=[{"type":"volume","source":"data","target":"/data","volume":{"nocopy":True}},{"type":"volume","source":"artifacts","target":"/artifacts","read_only":False}]
+        volumes=data+[{"type":"bind","source":source,"target":a.LEGACY_DEST,"read_only":True}]
+        template=pathlib.Path(__file__).resolve().parent.parent.joinpath("docker-compose.publisher.yml").read_text(encoding="utf-8")
+        actual=overlay.render(volumes,source,template)
+        line=next(x for x in actual.splitlines() if "volumes: !override " in x)
+        self.assertEqual(json.loads(line.split("!override ",1)[1]),data)
+        self.assertTrue(all(k+": !reset null" in actual for k in a.LEGACY_ENV))
+        self.assertNotIn(source,actual)
+        with self.assertRaises(RuntimeError):overlay.render(volumes,"/fixtures/wrong.json",template)
+    def test_compose_merge_of_legacy_overlay(self):
+        import os, shutil, subprocess
+        if os.name!="posix":self.skipTest("Linux Compose fixture runs on CI")
+        if not shutil.which("docker"):
+            if os.environ.get("GITHUB_ACTIONS")=="true":self.fail("Docker Compose required in CI")
+            self.skipTest("Docker Compose unavailable on local test host")
+        result=subprocess.run(["docker","compose","version","--short"],capture_output=True,text=True)
+        if result.returncode:
+            if os.environ.get("GITHUB_ACTIONS")=="true":self.fail("Docker Compose required in CI")
+            self.skipTest("Docker Compose unavailable on local test host")
+        spec=importlib.util.spec_from_file_location("overlay",pathlib.Path(__file__).with_name("publisher-legacy-overlay.py"))
+        overlay=importlib.util.module_from_spec(spec);spec.loader.exec_module(overlay)
+        with tempfile.TemporaryDirectory() as tmp:
+            root=pathlib.Path(tmp)
+            source=str(root/"legacy.json")
+            service={"image":"fixture-coordinator","environment":{"COORDINATOR_FIREBASE_SERVICE_ACCOUNT_FILE":a.LEGACY_DEST,"COORDINATOR_FIREBASE_PROJECT":"fixture-project","OTHER":"keep"},"networks":["migration"],"volumes":[{"type":"volume","source":"data","target":"/data","volume":{"nocopy":True}},{"type":"volume","source":"artifacts","target":"/artifacts"},{"type":"bind","source":source,"target":a.LEGACY_DEST,"read_only":True}]}
+            base={"services":{d.SERVICE:service},"volumes":{"data":{},"artifacts":{}},"networks":{"migration":{"external":True}}}
+            (root/"compose.json").write_text(json.dumps(base))
+            env={"PUBLISHER_FIREBASE_PROJECT":"fixture-project","PUBLISHER_FIREBASE_BUCKET":"fixture-bucket","PUBLISHER_FIREBASE_OWNER_UID":"fixture-owner","PUBLISHER_ELP_SYNC_PROTOCOL":"3","FIREBASE_PUBLISHER_IMAGE":"ghcr.io/kuronekoli/codepilot-publisher@sha256:"+"a"*64,"COORDINATOR_PUBLISHER_TOKEN_FILE":str(root/"shared"),"PUBLISHER_FIREBASE_SERVICE_ACCOUNT_FILE":str(root/"account")}
+            (root/".env").write_text("".join(k+"="+v+"\n" for k,v in env.items()))
+            def config(*extra):
+                result=subprocess.run(["docker","compose","--project-name","fixture","--env-file",str(root/".env"),"-f",str(root/"compose.json"),*extra,"config","--format","json"],capture_output=True,text=True)
+                self.assertEqual(result.returncode,0,"Compose render failed")
+                return json.loads(result.stdout)
+            before=config()
+            template=pathlib.Path(__file__).resolve().parent.parent.joinpath("docker-compose.publisher.yml").read_text(encoding="utf-8")
+            out=root/"overlay.yml"
+            out.write_text(overlay.render(before["services"][d.SERVICE]["volumes"],source,template))
+            merged=config("-f",str(out))
+            a.p.validate(merged)
+            a.verify_delta(before,merged,source)
 class Supervisor(unittest.TestCase):
     def exercise(self,fail=False,same_image=False):
         from contextlib import ExitStack

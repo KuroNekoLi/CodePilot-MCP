@@ -1,0 +1,25 @@
+{
+  "schema_version": 1,
+  "source_revision": "5b1a6614230bc9a24f94f0998576c4e7529ce790",
+  "coordinator": {
+    "image": "ghcr.io/kuronekoli/codepilot-coordinator@sha256:73828269e96f83ccf9333c565bdbd8d5c4071a2851eccaad6c1a1acf0cf9ad76",
+    "revision": "5b1a6614230bc9a24f94f0998576c4e7529ce790",
+    "fingerprint": "4ee546c15f7f446479a2183af6b4d26dda4392ba5e40769babf27d9358c2b240",
+    "run_id": 48764282310,
+    "production_readback_verified": true
+  },
+  "publisher": {
+    "image": "ghcr.io/kuronekoli/codepilot-publisher@sha256:4d76bdb8dd8eab21db2dcb79d4907e8a5ae106cf1984f89a3b1f0d00c87ba7b6",
+    "revision": "5b1a6614230bc9a24f94f0998576c4e7529ce790",
+    "fingerprint": "ebfccd3738cbd32a5dd1bdb927a047c6b742f2d78c230d716312786466c8307c",
+    "run_id": 48764282224,
+    "candidate_artifact_id": 16511748944,
+    "production_deployed": false
+  },
+  "activation": {
+    "requires_owner_provisioning": true,
+    "sync_protocol": 3,
+    "category_snapshot": "read_only",
+    "live_publication_verified": false
+  }
+}
