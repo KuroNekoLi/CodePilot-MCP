@@ -44,7 +44,8 @@ def validate(config):
         require(not any("docker.sock" in str(v) for v in service.get("volumes",[])),"ACTIVATION_DOCKER_SOCKET_FORBIDDEN")
     for v in c.get("volumes",[]):
         source=v.get("source") if isinstance(v,dict) else v.split(":",1)[0]
-        require(source!=str(paths[ACCOUNT]),"ACTIVATION_COORDINATOR_LEGACY_CREDENTIAL")
+        destination=v.get("target") if isinstance(v,dict) else (v.split(":")+[""])[1]
+        require(source!=str(paths[ACCOUNT]) and destination!="/run/secrets/firebase-publisher.json","ACTIVATION_COORDINATOR_LEGACY_CREDENTIAL")
     return paths
 def check_files(paths):
     for p in paths.values():

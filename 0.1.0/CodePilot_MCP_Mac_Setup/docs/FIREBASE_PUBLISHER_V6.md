@@ -222,3 +222,23 @@ procedure and the verified previous image/base Compose and backup; automated
 first-activation rollback has not been established. Successful production
 publication and routine Publisher-only rollback/worker continuity still
 require live acceptance.
+
+### Legacy in-process Publisher migration (existing production)
+
+When the current Coordinator has the old bind mount at
+/run/secrets/firebase-publisher.json, the generic additive overlay cannot
+remove that mount. Use Docker Compose v2.24.4 or newer, and the pure
+volume-metadata renderer scripts/publisher-legacy-overlay.py. It accepts
+only the normalized Coordinator service volumes array on stdin and the
+explicit owner-approved legacy source path. It produces a reviewable
+overlay, without modifying the base Compose or reading any credential.
+The renderer removes the six old COORDINATOR_FIREBASE_* settings with
+!reset and replaces the volumes list with !override, preserving every
+other mount's complete metadata. The first-activation executor must be
+called with the matching --legacy-publisher-mount-source path. Without
+that explicit option a legacy mount is rejected before maintenance.
+Both normalized Compose and live mount evidence must match the exact
+removal and new read-only shared mount; unrelated services and data or
+artifact volumes cannot change. This is an owner-local migration, not
+a grant of additional CI privileges. No credential provisioning is
+implemented by the renderer.
