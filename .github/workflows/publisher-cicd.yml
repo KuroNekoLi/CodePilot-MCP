@@ -40,6 +40,8 @@ jobs:
           npx --no-install tsc -p tsconfig.publisher.json
           node --test scripts/publisher-build-fingerprint.test.mjs scripts/coordinator-build-fingerprint.test.mjs
           bash scripts/coordinator-image-release.test.sh
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg
           node --test --test-concurrency=1 dist/coordinator/maintenance.test.js dist/coordinator/store.test.js dist/coordinator/server.test.js dist/workflows/bbc-firebase-sync.test.js dist/coordinator/firebase-service-account.test.js
       - name: Compute Publisher build fingerprint
         id: fingerprint
