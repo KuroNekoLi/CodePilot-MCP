@@ -68,6 +68,23 @@ Publisher production deployment. Keep Firebase credentials mounted only in
 the Publisher container after the cutover. Do not run `docker compose down` or
 manually release maintenance to recover a failed deployment.
 
+### 2026-12-11 V6 Coordinator cutover
+
+GitHub Actions Coordinator run #89 deployed main commit
+`b1deea1760098d18eb954fc3214492e93881c95d` as immutable digest
+`sha256:5e33e0ab77f03fca05e1057680cabc22c94456a0fde2673097841dd6c4ab84f3`.
+The VPS verified readiness, recreated and started the Coordinator container,
+and reported release of the owned maintenance session. The pull plus digest
+verification took approximately 22 minutes 03 seconds; Docker reported some
+existing layers but did not record transferred bytes or an OCI manifest diff.
+
+This receipt covers the initial Coordinator cutover only. Publisher image
+`ghcr.io/kuronekoli/codepilot-publisher@sha256:56782e73ee8ac730a69e578f39ff28ecddc82de1fceddec088c2502d576ca935`
+is a GHCR candidate and has not been deployed. Production Firebase publication,
+Publisher rollback, VPS resource measurements and Publisher-scoped cutover
+remain pending. See [FIREBASE_PUBLISHER_V6.md](FIREBASE_PUBLISHER_V6.md) for
+the complete receipt and evidence limits.
+
 Local regression: npm run test:vps and python -B scripts/coordinator-production-status-test.py. The Python tests mock VPS observations; they do not connect to production.
 
 
