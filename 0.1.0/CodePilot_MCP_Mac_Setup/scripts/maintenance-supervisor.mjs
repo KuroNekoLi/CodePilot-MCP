@@ -20,7 +20,7 @@ export function journalWriter(dir){
  };
 }
 function sessionMatches(s,input){
- if(!s||s.scope_type!==input.scope.type||s.scope_id!==input.scope.id||s.deployment_id!==input.deployment_id||s.target_revision!==input.target_revision||s.previous_revision!==input.previous_revision||s.owner_type!=='ADMIN'||!s.session_id||!s.generation||!Number.isSafeInteger(s.state_version))throw Error('NATIVE_DEPLOYMENT_SESSION_MISMATCH');
+ if(!s||s.scope_type!==input.scope.type||s.scope_id!==input.scope.id||s.deployment_id!==input.deployment_id||s.target_revision!==input.target_revision||s.previous_revision!==input.previous_revision||s.owner_type!=='ADMIN'||s.operation_kind!==input.operation_kind||!s.session_id||!s.generation||!Number.isSafeInteger(s.state_version))throw Error('NATIVE_DEPLOYMENT_SESSION_MISMATCH');
  return s;
 }
 function counts(status,s){
@@ -39,9 +39,9 @@ function receipt(s,phase,observed,now){
 }
 // Caller holds an exclusive host mutex for the entire invocation. No remote
 // commands are accepted in input: adapters are fixed owner-installed code.
-export async function runOwnedDeployment({request,scope,targetRevision,previousRevision,observePrevious,install,verify,writeJournal,now=Date.now,sleep=delay,pollMs=5000,heartbeatMs=30000}){
- if(!scope||!['GLOBAL','WORKER','PUBLISHER'].includes(scope.type)||!validId.test(scope.id)||scope.type==='GLOBAL'&&scope.id!=='GLOBAL'||scope.type==='PUBLISHER'&&scope.id!=='PUBLISHER'||!sha.test(targetRevision)||!sha.test(previousRevision)||targetRevision===previousRevision)throw Error('NATIVE_DEPLOYMENT_ARGUMENTS_INVALID');
- const input={scope,operation_kind:'DEPLOY',reason_code:'NATIVE_RELEASE',deployment_id:randomUUID(),target_revision:targetRevision,previous_revision:previousRevision};
+export async function runOwnedDeployment({request,scope,targetRevision,previousRevision,observePrevious,install,verify,writeJournal,now=Date.now,sleep=delay,pollMs=5000,heartbeatMs=30000,restart=false}){
+ if(!scope||!['GLOBAL','WORKER','PUBLISHER'].includes(scope.type)||!validId.test(scope.id)||scope.type==='GLOBAL'&&scope.id!=='GLOBAL'||scope.type==='PUBLISHER'&&scope.id!=='PUBLISHER'||!sha.test(targetRevision)||!sha.test(previousRevision)||(restart?(scope.type!=='WORKER'||targetRevision!==previousRevision):targetRevision===previousRevision))throw Error('NATIVE_DEPLOYMENT_ARGUMENTS_INVALID');
+ const input={scope,operation_kind:restart?'MANUAL':'DEPLOY',reason_code:restart?'NATIVE_RUNTIME_RESTART':'NATIVE_RELEASE',deployment_id:randomUUID(),target_revision:targetRevision,previous_revision:previousRevision};
  let s, lastHeartbeat=0, pending, pulseError, timer, pendingRequest;
  const record=(state,extra={})=>writeJournal({schema_version:2,state,input,session:s??null,updated_at_ms:now(),pending_request:pendingRequest??null,...extra});
  const get=path=>request({method:'GET',path:prefix+path});
@@ -71,15 +71,22 @@ export async function runOwnedDeployment({request,scope,targetRevision,previousR
    await sleep(pollMs);
   }
   await transition('observe-drain');
-  await transition('begin-deploy',receipt(s,'INTENT',await observePrevious(),now));
+  if(!restart)await transition('begin-deploy',receipt(s,'INTENT',await observePrevious(),now));
   timer=setInterval(()=>{if(!pending&&!pulseError)pending=heartbeat().catch(e=>{pulseError=e;}).finally(()=>{pending=undefined;});},heartbeatMs);
   timer.unref?.();
   // The native installer independently rechecks the same session before switching.
   await install(s);
   const proof=await verify(s);
   await stopPulse();
-  await transition('verify-deploy',receipt(s,'VERIFIED',proof,now));
-  await transition('complete');
+  if(restart){
+   // Same immutable revision, no deployment or pin changes. Complete the
+   // manual drain only after verified native runtime readback.
+   receipt(s,'VERIFIED',proof,now);
+   await transition('complete',{kind:'NO_SIDE_EFFECTS'});
+  }else{
+   await transition('verify-deploy',receipt(s,'VERIFIED',proof,now));
+   await transition('complete');
+  }
   if(s.state!=='COMPLETED')throw Error('NATIVE_DEPLOYMENT_COMPLETION_UNVERIFIED');
   return s;
  }catch(error){

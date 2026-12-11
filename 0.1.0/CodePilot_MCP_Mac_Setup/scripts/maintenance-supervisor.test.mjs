@@ -99,3 +99,35 @@ test('definite scope conflict leaves no new session and allows a later attempt',
  assert.equal(j.state,'NOT_STARTED');assert.equal(j.pending_request,null);assert.equal(effectiveSession(f.db,'mac').session_id,existing.session_id);
  assert.doesNotThrow(()=>journalWriter(f.root));
 });
+
+import {readWorkerRestartJournal,assertWorkerRestart} from './worker-native-deployment.mjs';
+test('same-release restart drains only the worker scope and never changes release pins',async t=>{
+ const f=fixture(t);let installed=false;
+ createJobs(f.db,flow,[{job_key:'restart-a',title:'Restart A'},{job_key:'restart-b',title:'Restart B'}]);
+ const s=await superviseWorkerRelease({...f,configDir:f.root,root:f.root,previousRevision:previous,targetRevision:previous,restart:true,observePrevious:prev,
+  install:async session=>{
+   installed=true;assert.equal(session.state,'DRAINED');assert.equal(session.operation_kind,'MANUAL');
+   const j=readWorkerRestartJournal(f.root);
+   assertWorkerRestart(f.readCentral(),j.session,previous);
+   assert.throws(()=>assertWorkerRestart(f.readCentral(),j.session,target),/RESTART_UNVERIFIED/);
+   assert.throws(()=>claimNextJob(f.db,'alias',flow,30000),/MAINTENANCE_DRAINING/);
+   assert.ok(claimNextJob(f.db,'win',flow,30000));
+  },observeTarget:()=>({revision:previous,lock_held:true,health_ready:true})
+ });
+ assert.equal(installed,true);assert.equal(s.state,'COMPLETED');assert.equal(s.target_revision,s.previous_revision);
+ assert.equal(effectiveSession(f.db,'mac'),undefined);
+});
+test('same-release restart failure retains recovery barrier and does not reopen admission',async t=>{
+ const f=fixture(t);
+ await assert.rejects(superviseWorkerRelease({...f,configDir:f.root,root:f.root,previousRevision:previous,targetRevision:previous,restart:true,observePrevious:prev,
+  install:async session=>{assertWorkerRestart(f.readCentral(),session,previous);throw Error('TEST_RESTART_FAILED');},
+  observeTarget:()=>({revision:previous,lock_held:true,health_ready:true})
+ }),/TEST_RESTART_FAILED/);
+ assert.equal(effectiveSession(f.db,'mac').state,'RECOVERY_REQUIRED');
+ assert.equal(effectiveSession(f.db,'win'),undefined);
+});
+test('restart mode rejects different revision or global scope',async t=>{
+ const f=fixture(t),base={request:f.request,scope,targetRevision:previous,previousRevision:previous,restart:true,observePrevious:prev,install:()=>assert.fail('no install'),verify:verified,writeJournal:journalWriter(f.root)};
+ await assert.rejects(runOwnedDeployment({...base,targetRevision:target}),/ARGUMENTS_INVALID/);
+ await assert.rejects(runOwnedDeployment({...base,scope:{type:'GLOBAL',id:'GLOBAL'}}),/ARGUMENTS_INVALID/);
+});

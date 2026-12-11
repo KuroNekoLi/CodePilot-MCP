@@ -33,7 +33,7 @@ export function windowsSchedule(node,script,sid,start,host,launcher){
  if(!/^S-1-(?:\d+-)+\d+$/.test(sid)||!/^[0-9T:.-]+Z$/.test(start)||script.includes('"'))throw Error('AUTO_UPDATE_SCHEDULE_IDENTITY_INVALID');
  return `<?xml version="1.0" encoding="UTF-16"?>
 <Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
-<Triggers><TimeTrigger><Repetition><Interval>PT1M</Interval><StopAtDurationEnd>false</StopAtDurationEnd></Repetition><StartBoundary>${start}</StartBoundary><Enabled>true</Enabled></TimeTrigger></Triggers>
+<Triggers><TimeTrigger><Repetition><Interval>PT1M</Interval><StopAtDurationEnd>false</StopAtDurationEnd></Repetition><StartBoundary>${start}</StartBoundary><Enabled>true</Enabled></TimeTrigger><LogonTrigger><Enabled>true</Enabled><UserId>${xml(sid)}</UserId></LogonTrigger></Triggers>
 <Principals><Principal id="Owner"><UserId>${sid}</UserId><LogonType>InteractiveToken</LogonType><RunLevel>LeastPrivilege</RunLevel></Principal></Principals>
 <Settings><MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy><DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries><StopIfGoingOnBatteries>false</StopIfGoingOnBatteries><StartWhenAvailable>true</StartWhenAvailable><ExecutionTimeLimit>PT45M</ExecutionTimeLimit><Enabled>true</Enabled></Settings>
 <Actions Context="Owner"><Exec><Command>${xml(host)}</Command><Arguments>${xml('//B //NoLogo "'+launcher+'" "'+node+'" "'+script+'"')}</Arguments></Exec></Actions>
@@ -50,7 +50,7 @@ function ps(command){
 }
 function psLiteral(value){return "'"+String(value).replace(/'/g,"''")+"'";}
 function taskInfo(){
- return JSON.parse(ps('$t=Get-ScheduledTask -TaskName '+psLiteral(WINDOWS_TASK)+' -TaskPath "\\"; $u=$t.Principal.UserId; if($u -notmatch "^S-1-"){ $u=([System.Security.Principal.NTAccount]$u).Translate([System.Security.Principal.SecurityIdentifier]).Value }; [pscustomobject]@{state=$t.State.ToString();sid=$u;logon=$t.Principal.LogonType.ToString();level=$t.Principal.RunLevel.ToString();multiple=$t.Settings.MultipleInstances.ToString();actions=@($t.Actions|Select-Object Execute,Arguments);intervals=@($t.Triggers|ForEach-Object {$_.Repetition.Interval})}|ConvertTo-Json -Compress -Depth 4'));
+ return JSON.parse(ps('$t=Get-ScheduledTask -TaskName '+psLiteral(WINDOWS_TASK)+' -TaskPath "\\"; $u=$t.Principal.UserId; if($u -notmatch "^S-1-"){ $u=([System.Security.Principal.NTAccount]$u).Translate([System.Security.Principal.SecurityIdentifier]).Value }; [pscustomobject]@{state=$t.State.ToString();sid=$u;logon=$t.Principal.LogonType.ToString();level=$t.Principal.RunLevel.ToString();multiple=$t.Settings.MultipleInstances.ToString();actions=@($t.Actions|Select-Object Execute,Arguments);intervals=@($t.Triggers|ForEach-Object {$_.Repetition.Interval});triggers=@($t.Triggers|ForEach-Object {$x=$_;$v=$x.UserId;if($v -and $v -notmatch "^S-1-"){$v=([System.Security.Principal.NTAccount]$v).Translate([System.Security.Principal.SecurityIdentifier]).Value};[pscustomobject]@{type=$x.CimClass.CimClassName;enabled=$x.Enabled;interval=$x.Repetition.Interval;user=$v}})}|ConvertTo-Json -Compress -Depth 4'));
 }
 export function validateRepairTask(task,{sid,executable,args,disabled=false}){
  const action=task.actions?.[0];
@@ -102,7 +102,7 @@ async function repairWindows({dir,root,script,launcher,schedule,pin,request,allo
  writeFileSync(join(backup,'registered-task.xml'),exportXml(),{flag:'wx'});
  if(legacy)renameSync(join(dir,'automatic-runtime-update.lock'),join(backup,'legacy-lock'));
  const temp=script+'.'+randomUUID();
- copyFileSync(join(root,'scripts','runtime-auto-update.mjs'),temp,constants.COPYFILE_EXCL);
+ copyFileSync(join(root,'scripts','runtime-supervisor-bootstrap.mjs'),temp,constants.COPYFILE_EXCL);
  renameSync(temp,script);
  copyFileSync(join(root,'scripts','runtime-auto-update-launcher.vbs'),launcher,constants.COPYFILE_EXCL);
  ps('$a=New-ScheduledTaskAction -Execute '+psLiteral(host)+' -Argument '+psLiteral(newArgs)+'; Set-ScheduledTask'+task+' -Action $a | Out-Null');
@@ -114,11 +114,85 @@ async function repairWindows({dir,root,script,launcher,schedule,pin,request,allo
  }catch(e){ps('Disable-ScheduledTask'+task+' | Out-Null');throw e;}
  console.log(JSON.stringify({state:'REPAIRED',revision:pin.commit,interval_seconds:60,legacy_lock_archived:legacy,scope:'current_os_user'}));
 }
+
+// Migrate the already installed silent V2 task in-place, with an exact owner
+// identity and action match. The stable scheduled filename does not change.
+async function migrateWindowsV3({dir,root,script,launcher,schedule,pin,request}){
+ const sid=ps('[System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value');
+ const host=join(process.env.SystemRoot||process.env.WINDIR||'C:/Windows','System32','wscript.exe');
+ const node=process.execPath,args='//B //NoLogo "'+launcher+'" "'+node+'" "'+script+'"';
+ const task=' -TaskName '+psLiteral(WINDOWS_TASK)+' -TaskPath "\\"';
+ const source=join(root,'scripts','runtime-supervisor-bootstrap.mjs');
+ const exportXml=()=>Buffer.concat([Buffer.from([255,254]),Buffer.from(ps('Export-ScheduledTask'+task),'utf16le')]);
+ const plan=windowsSchedule(node,script,sid,new Date(Date.now()+120000).toISOString(),host,launcher);
+ for(const p of [script,launcher,schedule,source]){
+  const st=lstatSync(p);
+  if(!st.isFile()||st.isSymbolicLink())throw Error('AUTO_UPDATE_EXISTING_INSTALL_REVIEW_REQUIRED');
+ }
+ if(!readFileSync(join(root,'scripts','runtime-auto-update.mjs'),'utf8').includes('export const SUPERVISOR_BOOTSTRAP_PROTOCOL=1;'))throw Error('AUTO_UPDATE_SUPERVISOR_PROTOCOL_UNSUPPORTED');
+ if(readFileSync(launcher,'utf8')!==readFileSync(join(root,'scripts','runtime-auto-update-launcher.vbs'),'utf8'))throw Error('AUTO_UPDATE_EXISTING_INSTALL_REVIEW_REQUIRED');
+ validateRepairTask(taskInfo(),{sid,executable:host,args});
+ assertNoUpdaterProcesses();assertNoRecovery(dir);
+ if(existsSync(join(dir,'automatic-runtime-update.lock')))throw Error('AUTO_UPDATE_SUPERVISOR_ALREADY_ACTIVE');
+ const backup=join(dir,'supervisor-v3-migration-'+randomUUID());
+ mkdirSync(backup,{mode:0o700});
+ const oldScript=join(backup,'runtime-auto-update.mjs'),oldSchedule=join(backup,'schedule.xml'),oldTask=join(backup,'registered-task.xml'),newTask=join(backup,'v3-task.xml');
+ copyFileSync(script,oldScript,constants.COPYFILE_EXCL);
+ copyFileSync(schedule,oldSchedule,constants.COPYFILE_EXCL);
+ writeFileSync(oldTask,exportXml(),{flag:'wx'});
+ writeFileSync(newTask,Buffer.concat([Buffer.from([255,254]),Buffer.from(plan,'utf16le')]),{flag:'wx'});
+ let disabled=false,changed=false;
+ const replace=(from,to)=>{const temp=to+'.'+randomUUID();copyFileSync(from,temp,constants.COPYFILE_EXCL);renameSync(temp,to);};
+ try{
+  ps('Disable-ScheduledTask'+task+' | Out-Null');disabled=true;
+  validateRepairTask(taskInfo(),{sid,executable:host,args,disabled:true});
+  assertNoUpdaterProcesses();assertNoRecovery(dir);
+  if(existsSync(join(dir,'automatic-runtime-update.lock')))throw Error('AUTO_UPDATE_SUPERVISOR_ALREADY_ACTIVE');
+  const central=await request({method:'GET',path:'/api/v2/maintenance/status'});
+  if(central?.maintenance_protocol!==2||central.global?.admission!=='OPEN'||fetchApproval()!==pin.commit||readAutoPin(dir).commit!==pin.commit)throw Error('AUTO_UPDATE_CUTOVER_INCOMPLETE');
+  validateRepairTask(taskInfo(),{sid,executable:host,args,disabled:true});
+  assertNoUpdaterProcesses();assertNoRecovery(dir);
+  if(existsSync(join(dir,'automatic-runtime-update.lock')))throw Error('AUTO_UPDATE_SUPERVISOR_ALREADY_ACTIVE');
+  changed=true;
+  replace(source,script);
+  // Register the replacement disabled, so it cannot race the file migration.
+  ps('$xml=[IO.File]::ReadAllText('+psLiteral(newTask)+').Replace("<Enabled>true</Enabled></Settings>","<Enabled>false</Enabled></Settings>"); Register-ScheduledTask'+task+' -Xml $xml -Force | Out-Null');
+  const observed=taskInfo();
+  validateV3Task(observed,{sid,executable:host,args,disabled:true});
+  if(readFileSync(script,'utf8')!==readFileSync(source,'utf8'))throw Error('AUTO_UPDATE_BOOTSTRAP_COPY_UNVERIFIED');
+  ps('Enable-ScheduledTask'+task+' | Out-Null');disabled=false;
+  // A login/interval trigger may already have started the new task.
+  validateV3Task(taskInfo(),{sid,executable:host,args,allowRunning:true});
+  const temp=schedule+'.'+randomUUID();writeFileSync(temp,exportXml(),{flag:'wx'});renameSync(temp,schedule);
+  console.log(JSON.stringify({state:'MIGRATED_V3',revision:pin.commit,interval_seconds:60,backup}));
+ }catch(e){
+  if(changed){
+   // Do not restore files beneath an executing supervisor.
+   if(!disabled||taskInfo().state!=='Disabled')throw Error('AUTO_UPDATE_MIGRATION_REVIEW_REQUIRED');
+   assertNoUpdaterProcesses();assertNoRecovery(dir);
+   if(existsSync(join(dir,'automatic-runtime-update.lock')))throw Error('AUTO_UPDATE_MIGRATION_REVIEW_REQUIRED');
+   replace(oldScript,script);replace(oldSchedule,schedule);
+   ps('$xml=[IO.File]::ReadAllText('+psLiteral(oldTask)+'); Register-ScheduledTask'+task+' -Xml $xml -Force | Out-Null');
+   disabled=false;
+  }
+  if(disabled)ps('Enable-ScheduledTask'+task+' | Out-Null');
+  throw e;
+ }
+}
+export function validateV3Task(task,{sid,executable,args,disabled=false,allowRunning=false}){
+ const action=task.actions?.[0];
+ const triggers=task.triggers;
+ if(task.sid!==sid||task.logon!=='Interactive'||task.level!=='Limited'||task.multiple!=='IgnoreNew'||task.actions?.length!==1||String(action?.Execute).toLowerCase()!==executable.toLowerCase()||action?.Arguments!==args||
+  !Array.isArray(triggers)||triggers.length!==2||triggers.filter(t=>t.type==='MSFT_TaskTimeTrigger'&&t.enabled===true&&t.interval==='PT1M').length!==1||triggers.filter(t=>t.type==='MSFT_TaskLogonTrigger'&&t.enabled===true&&t.user===sid).length!==1)throw Error('AUTO_UPDATE_V3_TASK_REVIEW_REQUIRED');
+ if(disabled?task.state!=='Disabled':task.state!=='Ready'&&!(allowRunning&&task.state==='Running'))throw Error('AUTO_UPDATE_TASK_NOT_QUIESCENT');
+}
+
 async function main(){
  if(!['win32','darwin'].includes(process.platform)||!process.stdin.isTTY||!process.stdout.isTTY)throw Error('AUTO_UPDATE_REQUIRES_INDEPENDENT_OWNER_TERMINAL');
  const args=process.argv.slice(2);
+ const migrate=process.platform==='win32'&&args.length===1&&args[0]==='--migrate-windows-v3';
  const repair=process.platform==='win32'&&args[0]==='--repair-windows'&&(args.length===1||args.length===2&&args[1]==='--recover-legacy-lock');
- if(!repair&&(args.length!==5||args[0]!=='--install'||args[1]!=='--ssh-target'||args[3]!=='--ssh-identity'||!(/^[a-z_][a-z0-9_-]*@[A-Za-z0-9][A-Za-z0-9.-]*$/).test(args[2])||!isAbsolute(args[4])||!existsSync(args[4])))throw Error('AUTO_UPDATE_INSTALL_ARGUMENTS_INVALID');
+ if(!repair&&!migrate&&(args.length!==5||args[0]!=='--install'||args[1]!=='--ssh-target'||args[3]!=='--ssh-identity'||!(/^[a-z_][a-z0-9_-]*@[A-Za-z0-9][A-Za-z0-9.-]*$/).test(args[2])||!isAbsolute(args[4])||!existsSync(args[4])))throw Error('AUTO_UPDATE_INSTALL_ARGUMENTS_INVALID');
  const paths=platformPaths(),dir=paths.configDir,pin=readAutoPin(dir),root=realpathSync(fileURLToPath(new URL('..',import.meta.url)));
  ensureRoot(root,pin.commit);
  if(fetchApproval()!==pin.commit)throw Error('AUTO_UPDATE_CURRENT_RELEASE_NOT_APPROVED');
@@ -126,7 +200,7 @@ async function main(){
  const config=loadConfig(paths),alias=config.alias||paths.alias,tunnel=findTunnel(config);
  const status=JSON.parse(run(tunnel,['runtimes','status',alias,'--json'],{capture:true,timeout:15000}));
  if(!releaseTargetMatches(status,config.tunnelId,alias,mcpCommand(process.execPath,join(root,'scripts','codepilot.mjs'))))throw Error('AUTO_UPDATE_RUNTIME_NOT_VERIFIED');
- const owner=repair?readAutoConfig(dir):{schema:1,enabled:true,ssh_target:args[2],ssh_identity:args[4]};
+ const owner=repair||migrate?readAutoConfig(dir):{schema:1,enabled:true,ssh_target:args[2],ssh_identity:args[4]};
  const request=ownerAdminRequest({CODEPILOT_RELEASE_DRAIN_SSH_TARGET:owner.ssh_target,CODEPILOT_RELEASE_DRAIN_SSH_IDENTITY:owner.ssh_identity});
  const central=await request({method:'GET',path:'/api/v2/maintenance/status'});
  if(central?.maintenance_protocol!==2||central.global?.admission!=='OPEN')throw Error('AUTO_UPDATE_CUTOVER_INCOMPLETE');
@@ -134,6 +208,7 @@ async function main(){
  const launcher=join(dir,'runtime-auto-update-launcher.vbs');
  const schedule=process.platform==='darwin'?join(homedir(),'Library','LaunchAgents',MAC_LABEL+'.plist'):join(dir,WINDOWS_TASK+'.xml');
  if(repair)return repairWindows({dir,root,script,launcher,schedule,pin,request,allowLegacy:args[1]==='--recover-legacy-lock'});
+ if(migrate)return migrateWindowsV3({dir,root,script,launcher,schedule,pin,request});
  if([configFile,script,schedule,...(process.platform==='win32'?[launcher]:[])].some(existsSync))throw Error('AUTO_UPDATE_EXISTING_INSTALL_REVIEW_REQUIRED');
  let data;
  if(process.platform==='darwin'){
@@ -147,8 +222,8 @@ async function main(){
   data=windowsSchedule(process.execPath,script,sid,new Date(Date.now()+120000).toISOString(),host,launcher);
  }
  mkdirSync(dir,{recursive:true,mode:0o700});mkdirSync(resolve(schedule,'..'),{recursive:true,mode:0o700});
- copyFileSync(join(root,'scripts','runtime-auto-update.mjs'),script,constants.COPYFILE_EXCL);
- if(process.platform==='darwin')chmodSync(script,0o600);
+ copyFileSync(join(root,'scripts',process.platform==='win32'?'runtime-supervisor-bootstrap.mjs':'runtime-auto-update.mjs'),script,constants.COPYFILE_EXCL);
+ if(process.platform==='darwin'){chmodSync(script,0o600);copyFileSync(join(root,'scripts','runtime-supervisor-state.mjs'),join(dir,'runtime-supervisor-state.mjs'),constants.COPYFILE_EXCL);}
  else copyFileSync(join(root,'scripts','runtime-auto-update-launcher.vbs'),launcher,constants.COPYFILE_EXCL);
  writeFileSync(configFile,JSON.stringify(owner,null,2)+'\n',{flag:'wx',mode:0o600});
  writeFileSync(schedule,process.platform==='darwin'?data:Buffer.concat([Buffer.from([255,254]),Buffer.from(data,'utf16le')]),{flag:'wx',mode:0o600});

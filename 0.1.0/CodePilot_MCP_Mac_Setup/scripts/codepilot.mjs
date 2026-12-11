@@ -1,6 +1,7 @@
-import { verifyAutoInvocation, saveAutoPin } from "./runtime-auto-update.mjs";
+import {readSupervisorState,writeSupervisorState,setDesired} from './runtime-supervisor-state.mjs';
+import { verifyAutoInvocation, saveAutoPin, acquireSupervisorLock, readAutoPin, assertNoRecovery, readAutoConfig, ensureRoot } from "./runtime-auto-update.mjs";
 import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
-import { readWorkerJournal, superviseWorkerRelease, runInstaller, updateWindowsPin, superviseCutoverWorker, ownerAdminRequest } from './worker-native-deployment.mjs';
+import { readWorkerJournal, readWorkerRestartJournal, superviseWorkerRelease, runInstaller, updateWindowsPin, superviseCutoverWorker, ownerAdminRequest } from './worker-native-deployment.mjs';
 import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, resolve, win32, posix } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -256,7 +257,7 @@ export function connectRuntime(config, { tunnel, npm, root = projectRoot, env = 
     delete coordinatorEnv.POSTMAN_API_KEY;
     if (v2Lifecycle) {
       assertKnownStatus(status);
-      if (v2Lifecycle.cutoverStopped ? status.process_running!==false : !releaseTargetMatches(status, config.tunnelId, alias, v2Lifecycle.previousTarget)) throw Error('NATIVE_DEPLOYMENT_PREVIOUS_TARGET_UNVERIFIED');
+      if (v2Lifecycle.cutoverStopped ? status.process_running!==false : v2Lifecycle.restartSameTarget ? !(status.process_running===true&&status.alias===alias&&status.tunnel_id===config.tunnelId&&status.process?.target_kind==='command'&&status.process.target_value===v2Lifecycle.previousTarget) : !releaseTargetMatches(status, config.tunnelId, alias, v2Lifecycle.previousTarget)) throw Error('NATIVE_DEPLOYMENT_PREVIOUS_TARGET_UNVERIFIED');
       v2Lifecycle.assertBeforeSwitch(coordinatorEnv);
       if(process.platform==='darwin'){
         cleanupLegacyReleaseJobs({home:homedir(),uid:process.getuid()});
@@ -367,6 +368,50 @@ export async function main(args = process.argv.slice(2)) {
     console.log(JSON.stringify({global_maintenance_released:false,evidence}));
     return;
   }
+  if(action==='restart-v3-auto'||action==='restart-v3-install'){
+    if(process.platform!=='win32'||rest.length!==2||rest[0]!=='--previous-root'||!isAbsolute(rest[1]))throw Error('NATIVE_RESTART_ARGUMENTS_INVALID');
+    const config=loadConfig(paths),root=realpathSync(projectRoot);
+    if(realpathSync(rest[1])!==root)throw Error('NATIVE_RESTART_ROOT_MISMATCH');
+    const revision=readAutoPin(paths.configDir).commit;
+    ensureRoot(root,revision);
+    const pin=JSON.parse(readFileSync(join(paths.configDir,'approved-windows-release.json'),'utf8'));
+    if(pin.commit!==revision||pin.release!==revision.slice(0,7)||!existsSync(join(root,'dist','index.js')))throw Error('NATIVE_RESTART_PIN_MISMATCH');
+    const owner=JSON.parse(readFileSync(join(paths.configDir,'automatic-runtime-update.lock','owner.json'),'utf8'));
+    if(owner.phase!=='MUTATING'||owner.schema!==1)throw Error('NATIVE_RESTART_SUPERVISOR_LOCK_REQUIRED');
+    const tunnel=findTunnel(config),npm=findNpm(),alias=config.alias||paths.alias;
+    const target=mcpCommand(process.execPath,join(root,'scripts','codepilot.mjs'));
+    const guard=join(root,'scripts','worker-deployment-guard.mjs');
+    const workerEnv=runtimeEnvironment(config);
+    const status=()=>JSON.parse(run(tunnel,['runtimes','status',alias,'--json'],{capture:true,timeout:15000}));
+    const owned=v=>v?.process_running===true&&v.alias===alias&&v.tunnel_id===config.tunnelId&&v.process?.target_kind==='command'&&v.process.target_value===target;
+    const verifyGuard=()=>run(process.execPath,[guard,'restart',paths.configDir,revision],{capture:true,timeout:25000,env:workerEnv});
+    if(action==='restart-v3-install'){
+      const j=readWorkerRestartJournal(paths.configDir);
+      if(j.session.target_revision!==revision)throw Error('NATIVE_RESTART_PIN_MISMATCH');
+      verifyGuard();
+      const current=status();
+      if(!owned(current))throw Error('NATIVE_RESTART_TARGET_UNVERIFIED');
+      if(releaseTargetMatches(current,config.tunnelId,alias,target))return;
+      writeFileSync(join(paths.configDir,'restart-'+j.session.deployment_id+'.receipt'),JSON.stringify({session_id:j.session.session_id,generation:j.session.generation,revision}),{flag:'wx',mode:0o600});
+      return connectRuntime(config,{tunnel,npm,root,v2Lifecycle:{restartSameTarget:true,previousTarget:target,assertBeforeSwitch:verifyGuard}});
+    }
+    assertNoRecovery(paths.configDir);
+    const c=readAutoConfig(paths.configDir);
+    if(process.env.CODEPILOT_RELEASE_DRAIN_SSH_TARGET!==c.ssh_target||process.env.CODEPILOT_RELEASE_DRAIN_SSH_IDENTITY!==c.ssh_identity)throw Error('NATIVE_RESTART_OWNER_CONFIG_MISMATCH');
+    const initial=status();
+    if(!owned(initial))throw Error('NATIVE_RESTART_TARGET_UNVERIFIED');
+    if(releaseTargetMatches(initial,config.tunnelId,alias,target))return;
+    const installEnv={...process.env};
+    delete installEnv.CODEPILOT_RELEASE_DRAIN_SSH_TARGET;delete installEnv.CODEPILOT_RELEASE_DRAIN_SSH_IDENTITY;
+    const s=await superviseWorkerRelease({configDir:paths.configDir,root,previousRevision:revision,targetRevision:revision,restart:true,
+      readCentral:()=>JSON.parse(run(process.execPath,[guard,'status'],{capture:true,timeout:25000,env:workerEnv})),
+      observePrevious:()=>({revision:owned(status())?revision:null,lock_held:true}),
+      install:()=>runInstaller(join(root,'scripts','codepilot.mjs'),root,installEnv,'restart-v3-install'),
+      observeTarget:()=>({revision:releaseTargetMatches(status(),config.tunnelId,alias,target)&&readAutoPin(paths.configDir).commit===revision?revision:null,lock_held:true,health_ready:true})
+    });
+    console.log(JSON.stringify({state:s.state,session_id:s.session_id,target_revision:revision}));
+    return;
+  }
   if (action === 'update-v2' || action === 'update-v2-install' || action === 'update-v2-auto') {
     if (!['darwin','win32'].includes(process.platform) || rest.length!==2 || rest[0]!=='--previous-root' || !isAbsolute(rest[1])) throw Error('Usage: update-v2 --previous-root ABSOLUTE_IMMUTABLE_RELEASE_PATH');
     const config=loadConfig(paths), root=realpathSync(projectRoot), previousRoot=realpathSync(rest[1]);
@@ -450,6 +495,15 @@ export async function main(args = process.argv.slice(2)) {
     return run(process.execPath, [join(projectRoot, 'dist', action === 'start' ? 'index.js' : 'cli.js'), ...rest], { env });
   }
   const tunnel = findTunnel(config);
+  if(action==='stop'&&process.platform==='win32'&&existsSync(join(paths.configDir,'automatic-runtime-update.json'))){
+    const lock=acquireSupervisorLock(paths.configDir);
+    try{
+      assertNoRecovery(paths.configDir);
+      const pin=readAutoPin(paths.configDir);
+      writeSupervisorState(paths.configDir,setDesired(readSupervisorState(paths.configDir,pin.commit),'PAUSED'));
+      return withReleaseLock(paths.configDir,()=>run(tunnel,['runtimes','stop',config.alias||paths.alias]));
+    }finally{lock.release();}
+  }
   if (action === 'status' || action === 'stop') return run(tunnel, ['runtimes', action, config.alias || paths.alias, ...(action === 'status' ? ['--json'] : [])]);
   if (action === 'update' && (env.BBC_WORKFLOW_COORDINATOR_URL || env.BBC_WORKFLOW_REQUIRE_COORDINATOR === '1')) throw Error('UPDATE_REQUIRED_USE_NATIVE_V2');
   if (process.platform === 'darwin' && action === 'update') {

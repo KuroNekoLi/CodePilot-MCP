@@ -1,12 +1,13 @@
 import { remoteConfig, listRemote } from '../dist/coordinator/bbc-client.js';
-import { readWorkerJournal, assertWorkerDeployment, assertCutoverWorker } from './worker-native-deployment.mjs';
+import { readWorkerJournal, assertWorkerDeployment, assertCutoverWorker,readWorkerRestartJournal,assertWorkerRestart } from './worker-native-deployment.mjs';
 const [action,configDir,target,...rest]=process.argv.slice(2);
-if(!['status','verify','cutover'].includes(action)||(action==='cutover'?rest.length!==1:rest.length!==0))throw Error('NATIVE_WORKER_GUARD_ARGUMENTS_INVALID');
+if(!['status','verify','cutover','restart'].includes(action)||(action==='cutover'?rest.length!==1:rest.length!==0))throw Error('NATIVE_WORKER_GUARD_ARGUMENTS_INVALID');
 const cfg=remoteConfig();
 if(!cfg)throw Error('NATIVE_WORKER_COORDINATOR_REQUIRED');
 const result=await listRemote(cfg,1);
 const status=result.maintenance_control;
 if(status?.maintenance_protocol!==2)throw Error('NATIVE_MAINTENANCE_PROTOCOL_REQUIRED');
 if(action==='verify')assertWorkerDeployment(status,readWorkerJournal(configDir).session,target);
+if(action==='restart')assertWorkerRestart(status,readWorkerRestartJournal(configDir).session,target);
 if(action==='cutover')assertCutoverWorker(status,configDir,target,rest[0]);
 process.stdout.write(JSON.stringify(status)+'\n');
