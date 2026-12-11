@@ -377,10 +377,10 @@ test("completion adapters: actual Kit, media decode, Dart native and local prefl
   }
   db.close();
   const row=(field:string,id:string,value:string)=>({name:"projects/demo-test/databases/(default)/documents/users/"+uid+"/libraryChanges/"+field+"_"+id,fields:{ownerId:{stringValue:uid},field:{stringValue:field},entityId:{stringValue:id},value:{stringValue:value}}});
-  const firestore=createServer((req,res)=>{if(req.method!=="POST"||!req.url?.endsWith("/users/"+uid+":runQuery")){res.writeHead(405).end();return;}req.resume();req.on("end",()=>res.writeHead(200,{"content-type":"application/json"}).end(JSON.stringify([row("folderName","root","英文學習"),row("folderName","cat","科技與人工智慧"),row("folderParent","cat","root")].map(document=>({document})))));});
+  const firestore=createServer((req,res)=>{if(req.method==="GET"&&req.url==="/api/v1/categories"){res.writeHead(200,{"content-type":"application/json"}).end(JSON.stringify({root:"英文學習",categories:["科技與人工智慧"],taxonomy_hash:"a".repeat(64),aliases:{}}));return;}if(req.method!=="POST"||!req.url?.endsWith("/users/"+uid+":runQuery")){res.writeHead(405).end();return;}req.resume();req.on("end",()=>res.writeHead(200,{"content-type":"application/json"}).end(JSON.stringify([row("folderName","root","英文學習"),row("folderName","cat","科技與人工智慧"),row("folderParent","cat","root")].map(document=>({document})))));});
   const firebaseBase=await listen(firestore);
   const native={bundle:bundle!,python:python!,dart:dart!,wrapper:wrapper!,manifestSha256:createHash("sha256").update(readFileSync(join(bundle!,"native-manifest.json"))).digest("hex")};
-  const coordinator=createCoordinatorServer({databasePath:dbPath,artifactDirectory:artifacts,adminToken:random(),museNativeValidator:native,firebasePublisher:{target:{project:"demo-test",bucket:"demo-test.appspot.com",uid,firestoreBase:firebaseBase,storageBase:"http://127.0.0.1:1/"},publisherId:"fixture",credentialProvider:()=>"test-only"}});
+  const coordinator=createCoordinatorServer({databasePath:dbPath,artifactDirectory:artifacts,adminToken:random(),museNativeValidator:native,publisherTarget:{project:"demo-test",bucket:"demo-test.appspot.com",uid},publisherToken:"p".repeat(48),publisherBaseUrl:firebaseBase});
   const upstream=await listen(coordinator);
   const gateway=createMuseGateway({coordinatorBase:upstream,workerId,workerCredential:credential,clientKeySha256:hash(key),allowedHost:host,enableLeaseWrites:true,enablePipelineTools:true,enableExecution:true,enableCompletion:true,enableNativeValidation:true});
   const base=await listen(gateway);

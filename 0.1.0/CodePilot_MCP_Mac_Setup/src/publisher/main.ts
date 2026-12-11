@@ -1,0 +1,108 @@
+import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
+import { createWriteStream, lstatSync, mkdirSync, readFileSync, rmSync } from "node:fs";
+import { createServer } from "node:http";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { Readable, Transform } from "node:stream";
+import { pipeline } from "node:stream/promises";
+import { createFirebaseServiceAccountTokenProvider } from "../coordinator/firebase-service-account.js";
+import { listBbcCategoryTaxonomy, publishBbcArtifacts, type BbcPublicationJob } from "../workflows/bbc-firebase-sync.js";
+import type { BbcFirebaseTarget } from "./contract.js";
+
+type WorkPackage={
+ publication:{publication_id:string;job_id:string;manifest_hash:string;publication_generation:number;execution_attempt:number;state:string;reconciliation_required:boolean};
+ job:{job_id:string;job_key:string;video_id:string;title:string;category:string|null;checkpoint:Record<string,unknown>};
+ target:BbcFirebaseTarget&{material_id:string};
+ quality_receipt:{receipt_id:string;receipt_sha256:string;payload:Record<string,unknown>};
+ artifacts:{media:{sha256:string;size_bytes:number};subtitle:{sha256:string;size_bytes:number};learning_content:{sha256:string;size_bytes:number}};
+};
+const coordinatorUrl=(process.env.WORKFLOW_COORDINATOR_URL??"").replace(/\/$/,"");
+const tokenInline=process.env.WORKFLOW_COORDINATOR_PUBLISHER_TOKEN;
+const tokenFile=process.env.WORKFLOW_COORDINATOR_PUBLISHER_TOKEN_FILE;
+if(tokenInline&&tokenFile)throw Error("FIREBASE_PUBLISHER_TOKEN_CONFIG_CONFLICT");
+const publisherToken=(tokenFile?readFileSync(resolve(tokenFile),"utf8").trim():tokenInline)??"";
+const serviceAccountFile=process.env.PUBLISHER_FIREBASE_SERVICE_ACCOUNT_FILE;
+const target:BbcFirebaseTarget={project:process.env.PUBLISHER_FIREBASE_PROJECT??"",bucket:process.env.PUBLISHER_FIREBASE_BUCKET??"",uid:process.env.PUBLISHER_FIREBASE_OWNER_UID??"",
+ ...(process.env.PUBLISHER_FIREBASE_FIRESTORE_BASE?{firestoreBase:process.env.PUBLISHER_FIREBASE_FIRESTORE_BASE}:{}),
+ ...(process.env.PUBLISHER_FIREBASE_STORAGE_BASE?{storageBase:process.env.PUBLISHER_FIREBASE_STORAGE_BASE}:{}),
+ ...(process.env.PUBLISHER_FIREBASE_STORAGE_API_BASE?{storageApiBase:process.env.PUBLISHER_FIREBASE_STORAGE_API_BASE}:{}),
+ ...(process.env.PUBLISHER_FIREBASE_STORAGE_UPLOAD_BASE?{storageUploadBase:process.env.PUBLISHER_FIREBASE_STORAGE_UPLOAD_BASE}:{})};
+const protocolRaw=process.env.PUBLISHER_ELP_SYNC_PROTOCOL??"2";
+if(!coordinatorUrl||!publisherToken||publisherToken.length<32||!serviceAccountFile||![target.project,target.bucket,target.uid].every(Boolean)||!(["2","3"].includes(protocolRaw)))throw Error("FIREBASE_PUBLISHER_CONFIGURATION_INVALID");
+const catalogProtocol:2|3=protocolRaw==="3"?3:2;
+const credentialPath=resolve(serviceAccountFile);
+const credentialProvider=createFirebaseServiceAccountTokenProvider({credentialFile:credentialPath,expectedProject:target.project});
+const root=resolve(process.env.WORKFLOW_PUBLISHER_TMP_DIR??join(tmpdir(),"workflow-publisher"));mkdirSync(root,{recursive:true,mode:0o700});
+const owner=`publisher-${process.env.HOSTNAME??"service"}-${process.pid}-${randomUUID()}`;
+const bytesLimit=Number(process.env.PUBLISHER_MAX_ARTIFACT_BYTES??268_435_456);
+if(!Number.isSafeInteger(bytesLimit)||bytesLimit<1||bytesLimit>536_870_912)throw Error("FIREBASE_PUBLISHER_ARTIFACT_LIMIT_INVALID");
+const endpoint=(path:string)=>new URL(path,coordinatorUrl).toString();
+async function jsonRequest<T>(path:string,init:RequestInit={},timeoutMs=30_000):Promise<T>{
+ const response=await fetch(endpoint(path),{...init,headers:{"x-coordinator-publisher-token":publisherToken,"content-type":"application/json",...(init.headers??{})},redirect:"error",signal:AbortSignal.timeout(timeoutMs)});
+ const body=await response.json() as any;
+ if(!response.ok)throw Error(typeof body?.error?.code==="string"?body.error.code:"COORDINATOR_PUBLISHER_HTTP_ERROR");
+ return body as T;
+}
+async function downloadArtifact(publicationId:string,sha256:string,sizeBytes:number,path:string){
+ if(!/^[a-f0-9]{64}$/.test(sha256)||!Number.isSafeInteger(sizeBytes)||sizeBytes<1||sizeBytes>bytesLimit)throw Error("FIREBASE_PUBLISHER_ARTIFACT_METADATA_INVALID");
+ const response=await fetch(endpoint(`/api/v1/publisher/publications/${encodeURIComponent(publicationId)}/artifacts/${sha256}`),{headers:{"x-coordinator-publisher-token":publisherToken,"x-publisher-owner":owner},redirect:"error",signal:AbortSignal.timeout(120_000)});
+ if(!response.ok||!response.body)throw Error(response.status===409?"COORDINATOR_PUBLISHER_OWNERSHIP_LOST":"COORDINATOR_PUBLISHER_ARTIFACT_FETCH_FAILED");
+ const hash=createHash("sha256");let size=0;
+ const meter=new Transform({transform(chunk:Buffer,_encoding,callback){size+=chunk.length;if(size>sizeBytes||size>bytesLimit){callback(Error("FIREBASE_PUBLISHER_ARTIFACT_SIZE_MISMATCH"));return;}hash.update(chunk);callback(null,chunk);}});
+ await pipeline(Readable.fromWeb(response.body as any),meter,createWriteStream(path,{flags:"wx",mode:0o600}));
+ if(size!==sizeBytes||hash.digest("hex")!==sha256)throw Error("FIREBASE_PUBLISHER_ARTIFACT_HASH_MISMATCH");
+}
+let stopping=false,active=false;
+async function execute(work:WorkPackage){
+ const {publication,job}=work,temp=join(root,`${publication.publication_id}-${randomUUID()}`);
+ mkdirSync(temp,{recursive:false,mode:0o700});
+ let lost=false;
+ const renew=setInterval(()=>{void jsonRequest(`/api/v1/publisher/publications/${encodeURIComponent(publication.publication_id)}/renew`,{method:"POST",body:JSON.stringify({owner})}).catch(()=>{lost=true;});},30_000);renew.unref();
+ try{
+  const paths={media:join(temp,`[${job.video_id}].m4a`),subtitle:join(temp,`[${job.video_id}].srt`),learning_content:join(temp,`[${job.video_id}].learning.json`)};
+  await Promise.all([
+   downloadArtifact(publication.publication_id,work.artifacts.media.sha256,work.artifacts.media.size_bytes,paths.media),
+   downloadArtifact(publication.publication_id,work.artifacts.subtitle.sha256,work.artifacts.subtitle.size_bytes,paths.subtitle),
+   downloadArtifact(publication.publication_id,work.artifacts.learning_content.sha256,work.artifacts.learning_content.size_bytes,paths.learning_content)
+  ]);
+  if(lost)throw Error("COORDINATOR_PUBLISHER_OWNERSHIP_LOST");
+  const input:BbcPublicationJob={video_id:job.video_id,title:job.title,category:job.category,media_path:paths.media,subtitle_path:paths.subtitle,learning_content_path:paths.learning_content,
+   media_hash:work.artifacts.media.sha256,subtitle_hash:work.artifacts.subtitle.sha256,learning_content_hash:work.artifacts.learning_content.sha256,quality_review_status:"PASSED",checkpoint_json:JSON.stringify(job.checkpoint)};
+  const result=await publishBbcArtifacts(input,{target:work.target,requireCategory:true,catalogProtocol,publisherIdentity:{service:"firebase-publisher",publication_id:publication.publication_id,generation:publication.publication_generation},credentialProvider,
+   artifactProvider:{root:temp,resolve:async()=>({media_path:paths.media,subtitle_path:paths.subtitle,learning_content_path:paths.learning_content})}});
+  if(lost)throw Error("COORDINATOR_PUBLISHER_OWNERSHIP_LOST");
+  const receipt={schema_version:1,source:"coordinator-external-publisher",publication_id:publication.publication_id,publication_generation:publication.publication_generation,manifest_hash:publication.manifest_hash,
+   quality_receipt_id:work.quality_receipt.receipt_id,verified_at:new Date().toISOString(),result};
+  await jsonRequest(`/api/v1/publisher/publications/${encodeURIComponent(publication.publication_id)}/complete`,{method:"POST",body:JSON.stringify({owner,receipt})});
+  console.log(JSON.stringify({event:"firebase_publication_completed",publication_id:publication.publication_id,publication_generation:publication.publication_generation,manifest_hash:publication.manifest_hash,readback:result.readback}));
+ }catch(error){
+  const raw=error instanceof Error?error.message:"FIREBASE_PUBLICATION_FAILED";
+  const errorCode=raw.replace(/[^A-Z0-9_]/g,"_").slice(0,100)||"FIREBASE_PUBLICATION_FAILED";
+  try{await jsonRequest(`/api/v1/publisher/publications/${encodeURIComponent(publication.publication_id)}/fail`,{method:"POST",body:JSON.stringify({owner,error_code:errorCode})});}catch{}
+  console.error(JSON.stringify({event:"firebase_publication_failed",publication_id:publication.publication_id,error_code:errorCode,reconciliation_required:true}));
+ }finally{clearInterval(renew);rmSync(temp,{recursive:true,force:true});}
+}
+async function tick(){
+ if(stopping||active)return;active=true;
+ try{const response=await jsonRequest<{publication:WorkPackage|null}>("/api/v1/publisher/claim",{method:"POST",body:JSON.stringify({owner})});if(response.publication)await execute(response.publication);}
+ catch(error){console.error(JSON.stringify({event:"firebase_publisher_poll_failed",error_code:error instanceof Error?error.message:"COORDINATOR_PUBLISHER_POLL_FAILED"}));}
+ finally{active=false;if(!stopping)setTimeout(()=>void tick(),2_000).unref();}
+}
+let coordinatorReady=false;
+function credentialReady(){try{const stat=lstatSync(credentialPath);if(!stat.isFile()||stat.isSymbolicLink())return false;const value=JSON.parse(readFileSync(credentialPath,"utf8")) as Record<string,unknown>;return value.type==="service_account"&&value.project_id===target.project&&typeof value.client_email==="string"&&typeof value.private_key==="string";}catch{return false;}}
+async function checkCoordinator(){try{const response=await fetch(endpoint("/readyz"),{redirect:"error",signal:AbortSignal.timeout(5_000)});const value=await response.json() as {status?:string;schema_version?:number};coordinatorReady=credentialReady()&&response.ok&&value.status==="ready"&&value.schema_version===4;return coordinatorReady;}catch{coordinatorReady=false;return false;}}
+const server=createServer(async(req,res)=>{
+ const path=new URL(req.url??"/","http://publisher.local").pathname;
+ if(req.method==="GET"&&path==="/healthz"){res.writeHead(200,{"content-type":"application/json"}).end(JSON.stringify({status:"ok"}));return;}
+ if(req.method==="GET"&&path==="/readyz"){const ready=!stopping&&await checkCoordinator();res.writeHead(ready?200:503,{"content-type":"application/json","cache-control":"no-store"}).end(JSON.stringify({status:ready?"ready":"not_ready",coordinator_ready:ready}));return;}
+ if(req.method==="GET"&&path==="/api/v1/categories"){
+  const received=req.headers["x-coordinator-publisher-token"];
+  if(typeof received!=="string"||received.length!==publisherToken.length||!timingSafeEqual(Buffer.from(received),Buffer.from(publisherToken))){res.writeHead(401).end();return;}
+  try{const value=await listBbcCategoryTaxonomy(target,credentialProvider,catalogProtocol);res.writeHead(200,{"content-type":"application/json","cache-control":"no-store"}).end(JSON.stringify(value));}
+  catch{res.writeHead(503,{"content-type":"application/json"}).end(JSON.stringify({error:{code:"FIREBASE_CATEGORY_READ_FAILED"}}));}return;
+ }
+ res.writeHead(404).end();
+});
+const port=Number(process.env.WORKFLOW_PUBLISHER_PORT??8091);if(!Number.isInteger(port)||port<1024||port>65535)throw Error("FIREBASE_PUBLISHER_PORT_INVALID");
+server.listen(port,"0.0.0.0",()=>{console.log(JSON.stringify({event:"firebase_publisher_started",port,catalog_protocol:catalogProtocol}));void tick();});
+for(const signal of ["SIGINT","SIGTERM"] as const)process.on(signal,()=>{stopping=true;console.log(JSON.stringify({event:"firebase_publisher_draining",active}));if(!active)server.close(()=>process.exit(0));else{const check=setInterval(()=>{if(!active){clearInterval(check);server.close(()=>process.exit(0));}},250);check.unref();}});

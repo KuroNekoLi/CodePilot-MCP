@@ -364,7 +364,7 @@ test("Publisher reuses the configured artifact ceiling instead of the old 20 MiB
   // before ffmpeg or any Firebase network calls. This isolates the Coordinator size gate.
   const server=createCoordinatorServer({databasePath:join(root,"state.sqlite3"),artifactDirectory:join(root,"artifacts"),adminToken:ADMIN,
     maxArtifactBytes:32*1024*1024,
-    firebasePublisher:{target:{project:"demo-size-test",bucket:"demo-size-test.appspot.com",uid:"size-test",firestoreBase:"http://127.0.0.1:1/",storageBase:"http://127.0.0.1:1/",storageUploadBase:"http://127.0.0.1:1/"},publisherId:"size-test",credentialProvider:()=>"test-only"}});
+    publisherTarget:{project:"demo-size-test",bucket:"demo-size-test.appspot.com",uid:"size-test"},publisherToken:"p".repeat(48)});
   await new Promise<void>(resolve=>server.listen(0,"127.0.0.1",resolve));
   const address=server.address();assert.ok(address&&typeof address!=="string");
   const base="http://127.0.0.1:"+address.port;
@@ -396,14 +396,11 @@ test("Publisher reuses the configured artifact ceiling instead of the old 20 MiB
     const quality={quality_review_status:"PASSED",quality_gate:{subtitle_reviewed:true,learning_reviewed:true,content_validation:true}};
     const receipt=await json(base,"/api/v1/jobs/"+job.job_id+"/quality-receipts",worker(token,"POST",{fencing_token:job.fencing_token,receipt_type:"firebase_publication_quality",receipt_sha256:hashCanonical(quality),dependency_hash:manifest,validator_version:"synthetic-size-test",payload:quality}));assert.equal(receipt.response.status,201);
     const prepared=await json(base,"/api/v1/jobs/"+job.job_id+"/publications/prepare",worker(token,"POST",{fencing_token:job.fencing_token,idempotency_key:"size-publication",manifest_hash:manifest},{"idempotency-key":"size-publication"}));assert.equal(prepared.response.status,202);
-    let publication:any;
-    for(let i=0;i<80;i++){
-      publication=(await json(base,"/api/v1/admin/publications/"+prepared.body.publication_id,admin("GET"))).body.publication;
-      if(publication?.last_error_code)break;
-      await delay(50);
-    }
-    assert.equal(publication?.last_error_code,"BBC_FIREBASE_ARTIFACT_FILE_INVALID","21 MiB media must reach the downstream subtitle gate, not fail the old 20 MiB stored-artifact check");
-    assert.equal(publication?.state,"PERMANENT_FAILURE");
+    const publication=(await json(base,"/api/v1/admin/publications/"+prepared.body.publication_id,admin("GET"))).body.publication;
+    assert.equal(publication?.state,"REQUESTED","Coordinator queues the validated request without executing Firebase work");
+    const claimedPublisher=await json(base,"/api/v1/publisher/claim",{method:"POST",headers:{"content-type":"application/json","x-coordinator-publisher-token":"p".repeat(48)},body:JSON.stringify({owner:"publisher-size-test"})});
+    assert.equal(claimedPublisher.response.status,200);assert.equal(claimedPublisher.body.publication.publication.publication_id,prepared.body.publication_id);
+    assert.equal(claimedPublisher.body.publication.artifacts.media.size_bytes,21*1024*1024,"21 MiB media remains available through the external Publisher contract");
   }finally{await new Promise<void>(resolve=>server.close(()=>resolve()));await rm(root,{recursive:true,force:true,maxRetries:5,retryDelay:100});}
 });
 
@@ -470,6 +467,7 @@ test("Category taxonomy API is authenticated, scoped and read-only",async()=>{
   const row=(field:string,id:string,value:string,owner=uid)=>({name:"projects/test/databases/(default)/documents/users/"+owner+"/libraryChanges/"+field+"_"+id,fields:{ownerId:{stringValue:owner},field:{stringValue:field},entityId:{stringValue:id},value:{stringValue:value}}});
   let reads=0,writes=0;
   const firestore=createServer((req,res)=>{
+    if(req.method==="GET"&&req.url==="/api/v1/categories") {res.writeHead(200,{"content-type":"application/json"}).end(JSON.stringify({root:"英文學習",categories:["科技與人工智慧"],taxonomy_hash:"a".repeat(64),aliases:{"國際新聞":"國際局勢與戰爭"}}));return;}
     if(req.method==="GET"&&req.url?.endsWith("/users/"+uid+"/syncV3/categoryTaxonomy")){res.writeHead(404).end();return;}
     if(req.method!=="POST" || !req.url?.endsWith("/users/"+uid+":runQuery")){writes++;res.writeHead(405).end();return;}
     const chunks:Buffer[]=[];
@@ -486,8 +484,9 @@ test("Category taxonomy API is authenticated, scoped and read-only",async()=>{
   });
   await new Promise<void>(resolve=>firestore.listen(0,"127.0.0.1",resolve));
   const address=firestore.address();assert.ok(address&&typeof address!=="string");
+  const publisherToken=ADMIN;
   const server=createCoordinatorServer({databasePath:join(root,"state.sqlite3"),artifactDirectory:join(root,"artifacts"),adminToken:ADMIN,
-    firebasePublisher:{target:{project:"taxonomy-test",bucket:"taxonomy-test.appspot.com",uid,firestoreBase:"http://127.0.0.1:"+address.port},publisherId:"test",credentialProvider:()=>"fixture-only"}});
+    publisherTarget:{project:"taxonomy-test",bucket:"taxonomy-test.appspot.com",uid},publisherToken,publisherBaseUrl:"http://127.0.0.1:"+address.port});
   await new Promise<void>(resolve=>server.listen(0,"127.0.0.1",resolve));
   const a=server.address();assert.ok(a&&typeof a!=="string");const base="http://127.0.0.1:"+a.port;
   try{
@@ -506,7 +505,7 @@ test("Category taxonomy API is authenticated, scoped and read-only",async()=>{
     assert.equal(response.response.status,200);
     assert.equal(response.body.root,"英文學習");assert.deepEqual(response.body.categories,["科技與人工智慧"]);
     assert.match(response.body.taxonomy_hash,/^[a-f0-9]{64}$/);assert.equal(response.body.aliases["國際新聞"],"國際局勢與戰爭");
-    assert.equal(JSON.stringify(response.body).includes(uid),false);assert.equal(reads,1);assert.equal(writes,0);
+    assert.equal(JSON.stringify(response.body).includes(uid),false);assert.equal(reads,0);assert.equal(writes,0);
   }finally{
     await new Promise<void>(resolve=>server.close(()=>resolve()));await new Promise<void>(resolve=>firestore.close(()=>resolve()));await rm(root,{recursive:true,force:true,maxRetries:5,retryDelay:100});
   }
@@ -540,7 +539,8 @@ test("V3 prepare HTTP assembles quality receipt from stored evidence and exposes
   const manifest=coordinatorPublicationManifestHash({job_id:job.job_id,job_key:jobKey,title,checkpoint},listJobArtifacts(db,job.job_id) as Array<Record<string,any>>);
   db.close();
   // The synthetic blobs are deliberately absent: Publisher must stop before provider I/O.
-  const server=createCoordinatorServer({databasePath,artifactDirectory,adminToken:ADMIN,firebasePublisher:{target:{project:"demo-contract-http",bucket:"demo-contract-http.appspot.com",uid:"fixture",firestoreBase:"http://127.0.0.1:1/",storageBase:"http://127.0.0.1:1/",storageUploadBase:"http://127.0.0.1:1/"},publisherId:"fixture",credentialProvider:()=>"test-only"}});
+  const publisherToken=ADMIN;
+  const server=createCoordinatorServer({databasePath,artifactDirectory,adminToken:ADMIN,publisherToken,publisherTarget:{project:"demo-contract-http",bucket:"demo-contract-http.appspot.com",uid:"fixture"}});
   await new Promise<void>(resolve=>server.listen(0,"127.0.0.1",resolve));
   const addr=server.address();assert.ok(addr&&typeof addr!=="string");
   const base="http://127.0.0.1:"+addr.port;
@@ -559,14 +559,20 @@ test("V3 prepare HTTP assembles quality receipt from stored evidence and exposes
       assert.equal(payload.quality_gate.native_validation,true);
     }finally{inspect.close();}
     const statusPath="/api/v1/jobs/"+job.job_id+"/publications/"+prepared.body.publication_id;
-    let status:any;
-    for(let i=0;i<80;i++){
-      status=(await json(base,statusPath,worker(token,"GET"))).body;
-      if(status.last_error_code)break;
-      await delay(50);
-    }
-    assert.equal(status.state,"RECONCILE_REQUIRED");
-    assert.equal(status.last_error_code,"COORDINATOR_PUBLICATION_FAILED");
+    const status=(await json(base,statusPath,worker(token,"GET"))).body;
+    assert.equal(status.state,"REQUESTED");
+    const claimRoute="/api/v1/publisher/claim",publisherRequest=(path:string,body:unknown,auth=publisherToken)=>json(base,path,{method:"POST",headers:{"content-type":"application/json","x-coordinator-publisher-token":auth},body:JSON.stringify(body)});
+    assert.equal((await publisherRequest(claimRoute,{owner:"publisher-invalid"},"x")).response.status,401);
+    const claim=await publisherRequest(claimRoute,{owner:"publisher-contract-test"});
+    assert.equal(claim.response.status,200);assert.equal(claim.body.publication.publication.publication_id,prepared.body.publication_id);
+    const secondClaim=await publisherRequest(claimRoute,{owner:"publisher-contract-test-2"});assert.equal(secondClaim.body.publication,null,"the active publication lease cannot be claimed twice");
+    const afterClaim=(await json(base,statusPath,worker(token,"GET"))).body;assert.equal(afterClaim.state,"PUBLISHING");
+    const renewPath=`/api/v1/publisher/publications/${prepared.body.publication_id}/renew`;
+    assert.equal((await publisherRequest(renewPath,{owner:"publisher-contract-test"})).response.status,200);
+    const invalidComplete=await publisherRequest(`/api/v1/publisher/publications/${prepared.body.publication_id}/complete`,{owner:"publisher-contract-test",receipt:{schema_version:1}});
+    assert.equal(invalidComplete.response.status,400,"Coordinator rejects completion without Firebase readback evidence");
+    const failed=await publisherRequest(`/api/v1/publisher/publications/${prepared.body.publication_id}/fail`,{owner:"publisher-contract-test",error_code:"TEST_PUBLISHER_CRASH_AFTER_EXTERNAL_WRITE"});
+    assert.equal(failed.response.status,200);assert.equal(failed.body.state,"RECONCILE_REQUIRED");
     // Unrecognized OS errors must not leak filesystem paths to the worker.
   }finally{await new Promise<void>(resolve=>server.close(()=>resolve()));await rm(root,{recursive:true,force:true,maxRetries:5,retryDelay:100});}
 });

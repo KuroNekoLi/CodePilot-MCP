@@ -52,6 +52,22 @@ snapshot is not authorization for deployment; use the existing deployment
 entrypoint and its actual lock/drain checks. The remote deployment shell is
 always sourced from the pushed commit with LF line endings.
 
+## Coordinator V6 Publisher extraction
+
+See [FIREBASE_PUBLISHER_V6.md](FIREBASE_PUBLISHER_V6.md) for the independent
+Publisher image and service configuration. V6 requires one Coordinator cutover
+to remove its embedded Firebase executor and migrate Maintenance V2 storage
+schema 4 to 5. That first cutover uses the existing Coordinator deployment
+supervisor and one GLOBAL Safe Drain. Subsequent Publisher-only updates must use
+PUBLISHER scope and must not recreate the Coordinator.
+
+The production Coordinator deployment currently has no Publisher-only
+supervisor. Its overlay, Publisher credentials and fixed PUBLISHER deployment
+entrypoint must be installed and independently verified before enabling
+Publisher production deployment. Keep Firebase credentials mounted only in
+the Publisher container after the cutover. Do not run `docker compose down` or
+manually release maintenance to recover a failed deployment.
+
 Local regression: npm run test:vps and python -B scripts/coordinator-production-status-test.py. The Python tests mock VPS observations; they do not connect to production.
 
 

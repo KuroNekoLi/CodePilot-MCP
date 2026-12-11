@@ -6,13 +6,13 @@ import { Readable } from "node:stream";
 import { homedir } from "node:os";
 import { validateBbcArtifacts } from "./bbc-quality.js";
 import { getDataDirectory } from "../storage.js";
+import type { BbcFirebaseTarget } from "../publisher/contract.js";
 
 const FIREBASE_PROJECT = "english-learning-player-auth";
 const FIREBASE_BUCKET = "english-learning-player-auth.firebasestorage.app";
 import { BBC_PUBLICATION_MAX_MEDIA as MAX_MEDIA, BBC_PUBLICATION_MAX_SMALL as MAX_SMALL } from "./bbc-publication-limits.js";
 const HASH = /^[a-f0-9]{64}$/;
 
-export type BbcFirebaseTarget = { project: string; bucket: string; uid: string; firestoreBase?:string; storageBase?:string; storageApiBase?:string; storageUploadBase?:string };
 type Config = BbcFirebaseTarget;
 type FirestoreDoc = { fields: Record<string, unknown>; updateTime?: string };
 export type BbcPublicationJob = {

@@ -92,7 +92,7 @@ if(process.argv[2]==='child'){
    db.pragma('user_version=3');db.close();
    const migrated=openCoordinatorDatabase(f.path);
    try{
-    assert.equal(migrated.pragma('user_version',{simple:true}),4);
+    assert.equal(migrated.pragma('user_version',{simple:true}),5);
     assert.equal(migrated.pragma('integrity_check',{simple:true}),'ok');
     assert.deepEqual(migrated.pragma('foreign_key_check'),[]);
     assert.deepEqual(snapshot(migrated),before);

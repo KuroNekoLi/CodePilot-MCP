@@ -1,0 +1,99 @@
+name: Firebase Publisher CI/CD
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publisher-${{ github.ref }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+    working-directory: 0.1.0/CodePilot_MCP_Mac_Setup
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: 0.1.0/CodePilot_MCP_Mac_Setup/package-lock.json
+      - name: Verify Publisher and Coordinator contract
+        run: |
+          set -euo pipefail
+          npm ci
+          npm run build
+          npx --no-install tsc -p tsconfig.publisher.json
+          node --test scripts/publisher-build-fingerprint.test.mjs scripts/coordinator-build-fingerprint.test.mjs
+          bash scripts/coordinator-image-release.test.sh
+          node --test --test-concurrency=1 dist/coordinator/maintenance.test.js dist/coordinator/store.test.js dist/coordinator/server.test.js dist/workflows/bbc-firebase-sync.test.js dist/coordinator/firebase-service-account.test.js
+      - name: Compute Publisher build fingerprint
+        id: fingerprint
+        env:
+          PUBLISHER_BUILD_EPOCH: ${{ vars.PUBLISHER_BUILD_EPOCH }}
+        run: node scripts/publisher-build-fingerprint.mjs HEAD
+
+  publish:
+    needs: verify
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      image: ${{ steps.release.outputs.image }}
+      revision: ${{ steps.release.outputs.revision }}
+      fingerprint: ${{ steps.release.outputs.fingerprint }}
+      rebuilt: ${{ steps.release.outputs.rebuilt }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '22'
+      - name: Login to GHCR
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+      - name: Configure persistent BuildKit registry cache
+        run: |
+          docker buildx create --name publisher-builder --driver docker-container --use
+          docker buildx inspect --bootstrap
+      - name: Reuse or publish immutable Publisher image
+        id: release
+        env:
+          PUBLISHER_BUILD_EPOCH: ${{ vars.PUBLISHER_BUILD_EPOCH }}
+        run: bash scripts/publisher-image-release.sh
+      - name: Record immutable Publisher candidate
+        env:
+          IMAGE: ${{ steps.release.outputs.image }}
+          REVISION: ${{ steps.release.outputs.revision }}
+          FINGERPRINT: ${{ steps.release.outputs.fingerprint }}
+        run: |
+          node -e 'const fs=require("node:fs");const e=process.env;fs.writeFileSync(e.RUNNER_TEMP+"/publisher-release-candidate.json",JSON.stringify({schema:1,service:"firebase-publisher",commit:e.GITHUB_SHA,image:e.IMAGE,image_revision:e.REVISION,fingerprint:e.FINGERPRINT,run_id:e.GITHUB_RUN_ID,run_attempt:e.GITHUB_RUN_ATTEMPT,production_deployed:false},null,2)+"\n")'
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: publisher-release-candidate-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/publisher-release-candidate.json
+          if-no-files-found: error
+      - name: Logout from GHCR
+        if: always()
+        run: docker logout ghcr.io

@@ -281,7 +281,7 @@ test("additive schema V3 migration deletes only untouched duplicate aliases and 
     db.close();db=openCoordinatorDatabase(path);
     const replay=JSON.parse((db.prepare("SELECT response_json FROM coordinator_idempotency WHERE scope='jobs-test'").get() as {response_json:string}).response_json);
     assert.equal(replay.jobs[0].job_id,job.job_id);assert.deepEqual(replay.newly_created_job_keys,[]);
-    assert.equal(db.pragma("user_version",{simple:true}),4);
+    assert.equal(db.pragma("user_version",{simple:true}),5);
     assert.equal(getCoordinatorMaintenance(db).drained,true);
     assert.equal(getJob(db,job.job_id)?.status,"COMPLETED");
     assert.deepEqual(getJob(db,job.job_id)?.checkpoint,{verified:true});

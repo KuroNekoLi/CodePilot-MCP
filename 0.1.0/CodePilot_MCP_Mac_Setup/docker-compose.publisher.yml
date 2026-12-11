@@ -1,0 +1,63 @@
+services:
+  workflow-coordinator-production:
+    environment:
+      COORDINATOR_PUBLISHER_PROJECT: ${PUBLISHER_FIREBASE_PROJECT:?set Publisher Firebase project}
+      COORDINATOR_PUBLISHER_BUCKET: ${PUBLISHER_FIREBASE_BUCKET:?set Publisher Firebase bucket}
+      COORDINATOR_PUBLISHER_OWNER_UID: ${PUBLISHER_FIREBASE_OWNER_UID:?set Publisher Firebase owner}
+      WORKFLOW_COORDINATOR_PUBLISHER_TOKEN_FILE: /run/secrets/coordinator_publisher_token
+      WORKFLOW_FIREBASE_PUBLISHER_URL: http://firebase-publisher:8091
+    secrets:
+      - coordinator_publisher_token
+
+  firebase-publisher:
+    image: ${FIREBASE_PUBLISHER_IMAGE:?set immutable Publisher image digest}
+    container_name: migration-firebase-publisher
+    restart: unless-stopped
+    environment:
+      WORKFLOW_COORDINATOR_URL: ${WORKFLOW_COORDINATOR_INTERNAL_URL:-http://workflow-coordinator-production:8090}
+      WORKFLOW_COORDINATOR_PUBLISHER_TOKEN_FILE: /run/secrets/coordinator_publisher_token
+      PUBLISHER_FIREBASE_SERVICE_ACCOUNT_FILE: /run/secrets/firebase_service_account
+      PUBLISHER_FIREBASE_PROJECT: ${PUBLISHER_FIREBASE_PROJECT:?set Publisher Firebase project}
+      PUBLISHER_FIREBASE_BUCKET: ${PUBLISHER_FIREBASE_BUCKET:?set Publisher Firebase bucket}
+      PUBLISHER_FIREBASE_OWNER_UID: ${PUBLISHER_FIREBASE_OWNER_UID:?set Publisher Firebase owner}
+      PUBLISHER_ELP_SYNC_PROTOCOL: ${PUBLISHER_ELP_SYNC_PROTOCOL:-2}
+      WORKFLOW_PUBLISHER_PORT: 8091
+    expose:
+      - "8091"
+    networks:
+      - migration
+    secrets:
+      - coordinator_publisher_token
+      - firebase_service_account
+    mem_limit: 512m
+    cpus: 0.5
+    pids_limit: 96
+    init: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    tmpfs:
+      - /tmp:size=512m,noexec,nosuid
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8091/readyz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
+
+secrets:
+  coordinator_publisher_token:
+    file: ${COORDINATOR_PUBLISHER_TOKEN_FILE:?set an untracked 0600 token file}
+  firebase_service_account:
+    file: ${PUBLISHER_FIREBASE_SERVICE_ACCOUNT_FILE:?set an untracked 0600 Firebase service account file}
+
+networks:
+  migration:
+    external: true

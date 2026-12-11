@@ -1,19 +1,31 @@
 # Coordinator CI/CD V2 — Change-aware Deployment
 
-## 架構與觸發條件
+## Coordinator 架構與觸發條件
 
 GitHub Actions workflow: `.github/workflows/coordinator-cicd.yml`。
+Firebase Publisher candidate workflow: `.github/workflows/publisher-cicd.yml`.
 
-- Pull request：執行獨立 Coordinator 編譯、Fingerprint／Registry 模擬測試及 Coordinator、Publisher 回歸測試，不發布 Image，不使用正式部署憑證。
+- Pull request：執行 Coordinator 編譯、Fingerprint／Registry 模擬測試及 Coordinator 回歸測試，不發布 Image，不使用正式部署憑證。
 - Push main：完整驗證成功後，計算 SHA-256 Build Fingerprint；若上一個 main workflow 已有成功部署收據且指紋相同，直接跳過 publish 與 deploy。其餘情況查詢 GHCR 的 `fp-<fingerprint>`。命中時不 Docker Build、不重複 Push；缺少 Manifest 才建置、Smoke Test、Push，再以 Digest 拉取並檢查標籤。授權、網路或 Metadata 錯誤直接失敗。
 - Deployment：預設停用。完成 owner provisioning 後，可由 workflow_dispatch 勾選 deploy，或以 repository variable 開啟自動部署。部署 job 使用既有 VPS 部署入口，不在 VPS Build，不傳送整包原始碼；只傳送已提交的部署腳本。部署前再次檢查 main 是否仍為目前執行版本。
 - Gateway：既有 Runtime 建置與更新流程不變。本次 CI/CD 範圍僅為 Coordinator；Gateway-only 修改不應導致 Coordinator Image 重建。
 
+## Publisher 獨立發布
+
+`publisher-cicd.yml` 使用 Publisher 自己的測試、Fingerprint、GHCR image
+與 Registry BuildKit cache，發布後產生 immutable candidate receipt。單純
+Publisher 修改不會改變 Coordinator dependency fingerprint。
+
+目前 Publisher workflow 僅發布候選 Image，未連接 Production SSH。正式
+部署前必須先安裝並驗證 owner-approved Publisher supervisor、PUBLISHER
+maintenance runner、Compose overlay 和 rollback/receipt contract。不得用
+Coordinator 的 GLOBAL deployment entrypoint 更新 Publisher。
+
 ## Fingerprint 合約
 
-`Dockerfile.coordinator` 使用明確的 COPY 輸入；`tsconfig.coordinator.json` 只編譯 Server 與備份／驗證工具的相依閉包。Node、SQLite、Firebase Publisher、Quality、Learning Kit、共用 npm Lockfile 與 TypeScript 設定均納入。
+`Dockerfile.coordinator` 使用明確的 COPY 輸入；`tsconfig.coordinator.json` 只編譯 Server 與備份／驗證工具的相依閉包。Coordinator 不再包含 Firebase 寫入程式或 Firebase service account provider；只保留發布 API、最小發布目標設定及品質狀態權威。
 `coordinator-build-fingerprint.mjs` 解析本機 COPY 路徑，讀取 Git Tree 中的原始 Blob 位元組、路徑及 mode，依固定排序計算 SHA-256；包含 Dockerfile、Docker Ignore、相關 Git Attributes、Fingerprint 與 Release 規則，以及 linux/amd64 平台和可選 Build Epoch。禁止 COPY .、ADD、未知 COPY 語法、RUN context mount，防止未追蹤的建置依賴。
-普通 Gateway／文件變更不影響指紋；隨 Image 整包複製的 Learning Kit 文件仍屬建置輸入。共享 package.json 與 package-lock.json 的變更保守觸發重建。
+普通 Gateway／文件變更不影響指紋；隨 Image 整包複製的 Learning Kit 文件仍屬建置輸入。共享 package.json 與 package-lock.json 的變更保守觸發重建。Coordinator 使用獨立 GHCR Registry BuildKit Cache；Publisher 有獨立 Dockerfile、依賴閉包、Fingerprint 與 Cache，詳見 [Firebase Publisher V6](FIREBASE_PUBLISHER_V6.md)。
 
 `COORDINATOR_BUILD_EPOCH`：選用 repository variable，維護者可變更其值並手動重跑 workflow，主動刷新 mutable Node base image 或 apt 安全更新。它不是完全可重現建置的保證；目前 base image 與 apt 仍可能變動。正式環境必須確認 VPS 架構支援 linux/amd64。
 
@@ -46,7 +58,7 @@ V2 首次上線尚無收據，亦走此路徑；相同 digest 的 VPS 最後防�
 部署或回滾變更，請使用 workflow_dispatch deploy=true 重新驗證，
 因為 skip 收據是 CI 的最後成功證據，不是每次對 VPS 的即時探測。
 
-## 首次上線：擁有者授權
+## Coordinator 部署入口
 
 1. 將此 workflow 合併至 main。先只啟用 CI + GHCR，確認首輪 image publish、digest、smoke 都成功。GitHub Actions 使用最小權限 GITHUB_TOKEN（publish job 才有 packages:write）。
 2. GHCR package 名稱固定為 `ghcr.io/kuronekoli/codepilot-coordinator`。維持 package 私有，確認與本 repository 關聯及 Actions 存取權。VPS 的實際 Docker 執行帳號須由擁有者完成 GHCR 唯讀認證（通常是執行 sudo Docker 的帳號）。不要將 token 寫入程式碼、SSH 指令參數或輸出。
