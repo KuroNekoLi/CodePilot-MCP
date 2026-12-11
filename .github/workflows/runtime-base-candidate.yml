@@ -1,0 +1,75 @@
+name: Shared Runtime Base Candidate
+on:
+  push:
+    branches: [feat/shared-runtime-base-v2]
+    paths:
+      - '.github/workflows/runtime-base-candidate.yml'
+      - '0.1.0/CodePilot_MCP_Mac_Setup/Dockerfile.runtime-base'
+      - '0.1.0/CodePilot_MCP_Mac_Setup/runtime-base-upstream.lock.json'
+      - '0.1.0/CodePilot_MCP_Mac_Setup/scripts/runtime-layer-delta*.mjs'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: runtime-base-candidate-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  candidate:
+    if: github.repository == 'KuroNekoLi/CodePilot-MCP' && github.ref == 'refs/heads/feat/shared-runtime-base-v2'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    permissions:
+      contents: read
+      packages: write
+    defaults:
+      run:
+        shell: bash
+        working-directory: 0.1.0/CodePilot_MCP_Mac_Setup
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - name: Verify input lock and delta tests
+        run: |
+          set -euo pipefail
+          node --test scripts/runtime-layer-delta.test.mjs
+          node -e 'const x=require("./runtime-base-upstream.lock.json"); if(x.schema!==1 || x.platform!=="linux/amd64" || !/^docker\.io\/library\/node@sha256:[0-9a-f]{64}$/.test(x.nodeBase)) process.exit(1)'
+      - name: Build and smoke candidate
+        run: |
+          set -euo pipefail
+          base="$(jq -er .nodeBase runtime-base-upstream.lock.json)"
+          tag="ghcr.io/kuronekoli/codepilot-runtime-base:candidate-${GITHUB_SHA}-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          docker buildx build --platform linux/amd64 --pull --load -f Dockerfile.runtime-base --build-arg "NODE_BASE=$base" --tag "$tag" .
+          docker run --rm --network none --user node "$tag" sh -ec 'test "$(id -u)" != 0; node --version; python3 --version; ffmpeg -version; ffprobe -version'
+          echo "CANDIDATE_TAG=$tag" >> "$GITHUB_ENV"
+      - name: Publish candidate and verify immutable registry readback
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          unset GHCR_TOKEN
+          docker push "$CANDIDATE_TAG"
+          digest="$(docker buildx imagetools inspect "$CANDIDATE_TAG" | awk '$1=="Digest:" && !seen {print $2;seen=1}')"
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+          image="ghcr.io/kuronekoli/codepilot-runtime-base@$digest"
+          docker buildx imagetools inspect --raw "$image" > "$RUNNER_TEMP/runtime-base-manifest.json"
+          jq -e '.schemaVersion == 2 and (.layers | type == "array" and length > 0)' "$RUNNER_TEMP/runtime-base-manifest.json"
+          docker pull --platform linux/amd64 "$image"
+          test "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$image")" = linux/amd64
+          test "$(docker image inspect --format '{{.Id}}' "$image")" = "$(docker image inspect --format '{{.Id}}' "$CANDIDATE_TAG")"
+          docker run --rm --network none --user node "$image" sh -ec 'test "$(id -u)" != 0; node --version; python3 --version; ffmpeg -version; ffprobe -version'
+          jq -n --arg image "$image" --arg upstream "$(jq -er .nodeBase runtime-base-upstream.lock.json)" --arg commit "$GITHUB_SHA" --arg run_id "$GITHUB_RUN_ID" --arg run_attempt "$GITHUB_RUN_ATTEMPT" '{schema:1,platform:"linux/amd64",image:$image,nodeBase:$upstream,sourceCommit:$commit,runId:$run_id,runAttempt:$run_attempt}' > "$RUNNER_TEMP/runtime-base-receipt.json"
+          cat "$RUNNER_TEMP/runtime-base-receipt.json"
+          cat "$RUNNER_TEMP/runtime-base-receipt.json" >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload candidate receipt and manifest
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: runtime-base-candidate-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/runtime-base-receipt.json
+            ${{ runner.temp }}/runtime-base-manifest.json
+          if-no-files-found: error
+      - name: Registry logout
+        if: always()
+        run: docker logout ghcr.io
