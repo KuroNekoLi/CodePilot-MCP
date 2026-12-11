@@ -8,7 +8,7 @@ export function freshState(revision){
  if(!SHA.test(revision??''))throw Error('SUPERVISOR_REVISION_INVALID');
  return {schema:1,revision,desired:'RUNNING',health:{failures:0,next_attempt_ms:0},update:{failures:0,next_attempt_ms:0},last_known_good:null,previous_known_good:null};
 }
-function validRetry(v){return v&&Number.isSafeInteger(v.failures)&&v.failures>=0&&v.failures<=20&&Number.isSafeInteger(v.next_attempt_ms)&&v.next_attempt_ms>=0;}
+function validRetry(v){return v&&Number.isSafeInteger(v.failures)&&v.failures>=0&&v.failures<=20&&Number.isSafeInteger(v.next_attempt_ms)&&v.next_attempt_ms>=0&&(v.owned_unhealthy===undefined||Number.isSafeInteger(v.owned_unhealthy)&&v.owned_unhealthy>=0&&v.owned_unhealthy<=20);}
 function validGood(v){return v===null||SHA.test(v?.revision??'')&&Number.isSafeInteger(v.verified_at_ms)&&v.verified_at_ms>=0;}
 export function readSupervisorState(dir,revision){
  const file=join(dir,filename);

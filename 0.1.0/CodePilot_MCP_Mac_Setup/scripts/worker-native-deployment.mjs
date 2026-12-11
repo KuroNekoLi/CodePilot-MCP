@@ -18,6 +18,18 @@ export function assertWorkerDeployment(snapshot,session,target){
  if(snapshot?.maintenance_protocol!==2||snapshot.global?.admission!=='OPEN'||scoped?.device_id!==session.scope_id||scoped.effective_admission!=='BLOCKED'||active?.session_id!==session.session_id||active.generation!==session.generation||active.deployment_id!==session.deployment_id||active.state!=='DEPLOYING'||active.state_version!==session.state_version||active.target_revision!==target||scoped.leases?.drained!==true||scoped.leases.live_count!==0||snapshot.evaluated_at_ms>=active.deadline_at_ms||snapshot.evaluated_at_ms-active.heartbeat_at_ms>=120000)throw Error('NATIVE_WORKER_DEPLOYMENT_UNVERIFIED');
  return scoped;
 }
+export function readWorkerRestartJournal(configDir){
+ const path=join(configDir,'maintenance-deployment-v2.json');
+ if(!existsSync(join(configDir,'release-cutover.lock'))||!existsSync(path))throw Error('NATIVE_RESTART_LOCK_REQUIRED');
+ const j=JSON.parse(readFileSync(path,'utf8')),s=j.session;
+ if(j.schema_version!==2||j.state!=='DRAINED'||j.pending_request||s?.state!=='DRAINED'||s.scope_type!=='WORKER'||s.owner_type!=='ADMIN'||s.operation_kind!=='MANUAL'||s.reason_code!=='NATIVE_RUNTIME_RESTART'||s.previous_revision!==s.target_revision||s.target_revision!==j.input?.target_revision||s.deployment_id!==j.input?.deployment_id||j.input?.operation_kind!=='MANUAL')throw Error('NATIVE_RESTART_SESSION_REQUIRED');
+ return j;
+}
+export function assertWorkerRestart(snapshot,session,revision){
+ const scoped=snapshot?.workers?.length===1?snapshot.workers[0]:null,active=scoped?.active_session;
+ if(snapshot?.maintenance_protocol!==2||snapshot.global?.admission!=='OPEN'||scoped?.device_id!==session.scope_id||scoped.effective_admission!=='BLOCKED'||active?.session_id!==session.session_id||active.generation!==session.generation||active.deployment_id!==session.deployment_id||active.state!=='DRAINED'||active.state_version!==session.state_version||active.operation_kind!=='MANUAL'||active.reason_code!=='NATIVE_RUNTIME_RESTART'||active.target_revision!==revision||active.previous_revision!==revision||scoped.leases?.drained!==true||scoped.leases.live_count!==0||scoped.leases.unresolved_publisher!==0||!Number.isFinite(snapshot.evaluated_at_ms)||!Number.isFinite(active.deadline_at_ms)||!Number.isFinite(active.heartbeat_at_ms)||snapshot.evaluated_at_ms>=active.deadline_at_ms||snapshot.evaluated_at_ms-active.heartbeat_at_ms>=120000)throw Error('NATIVE_WORKER_RESTART_UNVERIFIED');
+ return scoped;
+}
 export function ownerAdminRequest(env=process.env,spawn=spawnSync,platform=process.platform){
  const target=env.CODEPILOT_RELEASE_DRAIN_SSH_TARGET,identity=env.CODEPILOT_RELEASE_DRAIN_SSH_IDENTITY;
  if(!/^[a-z_][a-z0-9_-]*@[A-Za-z0-9][A-Za-z0-9.-]*$/.test(target??'')||typeof identity!=='string'||!isAbsolute(identity))throw Error('NATIVE_ADMIN_SSH_CONFIG_REQUIRED');
@@ -40,14 +52,14 @@ export function updateWindowsPin(configDir,root,previousRevision,revision){
  writeFileSync(temp,JSON.stringify({commit:revision,release:revision.slice(0,7)},null,2)+'\n',{flag:'wx',mode:0o600});
  renameSync(temp,pin);
 }
-export function runInstaller(script,previousRoot,env=process.env){
+export function runInstaller(script,previousRoot,env=process.env,action='update-v2-install'){
  return new Promise((resolve,reject)=>{
-  const child=spawn(process.execPath,[script,'update-v2-install','--previous-root',previousRoot],{env,stdio:'inherit',windowsHide:true});
+  const child=spawn(process.execPath,[script,action,'--previous-root',previousRoot],{env,stdio:'inherit',windowsHide:true});
   child.once('error',()=>reject(Error('NATIVE_WORKER_INSTALL_FAILED')));
   child.once('close',code=>code===0?resolve():reject(Error('NATIVE_WORKER_INSTALL_FAILED')));
  });
 }
-export async function superviseWorkerRelease({configDir,root,previousRevision,targetRevision,readCentral,observePrevious,observeTarget,install,savePin=()=>{},request=ownerAdminRequest()}){
+export async function superviseWorkerRelease({configDir,root,previousRevision,targetRevision,readCentral,observePrevious,observeTarget,install,savePin=()=>{},request=ownerAdminRequest(),restart=false}){
  const central=await readCentral();
  if(central?.maintenance_protocol!==2||central.global?.admission!=='OPEN'||central.workers?.length!==1||central.workers[0]?.effective_admission!=='OPEN')throw Error('NATIVE_WORKER_SCOPE_UNAVAILABLE');
  const scope={type:'WORKER',id:central.workers[0].device_id};
@@ -55,10 +67,10 @@ export async function superviseWorkerRelease({configDir,root,previousRevision,ta
  mkdirSync(configDir,{recursive:true,mode:0o700});
  try{mkdirSync(lock,{mode:0o700});}catch(e){if(e.code==='EEXIST')throw Error('RELEASE_CUTOVER_LOCKED');throw e;}
  try{
-  return await runOwnedDeployment({request,scope,targetRevision,previousRevision,observePrevious,install,writeJournal:journalWriter(configDir),verify:async s=>{
+  return await runOwnedDeployment({request,scope,targetRevision,previousRevision,observePrevious,install,restart,writeJournal:journalWriter(configDir),verify:async s=>{
    const proof=await observeTarget();
    if(proof?.revision!==targetRevision||proof.health_ready!==true)throw Error('NATIVE_DEPLOYMENT_TARGET_UNVERIFIED');
-   assertWorkerDeployment(await readCentral(),s,targetRevision);
+   if(restart)assertWorkerRestart(await readCentral(),s,targetRevision);else assertWorkerDeployment(await readCentral(),s,targetRevision);
    await savePin();
    return {...proof,protocol:2,round_trip:true};
   }});

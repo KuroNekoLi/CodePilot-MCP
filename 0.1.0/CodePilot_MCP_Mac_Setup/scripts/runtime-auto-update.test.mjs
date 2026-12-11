@@ -173,7 +173,7 @@ test('Windows startup only reconnects an explicitly stopped pinned runtime',t=>{
  const opts={dir,root,revision,identity,readPin:()=>({commit:revision,release:revision.slice(0,7)}),readStatus:()=>status,start:()=>{starts++;status=healthy;}};
  assert.equal(recoverWindowsRuntime(opts),false);assert.equal(starts,0);
  status={process_running:false};assert.equal(recoverWindowsRuntime(opts),true);assert.equal(starts,1);
- status={...healthy,healthy:false};assert.throws(()=>recoverWindowsRuntime(opts),/RUNNING_TARGET_REVIEW_REQUIRED/);
+ status={...healthy,healthy:false};assert.throws(()=>recoverWindowsRuntime(opts),/OWNED_RUNTIME_UNHEALTHY/);
  status={...healthy,process:{target_kind:'command',target_value:'other'}};assert.throws(()=>recoverWindowsRuntime(opts),/RUNNING_TARGET_REVIEW_REQUIRED/);
  status={};assert.throws(()=>recoverWindowsRuntime(opts),/RUNNING_TARGET_REVIEW_REQUIRED/);
  status={...healthy,tunnel_id:'other'};assert.throws(()=>recoverWindowsRuntime(opts),/RUNNING_TARGET_REVIEW_REQUIRED/);

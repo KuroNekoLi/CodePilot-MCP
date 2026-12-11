@@ -164,6 +164,7 @@ export function recoverWindowsRuntime({dir,root,revision,readStatus,start,readPi
  const check=s=>s?.process_running===true&&s.ready===true&&s.healthy===true&&s.alias===identity.alias&&s.tunnel_id===identity.tunnelId&&s.process?.target_kind==='command'&&s.process.target_value===expected;
  const before=readStatus();
  if(check(before))return false;
+ if(before?.process_running===true&&before.alias===identity.alias&&before.tunnel_id===identity.tunnelId&&before.process?.target_kind==='command'&&before.process.target_value===expected&&typeof before.ready==='boolean'&&typeof before.healthy==='boolean'&&(!before.ready||!before.healthy))throw Error('AUTO_START_OWNED_RUNTIME_UNHEALTHY');
  if(before?.process_running!==false||before.alias&&before.alias!==identity.alias||before.tunnel_id&&before.tunnel_id!==identity.tunnelId)throw Error('AUTO_START_RUNNING_TARGET_REVIEW_REQUIRED');
  assertNoRecovery(dir);
  start();
@@ -241,7 +242,22 @@ export function autoUpdateOnce(dir=configDir(),{bootstrapRevision,desired}={}){
     decision=windowsCycleDecision({previous,recover:()=>{
      let recovered;
      try{recovered=ensureWindowsRuntime(dir,oldRoot,previous);}
-     catch(e){persist(retryFailure(state,'health'));throw e;}
+     catch(e){
+      const next=retryFailure(state,'health');
+      next.health.owned_unhealthy=e?.message==='AUTO_START_OWNED_RUNTIME_UNHEALTHY'?Math.min(20,(state.health.owned_unhealthy??0)+1):0;
+      persist(next);
+      if(next.health.owned_unhealthy<3)throw e;
+      assertNoRecovery(dir);
+      lock.markMutating();
+      command(process.execPath,[join(oldRoot,'scripts','codepilot.mjs'),'restart-v3-auto','--previous-root',oldRoot],{cwd:oldRoot,env:{...process.env,CODEPILOT_RELEASE_DRAIN_SSH_TARGET:c.ssh_target,CODEPILOT_RELEASE_DRAIN_SSH_IDENTITY:c.ssh_identity},timeout:2400000});
+      const cfg=JSON.parse(readFileSync(join(dir,'config.json'),'utf8'));
+      const pin=()=>JSON.parse(readFileSync(join(dir,'approved-windows-release.json'),'utf8'));
+      if(readAutoPin(dir).commit!==previous)throw Error('NATIVE_RESTART_PIN_MISMATCH');
+      assertNoRecovery(dir);
+      recoverWindowsRuntime({dir,root:oldRoot,revision:previous,identity:{alias:cfg.alias||'codepilot-windows',tunnelId:cfg.tunnelId},readPin:pin,readStatus:()=>JSON.parse(command(process.execPath,[join(oldRoot,'scripts','codepilot.mjs'),'status'],{cwd:oldRoot,timeout:30000})),start:()=>{throw Error('NATIVE_RESTART_READBACK_FAILED')}});
+      lock.markFinished();
+      recovered=true;
+     }
      persist(markKnownGood(retrySuccess(state,'health'),previous));
      return recovered;
     },fetchApproved:()=>{
