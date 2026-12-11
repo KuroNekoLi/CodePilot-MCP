@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtempSync,writeFileSync,mkdirSync,rmSync,readFileSync} from 'node:fs';
+import {mkdtempSync,writeFileSync,mkdirSync,rmSync,readFileSync,realpathSync,symlinkSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {APPROVED_REF,approvedRevision,readAutoConfig,readAutoPin,saveAutoPin,assertNoRecovery,releaseRoot} from './runtime-auto-update.mjs';
@@ -216,7 +216,8 @@ import {bootstrapPaths,resolveVersionedSupervisor,runVersionedSupervisor} from '
 import {dirname} from 'node:path';
 import {autoUpdateOnce} from './runtime-auto-update.mjs';
 function bootstrapFixture(t){
- const dir=fixture(t),home=join(dir,'home'),paths=bootstrapPaths('win32',home,{APPDATA:dir});
+ // macOS TMPDIR can be a symlink (/var -> /private/var). Keep production root verification strict.
+ const dir=realpathSync(fixture(t)),home=join(dir,'home'),paths=bootstrapPaths('win32',home,{APPDATA:dir});
  mkdirSync(paths.dir,{recursive:true});
  const pins=revision=>{
   writeFileSync(join(paths.dir,'runtime-auto-pin.json'),JSON.stringify({schema:1,commit:revision,release:revision.slice(0,7)}));
@@ -362,4 +363,12 @@ test('V3 migration verifies both enabled triggers, exact user and silent task ac
  assert.doesNotThrow(()=>validateV3Task({...task,state:'Running'},{...expected,allowRunning:true}));
  assert.throws(()=>validateV3Task({...task,state:'Running'},expected),/NOT_QUIESCENT/);
  for(const changed of [{triggers:triggers.slice(0,1)},{triggers:[triggers[0],{...triggers[1],user:'other'}]},{triggers:[{...triggers[0],enabled:false},triggers[1]]},{multiple:'Parallel'},{actions:[{Execute:host,Arguments:'other'}]}])assert.throws(()=>validateV3Task({...task,...changed},expected),/V3_TASK_REVIEW_REQUIRED/);
+});
+
+test('bootstrap still refuses a symlinked release ancestor after fixture canonicalization',t=>{
+ const f=bootstrapFixture(t),dir=realpathSync(fixture(t)),alias=join(dir,'alias');
+ const home=dirname(dirname(dirname(dirname(dirname(f.paths.root(old))))));
+ symlinkSync(home,alias,process.platform==='win32'?'junction':'dir');
+ const paths={dir:f.paths.dir,root:rev=>join(alias,'Documents','CodePilot-Releases',rev.slice(0,7),'0.1.0','CodePilot_MCP_Mac_Setup')};
+ assert.throws(()=>resolveVersionedSupervisor({platform:'win32',paths,git:f.git}),/ROOT_INVALID/);
 });
