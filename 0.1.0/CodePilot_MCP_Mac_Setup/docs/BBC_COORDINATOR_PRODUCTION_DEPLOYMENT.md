@@ -121,3 +121,8 @@ recreate only the Coordinator through its approved Safe Drain procedure.
 Do not use a worker-local environment override. Invalid settings fail closed.
 Changing the window is not an instruction to delete materials, existing jobs, or
 Firebase objects. Historical BBC cleanup is a separate maintenance operation.
+
+
+## ELP private projection activation
+
+See [ELP Owner Provisioning Contract](ELP_OWNER_PROVISIONING.md). Runtime activation is separate from credential bootstrap and requires independently verified Owner, preflight and deployment readback evidence.

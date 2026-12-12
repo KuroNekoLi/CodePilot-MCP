@@ -139,7 +139,7 @@ test("artifact garbage collection deletes only old unregistered blobs and is ide
 
 test("HTTP API provisions identities, enforces lease fencing, hashes artifacts and resumes publication idempotently",async()=>{
   const f=await fixture();try{
-    assert.equal((await json(f.base,"/readyz")).response.status,200);
+    const ready=await json(f.base,"/readyz");assert.equal(ready.response.status,200);assert.equal(ready.body.private_projection_mode,"off");
     const provision=await json(f.base,"/api/v1/admin/workflows",admin("POST",workflow));assert.equal(provision.response.status,201);
     const identity={worker_id:"worker-mac",device_id:"device-mac",runtime_id:"codepilot",session_id:"session-a",instance_id:"instance-a",platform:"darwin",capabilities:["bbc.pipeline"]};
     const created=await json(f.base,"/api/v1/admin/workers",{...admin("POST",identity),headers:{...admin("POST",identity).headers,"idempotency-key":"provision-mac"}});assert.equal(created.response.status,201);const token=created.body.token as string;

@@ -23,7 +23,7 @@ import type { BbcFirebaseTarget } from "../publisher/contract.js";
 import { BBC_PUBLICATION_MAX_MEDIA, BBC_PUBLICATION_MAX_SMALL, BBC_PUBLICATION_MAX_TITLE_LENGTH } from "../workflows/bbc-publication-limits.js";
 
 export type PrivateProjection = (input:{target:BbcFirebaseTarget&{material_id:string};readback:Record<string,string>;readClaim:()=>ReturnType<typeof readContentPublicationClaim>})=>Promise<{schema_version:1;scope:"private";materialId:string;releaseId:string;generation:number;manifestSha256:string;pageCount:number;publicationId:string;publicationGeneration:number;executionAttempt:number}>;
-export type CoordinatorServerOptions = { privateProjection?:PrivateProjection; museNativeValidator?:NativeValidatorConfig; databasePath: string; artifactDirectory: string; adminToken: string; migrationToken?:string; dashboardToken?: string; maxArtifactBytes?: number; maxArtifactStorageBytes?: number; maxConcurrentUploads?: number; publisherTarget?:BbcFirebaseTarget; publisherToken?:string; publisherBaseUrl?:string;
+export type CoordinatorServerOptions = { privateProjectionMode?:"off"|"verify"|"enabled"; privateProjection?:PrivateProjection; museNativeValidator?:NativeValidatorConfig; databasePath: string; artifactDirectory: string; adminToken: string; migrationToken?:string; dashboardToken?: string; maxArtifactBytes?: number; maxArtifactStorageBytes?: number; maxConcurrentUploads?: number; publisherTarget?:BbcFirebaseTarget; publisherToken?:string; publisherBaseUrl?:string;
   /** @deprecated Accepted for legacy fixture compatibility only; no embedded Publisher is started. */
   firebasePublisher?:{target:BbcFirebaseTarget;credentialProvider:()=>Promise<string>|string;publisherId:string;catalogProtocol?:2|3}; publisherTestHooks?:unknown };
 const API = "/api/v1";
@@ -214,6 +214,8 @@ function publisherWorkPackage(db:ReturnType<typeof openCoordinatorDatabase>,row:
   return {publication:{publication_id:row.publication_id,job_id:row.job_id,manifest_hash:row.manifest_hash,publication_generation:row.publication_generation,execution_attempt:row.execution_attempt,state:row.state,reconciliation_required:row.state==="RECONCILE_REQUIRED"},job:{job_id:job.job_id,job_key:job.job_key,video_id:videoId,title:job.title,category:typeof job.checkpoint.category==="string"?job.checkpoint.category:null,checkpoint:{...job.checkpoint,quality_gate:qualityPayload.quality_gate}},target,quality_receipt:{receipt_id:quality.receipt_id,receipt_sha256:quality.receipt_sha256,payload:qualityPayload},artifacts:{media:{sha256:media.sha256,size_bytes:Number(media.size_bytes)},subtitle:{sha256:subtitle.sha256,size_bytes:Number(subtitle.size_bytes)},learning_content:{sha256:learning.sha256,size_bytes:Number(learning.size_bytes)}}};
 }
 export function createCoordinatorServer(options:CoordinatorServerOptions):Server {
+  const projectionMode=options.privateProjectionMode??(options.privateProjection?"enabled":"off");
+  if((projectionMode==="enabled")!==Boolean(options.privateProjection))throw Error("CONTENT_PROJECTION_MODE_MISMATCH");
   if(options.adminToken.length<32)throw new Error("COORDINATOR_ADMIN_TOKEN_TOO_SHORT");
   if(options.migrationToken!==undefined&&options.migrationToken.length<32)throw new Error("COORDINATOR_MIGRATION_TOKEN_TOO_SHORT");
   const db=openCoordinatorDatabase(options.databasePath),artifactRoot=resolve(options.artifactDirectory),maxArtifactBytes=options.maxArtifactBytes??20*1024*1024,maxArtifactStorageBytes=options.maxArtifactStorageBytes??1024*1024*1024;
@@ -253,7 +255,7 @@ export function createCoordinatorServer(options:CoordinatorServerOptions):Server
     const requestId=randomUUID(),method=req.method??"GET",url=new URL(req.url??"/","http://coordinator.local"),path=url.pathname;
     try{
       if(method==="GET"&&path==="/healthz")return send(res,200,{status:"ok"});
-      if(method==="GET"&&path==="/readyz"){db.prepare("SELECT 1").get();return send(res,200,{status:"ready",schema_version:4,database_schema_version:Number(db.pragma("user_version",{simple:true})),maintenance_protocol:MAINTENANCE_PROTOCOL});}
+      if(method==="GET"&&path==="/readyz"){db.prepare("SELECT 1").get();return send(res,200,{status:"ready",schema_version:4,database_schema_version:Number(db.pragma("user_version",{simple:true})),maintenance_protocol:MAINTENANCE_PROTOCOL,private_projection_mode:projectionMode});}
       if(path.startsWith(`${API}/publisher/`)){
         if(!publisherAllowed(req,options.publisherToken))return fail(res,401,"COORDINATOR_PUBLISHER_AUTH_REQUIRED",requestId);
         if(method==="GET"&&path===`${API}/publisher/readiness`){

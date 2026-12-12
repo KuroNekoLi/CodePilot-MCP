@@ -24,6 +24,7 @@ const nativeEnv=["MUSE_NATIVE_PYTHON","MUSE_NATIVE_WRAPPER","MUSE_NATIVE_BUNDLE"
 if(nativeEnv.some(Boolean)&&!nativeEnv.every(Boolean))throw Error("COORDINATOR_NATIVE_CONFIG_INCOMPLETE");
 const privateProjection=await loadPrivateProjection(process.env,publisherTarget);
 const server=createCoordinatorServer({
+  privateProjectionMode:privateProjection.mode,
   ...(privateProjection.projection?{privateProjection:privateProjection.projection}:{}),
   ...(nativeEnv.every(Boolean)?{museNativeValidator:{python:nativeEnv[0]!,wrapper:nativeEnv[1]!,bundle:nativeEnv[2]!,manifestSha256:nativeEnv[3]!,dart:nativeEnv[4]!}}:{}),databasePath:resolve(dataDirectory,"coordinator.sqlite3"),artifactDirectory:resolve(dataDirectory,"artifacts"),adminToken,
   ...(process.env.WORKFLOW_COORDINATOR_DASHBOARD_TOKEN?{dashboardToken:process.env.WORKFLOW_COORDINATOR_DASHBOARD_TOKEN}:{}),

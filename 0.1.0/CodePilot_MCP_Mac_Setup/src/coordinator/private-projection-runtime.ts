@@ -11,9 +11,9 @@ type RuntimeModule = {
 
 /** Owner-provisioned, immutable, read-only mount. No worker request controls
  * the module path, provider project, or credential file. */
-export async function loadPrivateProjection(env: NodeJS.ProcessEnv, target?: BbcFirebaseTarget) {
+export async function loadPrivateProjection(env: NodeJS.ProcessEnv, target?: BbcFirebaseTarget): Promise<{mode:"off"|"verify"|"enabled";projection:PrivateProjection|undefined}> {
   const mode = env.ELP_PRIVATE_PROJECTION_MODE ?? "off";
-  if (!["off", "verify", "enabled"].includes(mode)) throw Error("CONTENT_PROJECTION_MODE_INVALID");
+  if (mode!=="off"&&mode!=="verify"&&mode!=="enabled") throw Error("CONTENT_PROJECTION_MODE_INVALID");
   if (mode === "off") return { mode, projection: undefined };
   const root = env.ELP_PRIVATE_PROJECTION_ROOT ?? "/opt/elp-private-projection";
   if (!isAbsolute(root) || !existsSync(root) || lstatSync(root).isSymbolicLink()) throw Error("CONTENT_PROJECTION_RUNTIME_MISSING");
