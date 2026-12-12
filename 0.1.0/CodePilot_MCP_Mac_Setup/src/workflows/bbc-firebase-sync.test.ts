@@ -187,7 +187,7 @@ test("Storage uploads enforce create-only generation preconditions and reject co
   const base = `http://127.0.0.1:${address.port}`;
   try {
     const provider=()=>"adapter-test-token";
-    const publish = (category:string|null=null,decision?:unknown,requireCategory=false,requireReadOnlyAtomicCategorySnapshot=false) => publishBbcArtifacts({
+    const publish = (category:string|null=null,decision?:unknown,requireCategory=false,requireReadOnlyAtomicCategorySnapshot=false,contentCandidate?:import("./bbc-firebase-sync.js").BbcPublicationContext["contentCandidate"]) => publishBbcArtifacts({
       video_id: videoId,
       title: "Synthetic BBC publication",
       category,
@@ -203,6 +203,7 @@ test("Storage uploads enforce create-only generation preconditions and reject co
       target: { project: "adapter-test-project", bucket: "adapter-test-bucket", uid: "adapter-test-owner", firestoreBase: base, storageBase: base, storageUploadBase: base },
       requireCategory,
       requireReadOnlyAtomicCategorySnapshot,
+      ...(contentCandidate?{contentCandidate}:{}),
       publisherIdentity: { service: "adapter-test", publication_id: "adapter-test-publication", generation: 1 },
       credentialProvider: provider,
       artifactProvider: { root: fixtureRoot, resolve: async () => ({ media_path: mediaPath, subtitle_path: subtitlePath, learning_content_path: learningPath }) },
@@ -260,7 +261,27 @@ test("Storage uploads enforce create-only generation preconditions and reject co
     await assert.rejects(listBbcCategoryTaxonomy(target,provider,3,true),/CATEGORY_SNAPSHOT_REQUIRED/);
     await assert.rejects(publish(decision.category,decision,true,true),/CATEGORY_SNAPSHOT_REQUIRED/);
     assert.equal(categoryQueries,beforePublication,"strict atomic mode never uses fallback taxonomy query");
-    const first=await publish(decision.category,decision);
+    let shadow:ReturnType<typeof import("../publisher/content-candidate.js").prepareContentCandidate>|undefined;
+    await assert.rejects(publish(decision.category,decision,false,false,{
+      ref:{scope:"platform",ownerId:null,materialId,releaseId:"shadow-r1"},
+      accept:()=>{throw Error("unexpected shadow callback");}
+    }),/CONTENT_SHADOW_SCOPE_MISMATCH/);
+    assert.equal(categoryQueries,beforePublication,"wrong scope must fail before catalog query");
+    const first=await publish(decision.category,decision,false,false,{
+      ref:{scope:"private",ownerId:uid,materialId,releaseId:"shadow-r1"},
+      accept:candidate=>{shadow=candidate;}
+    });
+    assert.ok(shadow,"actual Publisher core emitted a content candidate");
+    const manifest=JSON.parse(shadow.manifestJson);
+    assert.equal(digest(Buffer.from(shadow.manifestJson)),shadow.manifestSha256);
+    assert.equal(digest(Buffer.from(shadow.indexJson)),shadow.indexSha256);
+    assert.equal(manifest.scope,"private");
+    assert.equal(manifest.ownerId,uid);
+    assert.equal(manifest.artifacts.find((a:{kind:string})=>a.kind==="audio").sha256,digest(media));
+    assert.equal(manifest.artifacts.find((a:{kind:string})=>a.kind==="transcript").sha256,digest(subtitle));
+    assert.equal(manifest.artifacts.find((a:{kind:string})=>a.kind==="learning").sha256,canonicalLearning.sha256);
+    assert.ok(JSON.parse(shadow.indexJson).postings.length>0);
+    console.log("PUBLISHER_SHADOW_CONTRACT_PASS");
     assert.equal(categoryQueries-beforePublication,2,"publication always has canonical planning and readback queries");
     const afterCreation=categoryQueries;
     const refreshed=await listBbcCategoryTaxonomy(target,provider);
