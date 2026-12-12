@@ -1049,6 +1049,18 @@ export function claimPublication(db:Database.Database,owner:string,now=Date.now(
     return db.prepare("SELECT * FROM coordinator_publications WHERE publication_id=?").get(row.publication_id) as PublicationRow;
   });return claim.immediate();
 }
+/** Internal authority snapshot only: this is not a bearer grant and must not
+ * be returned to an untrusted worker as proof of Firebase ownership.
+ * The caller must serialize target issue/revoke with the lease lifecycle. */
+export function readContentPublicationClaim(db:Database.Database,publicationId:string,owner:string,expectedTarget:{project:string;bucket:string;uid:string;material_id:string},now=Date.now()){
+  const row=db.prepare("SELECT * FROM coordinator_publications WHERE publication_id=? AND publisher_owner=? AND state='PUBLISHING' AND publisher_lease_until_ms>?").get(publicationId,owner,now) as PublicationRow|undefined;
+  if(!row||!row.publisher_lease_until_ms||row.publisher_lease_until_ms>now+120_000||!Number.isSafeInteger(row.execution_attempt)||row.execution_attempt<1||!Number.isSafeInteger(row.publication_generation)||row.publication_generation<1)throw Error("COORDINATOR_PUBLISHER_OWNERSHIP_LOST");
+  const target=JSON.parse(row.target_json);
+  if(!["project","bucket","uid","material_id"].every(k=>target[k]===expectedTarget[k as keyof typeof expectedTarget]))throw Error("COORDINATOR_PUBLICATION_TARGET_MISMATCH");
+  return {publicationId:row.publication_id,publicationGeneration:row.publication_generation,executionAttempt:row.execution_attempt,
+    leaseUntilMs:row.publisher_lease_until_ms,ownerId:target.uid as string,materialId:target.material_id as string,state:"PUBLISHING" as const};
+}
+
 export function renewPublicationOwnership(db:Database.Database,publicationId:string,owner:string,now=Date.now(),leaseMs=120_000){
   const changed=db.prepare("UPDATE coordinator_publications SET publisher_lease_until_ms=?,updated_at_ms=? WHERE publication_id=? AND publisher_owner=? AND state='PUBLISHING' AND publisher_lease_until_ms>?").run(now+leaseMs,now,publicationId,owner,now).changes;
   if(changed!==1)throw new Error("COORDINATOR_PUBLISHER_OWNERSHIP_LOST");

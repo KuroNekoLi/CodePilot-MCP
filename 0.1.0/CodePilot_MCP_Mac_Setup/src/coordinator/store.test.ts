@@ -1,3 +1,4 @@
+import {readContentPublicationClaim} from './store.js';
 import { ADMIN, beginMaintenance, transitionMaintenance } from "./maintenance.js";
 import { emergencyMaintenanceRevoke } from "./store.js";
 import { beginBbcDiscoverySweep,finishBbcDiscoverySweep } from "./store.js";
@@ -200,13 +201,20 @@ test("publication request is idempotent and worker-provided Firebase readback is
     assert.equal(one.state,"REQUESTED");
     assert.equal(getJob(f.db,job.job_id)?.status,"BLOCKED");
     assert.throws(()=>reportCheckpoint(f.db,job.job_id,{worker_id:"mac",fencing_token:job.fencing_token},{stage:job.stage,status:"PENDING"},NOW+4),/COORDINATOR_LEASE_LOST/);
-    const publisher=claimPublication(f.db,"publisher-a",NOW+4)!;assert.equal(publisher.publication_id,one.publication_id);assert.equal(claimPublication(f.db,"publisher-b",NOW+4),null);
+    const publisher=claimPublication(f.db,"publisher-a",NOW+4)!;const live=readContentPublicationClaim(f.db,publisher.publication_id,"publisher-a",target,NOW+4);
+    assert.equal(live.executionAttempt,1);assert.equal(live.publicationGeneration,publisher.publication_generation);assert.equal(live.leaseUntilMs,NOW+120_004);
+    assert.throws(()=>readContentPublicationClaim(f.db,publisher.publication_id,"publisher-b",target,NOW+4),/OWNERSHIP_LOST/);
+    assert.throws(()=>readContentPublicationClaim(f.db,publisher.publication_id,"publisher-a",{...target,uid:"other"},NOW+4),/TARGET_MISMATCH/);
+    assert.throws(()=>readContentPublicationClaim(f.db,publisher.publication_id,"publisher-a",target,NOW+120_005),/OWNERSHIP_LOST/);
+    assert.equal(publisher.publication_id,one.publication_id);assert.equal(claimPublication(f.db,"publisher-b",NOW+4),null);
     assert.equal(claimPublication(f.db,"publisher-b",NOW+120_005),null);
     const maintenance=beginMaintenance(f.db,ADMIN,{scope:{type:"GLOBAL",id:"GLOBAL"},operation_kind:"MANUAL",reason_code:"TEST_RECONCILE"},NOW+120_005);
     emergencyMaintenanceRevoke(f.db,ADMIN,{session_id:maintenance.session_id,generation:maintenance.generation,expected_state_version:maintenance.state_version,reason:"Publisher stopped and external readback checked",resource:{kind:"PUBLISHER",publication_id:publisher.publication_id,owner:"publisher-a",publication_generation:publisher.publication_generation,execution_attempt:publisher.execution_attempt,prior_process_stopped:true,external_write_quiescent:true,readback_sha256:"a".repeat(64),observed_at_ms:NOW+120_005}},NOW+120_005);
     const drained=transitionMaintenance(f.db,ADMIN,maintenance.session_id,{generation:maintenance.generation,expected_state_version:maintenance.state_version,action:"observe-drain"},NOW+120_005);
     transitionMaintenance(f.db,ADMIN,drained.session_id,{generation:drained.generation,expected_state_version:drained.state_version,action:"complete",evidence:{kind:"NO_SIDE_EFFECTS"}},NOW+120_005);
-    const recovered=claimPublication(f.db,"publisher-b",NOW+120_005)!;assert.equal(recovered.publisher_owner,"publisher-b");assert.throws(()=>finishPublication(f.db,publisher,"publisher-a",{server_generated:true},NOW+120_006),/COORDINATOR_PUBLISHER_OWNERSHIP_LOST/);
+    const recovered=claimPublication(f.db,"publisher-b",NOW+120_005)!;const nextClaim=readContentPublicationClaim(f.db,recovered.publication_id,"publisher-b",target,NOW+120_005);assert.equal(nextClaim.executionAttempt,2);assert.equal(nextClaim.publicationGeneration,live.publicationGeneration);
+    assert.throws(()=>readContentPublicationClaim(f.db,publisher.publication_id,"publisher-a",target,NOW+120_005),/OWNERSHIP_LOST/);
+    assert.equal(recovered.publisher_owner,"publisher-b");assert.throws(()=>finishPublication(f.db,publisher,"publisher-a",{server_generated:true},NOW+120_006),/COORDINATOR_PUBLISHER_OWNERSHIP_LOST/);
     finishPublication(f.db,recovered,"publisher-b",{server_generated:true},NOW+120_007);assert.equal(getJob(f.db,job.job_id)?.status,"COMPLETED");
   }finally{f.close();}
 });
