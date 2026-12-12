@@ -560,7 +560,16 @@ test("V3 prepare HTTP assembles quality receipt from stored evidence and exposes
   db.close();
   // The synthetic blobs are deliberately absent: Publisher must stop before provider I/O.
   const publisherToken=ADMIN;
-  const server=createCoordinatorServer({databasePath,artifactDirectory,adminToken:ADMIN,publisherToken,publisherTarget:{project:"demo-contract-http",bucket:"demo-contract-http.appspot.com",uid:"fixture"}});
+  let projectionCalls=0;
+  const server=createCoordinatorServer({databasePath,artifactDirectory,adminToken:ADMIN,publisherToken,publisherTarget:{project:"demo-contract-http",bucket:"demo-contract-http.appspot.com",uid:"fixture"},
+    privateProjection:async ({target,readback,readClaim})=>{
+      projectionCalls++;const live=readClaim();
+      assert.equal(target.material_id,"bbc_"+jobKey);
+      assert.equal(readback.media,media);assert.equal(readback.subtitle,subtitle);
+      if(projectionCalls===1)throw Error("fixture projection unavailable");
+      return {schema_version:1,scope:"private",materialId:target.material_id,releaseId:"release-fixture",generation:1,manifestSha256:"a".repeat(64),pageCount:1,publicationId:live.publicationId,publicationGeneration:live.publicationGeneration,executionAttempt:live.executionAttempt};
+    }});
+
   await new Promise<void>(resolve=>server.listen(0,"127.0.0.1",resolve));
   const addr=server.address();assert.ok(addr&&typeof addr!=="string");
   const base="http://127.0.0.1:"+addr.port;
@@ -591,8 +600,32 @@ test("V3 prepare HTTP assembles quality receipt from stored evidence and exposes
     assert.equal((await publisherRequest(renewPath,{owner:"publisher-contract-test"})).response.status,200);
     const invalidComplete=await publisherRequest(`/api/v1/publisher/publications/${prepared.body.publication_id}/complete`,{owner:"publisher-contract-test",receipt:{schema_version:1}});
     assert.equal(invalidComplete.response.status,400,"Coordinator rejects completion without Firebase readback evidence");
+    const completePath="/api/v1/publisher/publications/"+prepared.body.publication_id+"/complete";
+    const work=claim.body.publication;
+    const validReceipt={schema_version:1,source:"coordinator-external-publisher",publication_id:prepared.body.publication_id,
+      publication_generation:work.publication.publication_generation,manifest_hash:manifest,quality_receipt_id:work.quality_receipt.receipt_id,
+      verified_at:new Date().toISOString(),result:{firebase_sync_status:"VERIFIED",owner_uid:"fixture",material_id:"bbc_"+jobKey,
+      readback:{media,subtitle,reviewed_learning_content:learning,learning_content:learning}}};
+    const blocked=await publisherRequest(completePath,{owner:"publisher-contract-test",receipt:validReceipt});
+    assert.equal(blocked.response.status,503);
+    assert.equal(projectionCalls,1);
+    assert.equal((await json(base,statusPath,worker(token,"GET"))).body.state,"PUBLISHING");
     const failed=await publisherRequest(`/api/v1/publisher/publications/${prepared.body.publication_id}/fail`,{owner:"publisher-contract-test",error_code:"TEST_PUBLISHER_CRASH_AFTER_EXTERNAL_WRITE"});
     assert.equal(failed.response.status,200);assert.equal(failed.body.state,"RECONCILE_REQUIRED");
+    const retryDb=openCoordinatorDatabase(databasePath);
+    try{retryDb.prepare("UPDATE coordinator_publications SET publisher_lease_until_ms=? WHERE publication_id=? AND state='RECONCILE_REQUIRED'").run(Date.now()-1,prepared.body.publication_id);}finally{retryDb.close();}
+    const retry=await publisherRequest(claimRoute,{owner:"publisher-contract-retry"});
+    assert.equal(retry.response.status,200);
+    assert.equal(retry.body.publication.publication.execution_attempt,2);
+    const completed=await publisherRequest(completePath,{owner:"publisher-contract-retry",receipt:validReceipt});
+    assert.equal(completed.response.status,200);assert.equal(projectionCalls,2);
+    const receiptDb=openCoordinatorDatabase(databasePath);
+    try{
+      const row=receiptDb.prepare("SELECT state,receipt_json FROM coordinator_publications WHERE publication_id=?").get(prepared.body.publication_id) as {state:string;receipt_json:string};
+      assert.equal(row.state,"COMPLETED");
+      assert.equal(JSON.parse(row.receipt_json).content_projection.executionAttempt,2);
+    }finally{receiptDb.close();}
+
     // Unrecognized OS errors must not leak filesystem paths to the worker.
   }finally{await new Promise<void>(resolve=>server.close(()=>resolve()));await rm(root,{recursive:true,force:true,maxRetries:5,retryDelay:100});}
 });

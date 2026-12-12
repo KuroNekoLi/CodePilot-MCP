@@ -17,12 +17,13 @@ import {
   registerArtifact, registerWorkflow, releaseLease, renewLease, reportCheckpoint,
   canUpdateWorkerCapabilities, getBbcWorkerToolCapabilities, hasBbcWorkflowAccess, listJobArtifacts, listJobQualityReceipts, revokeWorker, stats, submitQualityReceipt, updateBbcWorkerToolCapabilities, updateWorkerCapabilities,
   assertPublicationQualityPayload, deriveV3PublicationQualityReceipt, claimPublication, preparePublication, finishPublication, failPublication, renewPublicationOwnership, getCoordinatorMaintenance, setCoordinatorMaintenance, workerCanAccessWorkflow,
-  type CoordinatorStatus, type StageDefinition, type PublicationRow,
+  readContentPublicationClaim, type CoordinatorStatus, type StageDefinition, type PublicationRow,
 } from "./store.js";
 import type { BbcFirebaseTarget } from "../publisher/contract.js";
 import { BBC_PUBLICATION_MAX_MEDIA, BBC_PUBLICATION_MAX_SMALL, BBC_PUBLICATION_MAX_TITLE_LENGTH } from "../workflows/bbc-publication-limits.js";
 
-export type CoordinatorServerOptions = { museNativeValidator?:NativeValidatorConfig; databasePath: string; artifactDirectory: string; adminToken: string; migrationToken?:string; dashboardToken?: string; maxArtifactBytes?: number; maxArtifactStorageBytes?: number; maxConcurrentUploads?: number; publisherTarget?:BbcFirebaseTarget; publisherToken?:string; publisherBaseUrl?:string;
+export type PrivateProjection = (input:{target:BbcFirebaseTarget&{material_id:string};readback:Record<string,string>;readClaim:()=>ReturnType<typeof readContentPublicationClaim>})=>Promise<{schema_version:1;scope:"private";materialId:string;releaseId:string;generation:number;manifestSha256:string;pageCount:number;publicationId:string;publicationGeneration:number;executionAttempt:number}>;
+export type CoordinatorServerOptions = { privateProjection?:PrivateProjection; museNativeValidator?:NativeValidatorConfig; databasePath: string; artifactDirectory: string; adminToken: string; migrationToken?:string; dashboardToken?: string; maxArtifactBytes?: number; maxArtifactStorageBytes?: number; maxConcurrentUploads?: number; publisherTarget?:BbcFirebaseTarget; publisherToken?:string; publisherBaseUrl?:string;
   /** @deprecated Accepted for legacy fixture compatibility only; no embedded Publisher is started. */
   firebasePublisher?:{target:BbcFirebaseTarget;credentialProvider:()=>Promise<string>|string;publisherId:string;catalogProtocol?:2|3}; publisherTestHooks?:unknown };
 const API = "/api/v1";
@@ -220,6 +221,7 @@ export function createCoordinatorServer(options:CoordinatorServerOptions):Server
   const maxConcurrentUploads=options.maxConcurrentUploads??4;if(!Number.isSafeInteger(maxConcurrentUploads)||maxConcurrentUploads<1||maxConcurrentUploads>16)throw new Error("COORDINATOR_UPLOAD_CONCURRENCY_INVALID");
   let reservedArtifactBytes=0,activeUploads=0;const activeTemps=new Set<string>();const inFlightArtifacts=new Map<string,number>(),artifactUploadLocks=new Map<string,Promise<void>>();
   let migrationCredentialActive=Boolean(options.migrationToken);
+  const projecting=new Set<string>();
   // Ephemeral execution state only. The existing Coordinator receipt remains the
   // durable authority; a restarted request can revalidate the same exact inputs.
   type NativeRun={workerId:string;jobId:string;fence:number;slot:number;dependency:string;state:"RUNNING"|"PASSED"|"FAILED";receipt_id?:string;error_code?:string;finishedAt?:number};
@@ -282,11 +284,31 @@ export function createCoordinatorServer(options:CoordinatorServerOptions):Server
           const row=db.prepare("SELECT * FROM coordinator_publications WHERE publication_id=? AND publisher_owner=? AND state='PUBLISHING' AND publisher_lease_until_ms>?").get(publicationId,input.owner,Date.now()) as PublicationRow|undefined;
           if(!row)return fail(res,409,"COORDINATOR_PUBLISHER_OWNERSHIP_LOST",requestId,true);
           if(action==="renew"){renewPublicationOwnership(db,publicationId,input.owner);return send(res,200,{renewed:true,publication_id:publicationId});}
+          if(projecting.has(publicationId))return fail(res,409,"COORDINATOR_CONTENT_PROJECTION_IN_PROGRESS",requestId,true);
           if(action==="fail"){if(!input.error_code)throw Error("COORDINATOR_PUBLISHER_ERROR_CODE_REQUIRED");failPublication(db,row,input.owner,input.error_code);return send(res,200,{failed:true,publication_id:publicationId,state:"RECONCILE_REQUIRED"});}
           const receipt=input.receipt as Record<string,any>|undefined,result=receipt?.result,readback=result?.readback;
           const expected=publisherWorkPackage(db,row);
           if(!receipt||receipt.schema_version!==1||receipt.source!=="coordinator-external-publisher"||receipt.publication_id!==row.publication_id||receipt.publication_generation!==row.publication_generation||receipt.manifest_hash!==row.manifest_hash||receipt.quality_receipt_id!==row.quality_receipt_id||typeof receipt.verified_at!=="string"||!Number.isFinite(Date.parse(receipt.verified_at))||result?.firebase_sync_status!=="VERIFIED"||!readback||readback.media!==expected.artifacts.media.sha256||readback.subtitle!==expected.artifacts.subtitle.sha256||readback.reviewed_learning_content!==expected.artifacts.learning_content.sha256)throw Error("COORDINATOR_PUBLISHER_READBACK_RECEIPT_INVALID");
-          finishPublication(db,row,input.owner,receipt);return send(res,200,{completed:true,publication_id:publicationId,state:"COMPLETED"});
+          let acceptedReceipt=receipt;
+          if(options.privateProjection){
+            if(result.owner_uid!==expected.target.uid||result.material_id!==expected.target.material_id||!HASH.test(readback.learning_content??""))throw Error("COORDINATOR_CONTENT_PROJECTION_RECEIPT_INVALID");
+            projecting.add(publicationId);
+            try{
+              const readClaim=()=>readContentPublicationClaim(db,publicationId,input.owner,expected.target);
+              const projected=await options.privateProjection({target:expected.target,readback,readClaim});
+              const live=readClaim();
+              if(projected.schema_version!==1||projected.scope!=="private"||projected.materialId!==expected.target.material_id||
+                projected.publicationId!==publicationId||projected.publicationGeneration!==live.publicationGeneration||projected.executionAttempt!==live.executionAttempt||
+                !/^[A-Za-z0-9_-]{1,128}$/.test(projected.releaseId)||!HASH.test(projected.manifestSha256)||
+                !Number.isSafeInteger(projected.generation)||projected.generation<1||!Number.isSafeInteger(projected.pageCount)||projected.pageCount<1)throw Error("COORDINATOR_CONTENT_PROJECTION_RECEIPT_INVALID");
+              acceptedReceipt={...receipt,content_projection:projected};
+            }catch{
+              // Keep lease/legacy readback reconcilable; the publisher's
+              // existing fail path may release it after the hook exits.
+              return fail(res,503,"COORDINATOR_CONTENT_PROJECTION_RETRY_REQUIRED",requestId,true);
+            }finally{projecting.delete(publicationId);}
+          }
+          finishPublication(db,row,input.owner,acceptedReceipt);return send(res,200,{completed:true,publication_id:publicationId,state:"COMPLETED"});
         }
         return fail(res,404,"COORDINATOR_PUBLISHER_ROUTE_NOT_FOUND",requestId);
       }
@@ -294,6 +316,7 @@ export function createCoordinatorServer(options:CoordinatorServerOptions):Server
       if(method==="GET"&&path==="/dashboard"){res.writeHead(200,{"content-type":"text/html; charset=utf-8","cache-control":"no-store","content-security-policy":"default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; form-action 'none'","x-content-type-options":"nosniff"});res.end(DASHBOARD_HTML);return;}
       if(method==="GET"&&path===`${API}/dashboard`){if(!dashboardAllowed(req,options.dashboardToken))return fail(res,401,"COORDINATOR_DASHBOARD_AUTH_REQUIRED",requestId);const summary=stats(db),jobs=listJobs(db,{workflow_id:"bbc-pipeline-v1",limit:200}).map(({checkpoint:_checkpoint,...job})=>job),now=Date.now(),workerRows=summary.workers.map(worker=>({...worker,active:Number(worker.last_seen_ms)>now-90_000}));return send(res,200,{job_count:summary.jobs.filter((row:any)=>row.workflow_id==="bbc-pipeline-v1").reduce((count:number,row:any)=>count+Number(row.count),0),running_count:summary.jobs.filter((row:any)=>row.workflow_id==="bbc-pipeline-v1"&&row.status==="RUNNING").reduce((count:number,row:any)=>count+Number(row.count),0),jobs,workers:workerRows,artifact_disk_bytes:artifactDiskBytes(artifactRoot),artifact_quota_bytes:maxArtifactStorageBytes});}
       if(path.startsWith("/api/v2/maintenance/")&&adminAllowed(req,options.adminToken)){
+        if(method==="POST"&&projecting.size>0&&/revoke/i.test(path))return fail(res,409,"COORDINATOR_CONTENT_PROJECTION_IN_PROGRESS",requestId,true);
         const result=maintenanceRoute(db,ADMIN,method,path,method==="POST"?await jsonBody(req):undefined,req.headers["idempotency-key"]);
         return send(res,result.status,{...result.body as object,request_id:requestId});
       }
