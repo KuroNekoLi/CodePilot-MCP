@@ -50,7 +50,7 @@ class HostTest(unittest.TestCase):
             return (("CANARY", self.material) if self.enabled else ("OFF", "")), "true" if self.enabled else "false", self.material, "enabled" if self.enabled else "off"
 
         def readiness():
-            return ({"status": "ready", "schema_version": 4, "maintenance_protocol": 2, "publisher_projection_required": self.enabled, "publisher_projection_canary": self.enabled},
+            return ({"status": "ready", "schema_version": 4, "maintenance_protocol": 2, "projection_config_recovery_contract": 1, "publisher_projection_required": self.enabled, "publisher_projection_canary": self.enabled},
                     {"status": "ready", "coordinator_ready": True, "content_projection_mode": "enabled" if self.enabled else "off"})
 
         def inspect(fmt, target=n.d.CONTAINER):
