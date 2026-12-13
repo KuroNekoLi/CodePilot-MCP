@@ -103,6 +103,8 @@ def main(activation=None,argv=None,*,projection=None):
         print("Coordinator already runs the verified V4 image.");return
     before_mounts,before_others=mounts(),others()
     data={"scope":{"type":"GLOBAL","id":"GLOBAL"},"operation_kind":"DEPLOY","reason_code":"PROJECTION_CONFIG_CUTOVER" if projected else "PUBLISHER_FIRST_ACTIVATION" if activation is not None else "COORDINATOR_RELEASE","deployment_id":str(uuid.uuid4()),"target_revision":target,"previous_revision":old}
+    if projected:
+        data["reason"]=json.dumps({"previous_sha256":planned["previous_sha256"],"target_sha256":planned["target_sha256"],"material_id":planned["target_material"],"publisher_image_id":projection_intent["publisher_image_id"]},separators=(",",":"))
     journal={"schema_version":2,"target_commit":commit,"target_image":image,"previous_image":previous,"input":data,"session":None,"pending_request":None}
     if activation is not None:journal["activation"]=projection_intent if projected else activation.evidence()
     s=None;stop=threading.Event();thread=None;last_heartbeat=0;heartbeat_error=[]
@@ -131,6 +133,8 @@ def main(activation=None,argv=None,*,projection=None):
         observed=inspect("{{.Image}}")
         require(observed==(old if phase=="INTENT" else target),"NATIVE_DEPLOYMENT_TARGET_UNVERIFIED")
         e={"kind":"NATIVE_RECEIPT","phase":phase,"receipt_id":str(uuid.uuid4()),"session_id":s["session_id"],"generation":s["generation"],"deployment_id":s["deployment_id"],"scope_type":"GLOBAL","scope_id":"GLOBAL","target_revision":target,"observed_revision":observed,"observed_at_ms":now(),"lock_held":True}
+        if projected and phase=="INTENT":
+            e["projection_config"]=projection.intent_proof()
         if phase=="VERIFIED":
             check=api("GET","/status")
             require(ready() and inspect('{{ index .Config.Labels "org.opencontainers.image.revision" }}')==commit and check["global"]["active_session"]["session_id"]==s["session_id"],"NATIVE_DEPLOYMENT_TARGET_UNVERIFIED")
@@ -142,6 +146,7 @@ def main(activation=None,argv=None,*,projection=None):
                 proof=verify_readback(planned,s,observation,phase="TARGET")
                 # Persist evidence before any central completion transition.
                 record(s["state"],projection_readback=proof)
+                e["projection_config"]={"config_sha256":proof["config_sha256"],"mode":proof["mode"],"material_id":proof["material_id"],"publisher_image_id":projection_intent["publisher_image_id"]}
             e.update(health_ready=True,protocol=2,round_trip=True,mounts_verified=True,unrelated_services_verified=True)
         return e
     try:
