@@ -1,5 +1,6 @@
 import type Database from "better-sqlite3";
 import { randomUUID, createHash } from "node:crypto";
+import { PROJECTION_REASON, projectionIntent, verifyProjectionProof, type ProjectionProof } from "./projection-maintenance-contract.js";
 
 export const MAINTENANCE_PROTOCOL = 2;
 const ACTIVE = "state NOT IN ('COMPLETED','ROLLED_BACK','CANCELLED')";
@@ -15,8 +16,8 @@ export type Session = {
 };
 export type Begin = {scope:Scope;operation_kind:Session["operation_kind"];reason_code:string;reason?:string;deployment_id?:string;target_revision?:string;previous_revision?:string};
 export type Transition = {generation:string;expected_state_version:number;action:"observe-drain"|"cancel"|"complete"|"request-recovery"|"begin-deploy"|"verify-deploy"|"begin-rollback"|"recover";evidence?:MaintenanceEvidence};
-export type NativeReceipt = {kind:"NATIVE_RECEIPT";phase:"INTENT"|"VERIFIED"|"ROLLBACK_VERIFIED";receipt_id:string;session_id:string;generation:string;deployment_id:string;scope_type:Scope["type"];scope_id:string;target_revision:string;observed_revision:string;observed_at_ms:number;lock_held:true;health_ready?:true;protocol?:2;round_trip?:true;mounts_verified?:true;unrelated_services_verified?:true};
-export type RecoveryProof = {kind:"RECOVERY_PROOF";session_id:string;generation:string;receipt_id:string;observed_at_ms:number;lock_held:true;prior_process_stopped:true;disposition:"RESUME_DRAIN"|"CANCEL_UNSTARTED"|"RESUME_DEPLOY"|"VERIFY_TARGET"|"ROLLBACK";observed_revision?:string;no_side_effects?:true;compatible_previous?:true;backup_verified?:true};
+export type NativeReceipt = {kind:"NATIVE_RECEIPT";phase:"INTENT"|"VERIFIED"|"ROLLBACK_VERIFIED";receipt_id:string;session_id:string;generation:string;deployment_id:string;scope_type:Scope["type"];scope_id:string;target_revision:string;observed_revision:string;observed_at_ms:number;lock_held:true;health_ready?:true;protocol?:2;round_trip?:true;mounts_verified?:true;unrelated_services_verified?:true;projection_config?:ProjectionProof};
+export type RecoveryProof = {kind:"RECOVERY_PROOF";session_id:string;generation:string;receipt_id:string;observed_at_ms:number;lock_held:true;prior_process_stopped:true;disposition:"RESUME_DRAIN"|"CANCEL_UNSTARTED"|"RESUME_DEPLOY"|"VERIFY_TARGET"|"ROLLBACK";observed_revision?:string;no_side_effects?:true;compatible_previous?:true;backup_verified?:true;projection_config?:ProjectionProof};
 export type CutoverProof = {kind:"CUTOVER_PROOF";session_id:string;generation:string;receipt_id:string;observed_at_ms:number;lock_held:true;prior_process_stopped:true;legacy_generation:string;deployment_id:string;target_revision:string;previous_revision:string;backup_verified:true;schema:4;protocol:2;health_ready:true;round_trip:true;mounts_verified:true;unrelated_services_verified:true;devices:Array<{device_id:string;status:"VERIFIED"|"DEFERRED";target_revision?:string;observed_revision?:string;protocol?:2;round_trip?:true;old_process_stopped:true;reason?:string}>};
 export type MaintenanceEvidence = {kind:"NO_SIDE_EFFECTS"}|NativeReceipt|RecoveryProof|CutoverProof;
 type Takeover = {generation:string;expected_state_version:number;reason:string;evidence:RecoveryProof};
@@ -30,6 +31,7 @@ function verifyNativeReceipt(s:Session,evidence:MaintenanceEvidence|undefined,ph
  if(e.phase!==phase||!id.test(e.receipt_id)||e.session_id!==s.session_id||e.generation!==s.generation||e.deployment_id!==s.deployment_id||e.scope_type!==s.scope_type||e.scope_id!==s.scope_id||e.target_revision!==s.target_revision||e.lock_held!==true||!Number.isSafeInteger(e.observed_at_ms)||e.observed_at_ms<s.created_at_ms-30_000||e.observed_at_ms<now-120_000||e.observed_at_ms>now+30_000)throw Error("MAINTENANCE_EVIDENCE_MISMATCH");
  if(phase==="INTENT"&&e.observed_revision!==s.previous_revision)throw Error("MAINTENANCE_EVIDENCE_MISMATCH");
  if(phase!=="INTENT"&&(e.observed_revision!==(phase==="ROLLBACK_VERIFIED"?s.previous_revision:s.target_revision)||e.health_ready!==true||e.protocol!==2||e.round_trip!==true||(s.scope_type==="GLOBAL"&&(e.mounts_verified!==true||e.unrelated_services_verified!==true))))throw Error("MAINTENANCE_EVIDENCE_MISMATCH");
+ verifyProjectionProof(s,e.projection_config,phase==="VERIFIED"?"CANARY":"OFF");
  return e;
 }
 export const ADMIN:Principal={type:"ADMIN",id:"coordinator-admin"};
@@ -117,6 +119,10 @@ export function beginMaintenance(db:Database.Database,actor:Principal,input:Begi
  (input.deployment_id!==undefined&&!id.test(input.deployment_id))||
  (input.target_revision!==undefined&&!revision.test(input.target_revision))||(input.previous_revision!==undefined&&!revision.test(input.previous_revision))||
  (input.operation_kind==="DEPLOY"&&(!input.deployment_id||!input.target_revision||!input.previous_revision)))throw Error("MAINTENANCE_INVALID_REQUEST");
+ if(input.reason_code===PROJECTION_REASON){
+  if(actor.type!=="ADMIN"||input.operation_kind!=="DEPLOY")throw Error("MAINTENANCE_FORBIDDEN");
+  projectionIntent({...input,scope_type:input.scope.type,scope_id:input.scope.id});
+ }
  if(input.scope.type==="GLOBAL"?count(db,"SELECT COUNT(*) n FROM maintenance_sessions WHERE "+ACTIVE)>0:!!activeSession(db,globalScope)||!!activeSession(db,input.scope))throw Error("MAINTENANCE_SCOPE_CONFLICT");
  if(input.deployment_id&&db.prepare("SELECT 1 FROM maintenance_sessions WHERE deployment_id=?").get(input.deployment_id))throw Error("MAINTENANCE_DEPLOYMENT_CONFLICT");
  return insert(db,actor,input,"DRAINING",now);
@@ -166,6 +172,10 @@ export function takeoverMaintenance(db:Database.Database,actor:Principal,session
   if(terminal(s.state)||s.state!=="RECOVERY_REQUIRED"&&now-s.heartbeat_at_ms<120_000&&now<s.deadline_at_ms)throw Error("MAINTENANCE_RECOVERY_REQUIRED");
   if(!input.reason.trim()||input.reason.length>500||input.evidence.kind!=="RECOVERY_PROOF")throw Error("MAINTENANCE_INVALID_REQUEST");
   recoveryBinding(s,input.evidence,now);
+  if(s.reason_code===PROJECTION_REASON){
+   if(input.evidence.disposition!=="ROLLBACK"&&input.evidence.disposition!=="CANCEL_UNSTARTED")throw Error("MAINTENANCE_PROJECTION_RECOVERY_RESTRICTED");
+   verifyProjectionProof(s,input.evidence.projection_config,input.evidence.disposition==="CANCEL_UNSTARTED"?"OFF":"EITHER");
+  }
   const generation=randomUUID();
   db.prepare("UPDATE maintenance_sessions SET owner_type='ADMIN',owner_id=?,generation=?,state='RECOVERY_REQUIRED',state_version=state_version+1,updated_at_ms=?,heartbeat_at_ms=?,deadline_at_ms=?,last_error_code='ADMIN_TAKEOVER' WHERE session_id=?").run(actor.id,generation,now,now,now+1_800_000,s.session_id);
   const result=getSession(db,sessionId);
@@ -238,13 +248,19 @@ export function transitionMaintenance(db:Database.Database,actor:Principal,idVal
   if(s.operation_kind!=="DEPLOY"||!["DEPLOYING","VERIFYING","RECOVERY_REQUIRED"].includes(s.state)||!leases.drained)throw Error("MAINTENANCE_INVALID_TRANSITION");
   const e=input.evidence;
   if(e?.kind!=="RECOVERY_PROOF"||e.disposition!=="ROLLBACK"||e.compatible_previous!==true||e.backup_verified!==true||![s.previous_revision,s.target_revision].includes(e.observed_revision??null))throw Error("MAINTENANCE_EVIDENCE_REQUIRED");
-  recoveryBinding(s,e,now);next="ROLLING_BACK";renewedDeadline=true;break;
+  recoveryBinding(s,e,now);
+  if(s.reason_code===PROJECTION_REASON)verifyProjectionProof(s,e.projection_config,"EITHER");
+  next="ROLLING_BACK";renewedDeadline=true;break;
  }
  case "recover":{
   if(actor.type!=="ADMIN")throw Error("MAINTENANCE_FORBIDDEN");
   if(s.state!=="RECOVERY_REQUIRED")throw Error("MAINTENANCE_INVALID_TRANSITION");
   if(s.last_error_code!=="ADMIN_TAKEOVER"||now-s.heartbeat_at_ms>=120_000||now>=s.deadline_at_ms)throw Error("MAINTENANCE_TAKEOVER_REQUIRED");
   const e=input.evidence;
+  if(s.reason_code===PROJECTION_REASON){
+   if(e?.kind!=="RECOVERY_PROOF"||e.disposition!=="CANCEL_UNSTARTED"||e.no_side_effects!==true)throw Error("MAINTENANCE_PROJECTION_RECOVERY_RESTRICTED");
+   verifyProjectionProof(s,e.projection_config,"OFF");
+  }
   if(e?.kind==="CUTOVER_PROOF"){
    if(!leases.drained)throw Error("MAINTENANCE_NOT_DRAINED");
    verifyCutover(db,s,e,now);
