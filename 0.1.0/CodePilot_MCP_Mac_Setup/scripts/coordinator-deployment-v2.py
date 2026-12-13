@@ -99,7 +99,19 @@ def main(activation=None,argv=None,*,projection=None):
         require(DIGEST.fullmatch(projection_intent.get("publisher_image_id","")),"PROJECTION_PUBLISHER_IMAGE_REQUIRED")
         from projection_cutover_evidence import HEX, verify_readback
         planned=projection_intent.get("plan",{})
-        require(planned.get("previous_mode")=="OFF" and planned.get("target_mode")=="CANARY" and planned.get("previous_material")=="" and re.fullmatch(r"[A-Za-z0-9_-]{1,128}",planned.get("target_material","")) and planned.get("rollback") is False,"PROJECTION_CANARY_INTENT_REQUIRED")
+        material=planned.get("material_id","")
+        canary_start=(planned.get("previous_mode")=="OFF" and planned.get("target_mode")=="CANARY" and planned.get("previous_material")=="" and planned.get("target_material")==material)
+        canary_promote=(planned.get("previous_mode")=="CANARY" and planned.get("target_mode")=="ON" and planned.get("previous_material")==material and planned.get("target_material")=="")
+        require((canary_start or canary_promote) and re.fullmatch(r"[A-Za-z0-9_-]{1,128}",material) and planned.get("rollback") is False,"PROJECTION_TRANSITION_INTENT_REQUIRED")
+        acceptance=projection_intent.get("promotion_acceptance")
+        if canary_promote:
+            require(isinstance(acceptance,dict) and set(acceptance)=={"publication_id","material_id","acceptance_sha256","publication_generation","manifest_hash"} and
+                    acceptance.get("material_id")==material and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,159}",acceptance.get("publication_id","")) and
+                    HEX.fullmatch(acceptance.get("acceptance_sha256","")) and HEX.fullmatch(acceptance.get("manifest_hash","")) and
+                    isinstance(acceptance.get("publication_generation"),int) and acceptance["publication_generation"]>0,
+                    "PROJECTION_CANARY_ACCEPTANCE_REQUIRED")
+        else:
+            require(acceptance is None,"PROJECTION_CANARY_ACCEPTANCE_UNEXPECTED")
         require(all(isinstance(planned.get(k),str) and HEX.fullmatch(planned[k]) for k in ("previous_sha256","target_sha256")) and planned["previous_sha256"]!=planned["target_sha256"],"PROJECTION_CONFIG_HASH_REQUIRED")
     if old==target and activation is None:
         require(ready() and image_revision(previous)==commit,"NATIVE_DEPLOYMENT_TARGET_UNVERIFIED")
@@ -107,7 +119,11 @@ def main(activation=None,argv=None,*,projection=None):
     before_mounts,before_others=mounts(),others()
     data={"scope":{"type":"GLOBAL","id":"GLOBAL"},"operation_kind":"DEPLOY","reason_code":"PROJECTION_CONFIG_CUTOVER" if projected else "PUBLISHER_FIRST_ACTIVATION" if activation is not None else "COORDINATOR_RELEASE","deployment_id":str(uuid.uuid4()),"target_revision":target,"previous_revision":old}
     if projected:
-        data["reason"]=json.dumps({"previous_sha256":planned["previous_sha256"],"target_sha256":planned["target_sha256"],"material_id":planned["target_material"],"publisher_image_id":projection_intent["publisher_image_id"]},separators=(",",":"))
+        commitment={"previous_sha256":planned["previous_sha256"],"target_sha256":planned["target_sha256"],"material_id":planned["material_id"],"publisher_image_id":projection_intent["publisher_image_id"],"previous_mode":planned["previous_mode"],"target_mode":planned["target_mode"]}
+        if projection_intent.get("promotion_acceptance"):
+            commitment.update(publication_id=projection_intent["promotion_acceptance"]["publication_id"],acceptance_sha256=projection_intent["promotion_acceptance"]["acceptance_sha256"])
+        data["reason"]=json.dumps(commitment,separators=(",",":"))
+        require(len(data["reason"]) <= 500, "PROJECTION_MAINTENANCE_REASON_TOO_LARGE")
     journal={"schema_version":2,"target_commit":commit,"target_image":image,"previous_image":previous,"input":data,"session":None,"pending_request":None}
     if activation is not None:journal["activation"]=projection_intent if projected else activation.evidence()
     s=None;stop=threading.Event();thread=None;last_heartbeat=0;heartbeat_error=[]

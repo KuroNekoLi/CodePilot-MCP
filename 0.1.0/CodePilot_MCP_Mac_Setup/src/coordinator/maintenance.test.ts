@@ -222,3 +222,59 @@ test("projection recovery rejects image-only takeover and rollback release",()=>
   assert.equal(action("complete").state,"ROLLED_BACK");
  }finally{f.close();}
 });
+
+test("CANARY to ON requires the committed single-publication acceptance and verifies ON",()=>{
+ const f=fixture();try{
+  const image="sha256:"+"a".repeat(64),publisher="sha256:"+"b".repeat(64);
+  const commitment={previous_sha256:"1".repeat(64),target_sha256:"2".repeat(64),material_id:"bbc_fixture",publisher_image_id:publisher,previous_mode:"CANARY",target_mode:"ON",publication_id:"pub-accept-1",acceptance_sha256:"c".repeat(64)};
+  const request={scope:{type:"GLOBAL" as const,id:"GLOBAL"},operation_kind:"DEPLOY" as const,reason_code:"PROJECTION_CONFIG_CUTOVER",deployment_id:"projection-promote",target_revision:image,previous_revision:image,reason:JSON.stringify(commitment)};
+  const invalid={...commitment,previous_mode:"OFF"};
+  assert.throws(()=>beginMaintenance(f.db,ADMIN,{...request,reason:JSON.stringify(invalid)},N),/PROJECTION_EVIDENCE_MISMATCH/);
+  const missingReceipt={...commitment,acceptance_sha256:undefined};
+  assert.throws(()=>beginMaintenance(f.db,ADMIN,{...request,reason:JSON.stringify(missingReceipt)},N),/PROJECTION_EVIDENCE_MISMATCH/);
+  const session=maintenanceRoute(f.db,ADMIN,"POST","/api/v2/maintenance/sessions",request,"promotion-api",N).body as Session;
+  let s=step(f.db,ADMIN,session,"observe-drain",N+1);
+  const previous={config_sha256:commitment.previous_sha256,mode:"CANARY" as const,material_id:commitment.material_id,publisher_image_id:publisher};
+  const target={config_sha256:commitment.target_sha256,mode:"ON" as const,material_id:"",publisher_image_id:publisher};
+  const receipt=(phase:"INTENT"|"VERIFIED",proof?:typeof previous|typeof target)=>({kind:"NATIVE_RECEIPT" as const,phase,receipt_id:"promotion-native-"+phase,session_id:s.session_id,generation:s.generation,deployment_id:s.deployment_id!,scope_type:"GLOBAL" as const,scope_id:"GLOBAL",target_revision:image,observed_revision:image,observed_at_ms:N+2,lock_held:true as const,health_ready:true as const,protocol:2 as const,round_trip:true as const,mounts_verified:true as const,unrelated_services_verified:true as const,...(proof?{projection_config:proof}:{})});
+  const move=(action:"begin-deploy"|"verify-deploy",evidence:ReturnType<typeof receipt>)=>{s=transitionMaintenance(f.db,ADMIN,s.session_id,{generation:s.generation,expected_state_version:s.state_version,action,evidence},N+2);return s;};
+  assert.throws(()=>move("begin-deploy",receipt("INTENT")),/PROJECTION_EVIDENCE_MISMATCH/);
+  s=move("begin-deploy",receipt("INTENT",previous));
+  assert.throws(()=>move("verify-deploy",receipt("VERIFIED",previous)),/PROJECTION_EVIDENCE_MISMATCH/);
+  s=move("verify-deploy",receipt("VERIFIED",target));
+  assert.equal(transitionMaintenance(f.db,ADMIN,s.session_id,{generation:s.generation,expected_state_version:s.state_version,action:"complete"},N+3).state,"COMPLETED");
+ }finally{f.close();}
+});
+
+test("CANARY to ON rollback restores CANARY and CANCEL_UNSTARTED preserves the previous mode",()=>{
+ const f=fixture();try{
+  const image="sha256:"+"a".repeat(64),publisher="sha256:"+"b".repeat(64);
+  const commitment={previous_sha256:"1".repeat(64),target_sha256:"2".repeat(64),material_id:"bbc_fixture",publisher_image_id:publisher,previous_mode:"CANARY",target_mode:"ON",publication_id:"pub-accept-2",acceptance_sha256:"d".repeat(64)};
+  const request=(deployment_id:string)=>({scope:{type:"GLOBAL" as const,id:"GLOBAL"},operation_kind:"DEPLOY" as const,reason_code:"PROJECTION_CONFIG_CUTOVER",deployment_id,target_revision:image,previous_revision:image,reason:JSON.stringify(commitment)});
+  const previous={config_sha256:commitment.previous_sha256,mode:"CANARY" as const,material_id:commitment.material_id,publisher_image_id:publisher};
+  const target={config_sha256:commitment.target_sha256,mode:"ON" as const,material_id:"",publisher_image_id:publisher};
+  let s=beginMaintenance(f.db,ADMIN,request("promotion-rollback"),N);
+  s=step(f.db,ADMIN,s,"observe-drain",N+1);
+  const receipt={kind:"NATIVE_RECEIPT" as const,receipt_id:"promotion-rollback-intent",session_id:s.session_id,generation:s.generation,deployment_id:s.deployment_id!,scope_type:"GLOBAL" as const,scope_id:"GLOBAL",target_revision:image,observed_revision:image,observed_at_ms:N+2,lock_held:true as const,health_ready:true as const,protocol:2 as const,round_trip:true as const,mounts_verified:true as const,unrelated_services_verified:true as const,projection_config:previous};
+  s=transitionMaintenance(f.db,ADMIN,s.session_id,{generation:s.generation,expected_state_version:s.state_version,action:"begin-deploy",evidence:{...receipt,phase:"INTENT"}},N+2);
+  s=transitionMaintenance(f.db,ADMIN,s.session_id,{generation:s.generation,expected_state_version:s.state_version,action:"request-recovery"},N+3);
+  const recovery=(disposition:"ROLLBACK"|"CANCEL_UNSTARTED",projection_config?:typeof previous|typeof target)=>({kind:"RECOVERY_PROOF" as const,session_id:s.session_id,generation:s.generation,receipt_id:"promotion-recovery",observed_at_ms:N+4,lock_held:true as const,prior_process_stopped:true as const,disposition,observed_revision:image,...(disposition==="CANCEL_UNSTARTED"?{no_side_effects:true as const}:{}),...(disposition==="ROLLBACK"?{compatible_previous:true as const,backup_verified:true as const}:{}),...(projection_config?{projection_config}:{})});
+  const interrupt={config_sha256:commitment.target_sha256,material_id:commitment.material_id,publisher_image_id:publisher,coordinator_mode:"ON" as const,publisher_mode:"ENABLED" as const};
+  s=takeoverMaintenance(f.db,ADMIN,s.session_id,{generation:s.generation,expected_state_version:s.state_version,reason:"promotion failed; restore verified previous mode",evidence:{...recovery("ROLLBACK"),projection_interrupted:interrupt}},N+4);
+  s=transitionMaintenance(f.db,ADMIN,s.session_id,{generation:s.generation,expected_state_version:s.state_version,action:"begin-rollback",evidence:{...recovery("ROLLBACK"),generation:s.generation,projection_interrupted:interrupt}},N+5);
+  const wrongRollback={...receipt,receipt_id:"promotion-rollback-wrong-mode",phase:"ROLLBACK_VERIFIED" as const,projection_config:target};
+  assert.throws(()=>transitionMaintenance(f.db,ADMIN,s.session_id,{generation:s.generation,expected_state_version:s.state_version,action:"verify-deploy",evidence:wrongRollback},N+6),/PROJECTION_EVIDENCE_MISMATCH/);
+  const rollback={...receipt,receipt_id:"promotion-rollback-verified",phase:"ROLLBACK_VERIFIED" as const,projection_config:previous};
+  s=transitionMaintenance(f.db,ADMIN,s.session_id,{generation:s.generation,expected_state_version:s.state_version,action:"verify-deploy",evidence:rollback},N+6);
+  assert.equal(transitionMaintenance(f.db,ADMIN,s.session_id,{generation:s.generation,expected_state_version:s.state_version,action:"complete"},N+7).state,"ROLLED_BACK");
+
+  s=beginMaintenance(f.db,ADMIN,request("promotion-cancel"),N+10);
+  s=transitionMaintenance(f.db,ADMIN,s.session_id,{generation:s.generation,expected_state_version:s.state_version,action:"request-recovery"},N+11);
+  const off={config_sha256:commitment.previous_sha256,mode:"OFF" as const,material_id:"",publisher_image_id:publisher};
+  const invalidCancel={...recovery("CANCEL_UNSTARTED"),projection_config:off};
+  assert.throws(()=>takeoverMaintenance(f.db,ADMIN,s.session_id,{generation:s.generation,expected_state_version:s.state_version,reason:"cancel before side effects",evidence:invalidCancel},N+12),/PROJECTION_EVIDENCE_MISMATCH/);
+  const cancelProof={...recovery("CANCEL_UNSTARTED",previous),generation:s.generation};
+  s=takeoverMaintenance(f.db,ADMIN,s.session_id,{generation:s.generation,expected_state_version:s.state_version,reason:"cancel before side effects",evidence:cancelProof},N+12);
+  assert.equal(transitionMaintenance(f.db,ADMIN,s.session_id,{generation:s.generation,expected_state_version:s.state_version,action:"recover",evidence:{...cancelProof,generation:s.generation}},N+13).state,"CANCELLED");
+ }finally{f.close();}
+});

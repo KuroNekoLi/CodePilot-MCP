@@ -48,6 +48,19 @@ spec.loader.exec_module(host)
 d = host.d
 
 
+def projection_commitment(intent):
+    plan = intent["plan"]
+    value = {"previous_sha256": plan["previous_sha256"], "target_sha256": plan["target_sha256"],
+             "material_id": plan.get("material_id") or plan["target_material"],
+             "publisher_image_id": intent["publisher_image_id"]}
+    if plan.get("material_id"):
+        value.update(previous_mode=plan["previous_mode"], target_mode=plan["target_mode"])
+    acceptance = intent.get("promotion_acceptance")
+    if acceptance:
+        value.update(publication_id=acceptance["publication_id"], acceptance_sha256=acceptance["acceptance_sha256"])
+    return value
+
+
 def activate(material_id, coordinator_revision, publisher_revision):
     host.root_lock()
     require(d.SHA.fullmatch(coordinator_revision) and d.SHA.fullmatch(publisher_revision), "PROJECTION_REVISION_INVALID")
@@ -56,6 +69,17 @@ def activate(material_id, coordinator_revision, publisher_revision):
     require(d.IMAGE.fullmatch(ref) and d.inspect(label) == coordinator_revision and d.inspect(label, host.PUB) == publisher_revision,
             "PROJECTION_REVIEWED_RELEASE_MISMATCH")
     d.main(argv=[coordinator_revision, ref, ref, ref], projection=host.NativeHost(material_id))
+
+
+def promote(material_id, publication_id, coordinator_revision, publisher_revision):
+    host.root_lock()
+    require(d.SHA.fullmatch(coordinator_revision) and d.SHA.fullmatch(publisher_revision), "PROJECTION_REVISION_INVALID")
+    ref = d.inspect("{{.Config.Image}}")
+    label = '{{ index .Config.Labels "org.opencontainers.image.revision" }}'
+    require(d.IMAGE.fullmatch(ref) and d.inspect(label) == coordinator_revision and
+            d.inspect(label, host.PUB) == publisher_revision, "PROJECTION_REVIEWED_RELEASE_MISMATCH")
+    d.main(argv=[coordinator_revision, ref, ref, ref],
+           projection=host.NativeHost(material_id, "ON", publication_id))
 
 
 def begin_owned_recovery(journal, session):
@@ -75,8 +99,7 @@ def begin_owned_recovery(journal, session):
     require(leases["drained"] is True and leases["live_count"] == 0 and leases["unresolved_publisher"] == 0, "PROJECTION_RECOVERY_NOT_DRAINED")
     intent = journal["activation"]
     require(session.get("reason_code") == "PROJECTION_CONFIG_CUTOVER" and session.get("target_revision") == session.get("previous_revision") == intent["baseline"]["coordinator_image_id"], "PROJECTION_ROLLBACK_BINDING_MISMATCH")
-    commitment = {"previous_sha256": intent["plan"]["previous_sha256"], "target_sha256": intent["plan"]["target_sha256"],
-                  "material_id": intent["plan"]["target_material"], "publisher_image_id": intent["publisher_image_id"]}
+    commitment = projection_commitment(intent)
     require(json.loads(session.get("reason") or "null") == commitment, "PROJECTION_ROLLBACK_BINDING_MISMATCH")
     require(session.get("state") in ("DEPLOYING", "VERIFYING", "RECOVERY_REQUIRED"), "PROJECTION_RECOVERY_STATE_UNSUPPORTED")
     require(session.get("owner_type") == "ADMIN" and session.get("scope_type") == "GLOBAL" and session.get("scope_id") == "GLOBAL", "PROJECTION_RECOVERY_SESSION_REQUIRED")
@@ -127,8 +150,7 @@ def restore_owned_rollback():
     host.require_recovery_scope(s, journal, status)
     intent = journal["activation"]
     require(s.get("reason_code") == "PROJECTION_CONFIG_CUTOVER" and s.get("target_revision") == s.get("previous_revision") == intent["baseline"]["coordinator_image_id"], "PROJECTION_ROLLBACK_BINDING_MISMATCH")
-    commitment = {"previous_sha256": intent["plan"]["previous_sha256"], "target_sha256": intent["plan"]["target_sha256"],
-                  "material_id": intent["plan"]["target_material"], "publisher_image_id": intent["publisher_image_id"]}
+    commitment = projection_commitment(intent)
     require(json.loads(s.get("reason") or "null") == commitment, "PROJECTION_ROLLBACK_BINDING_MISMATCH")
 
     def record(state, **extra):
@@ -221,6 +243,12 @@ def main():
     canary.add_argument("--coordinator-revision", required=True)
     canary.add_argument("--publisher-revision", required=True)
     canary.add_argument("--apply", action="store_true")
+    promote_cmd = sub.add_parser("promote")
+    promote_cmd.add_argument("--material-id", required=True)
+    promote_cmd.add_argument("--publication-id", required=True)
+    promote_cmd.add_argument("--coordinator-revision", required=True)
+    promote_cmd.add_argument("--publisher-revision", required=True)
+    promote_cmd.add_argument("--apply", action="store_true")
     rollback = sub.add_parser("rollback")
     rollback.add_argument("--apply", action="store_true")
     args = parser.parse_args()
@@ -234,6 +262,8 @@ def main():
         fcntl.flock(9, fcntl.LOCK_EX | fcntl.LOCK_NB)
         if args.command == "canary":
             activate(args.material_id, args.coordinator_revision, args.publisher_revision)
+        elif args.command == "promote":
+            promote(args.material_id, args.publication_id, args.coordinator_revision, args.publisher_revision)
         else:
             restore_owned_rollback()
     finally:

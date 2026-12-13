@@ -43,6 +43,21 @@ def render_canary(raw, material_id):
     return text.encode('utf-8')
 
 
+def render_on(raw, material_id):
+    require(isinstance(material_id, str) and re.fullmatch(r'[A-Za-z0-9_-]{1,128}', material_id), 'CANARY_ID_INVALID')
+    text = raw.decode('utf-8', errors='strict')
+    require('\r' not in text and '\x00' not in text, 'CONFIG_TEXT_INVALID')
+    values = {REQUIRED: ('true', 'true'), CANARY: (material_id, ''), MODE: ('enabled', 'enabled')}
+    for key, (old, new) in values.items():
+        pattern = re.compile(r'(?m)^([ \t]*(?:export[ \t]+)?' + re.escape(key) + r'[ \t]*=.*)$')
+        matches = list(pattern.finditer(text))
+        require(len(matches) == 1, 'PROMOTION_FLAG_MISSING_OR_DUPLICATE')
+        match = matches[0]
+        require(match.group(0) == key + '=' + old, 'NONCANONICAL_OR_NON_CANARY_FLAG')
+        text = text[:match.start()] + key + '=' + new + text[match.end():]
+    return text.encode('utf-8')
+
+
 def read_regular(path):
     # Do not follow symlinks; use inode-backed file descriptor checks.
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)

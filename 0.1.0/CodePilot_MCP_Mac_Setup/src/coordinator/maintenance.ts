@@ -1,6 +1,6 @@
 import type Database from "better-sqlite3";
 import { randomUUID, createHash } from "node:crypto";
-import { PROJECTION_REASON, projectionIntent, verifyProjectionProof, verifyInterruptedProjection, type ProjectionProof, type InterruptedProjection } from "./projection-maintenance-contract.js";
+import { PROJECTION_REASON, projectionIntent, projectionExpectedMode, verifyProjectionProof, verifyInterruptedProjection, type ProjectionProof, type InterruptedProjection } from "./projection-maintenance-contract.js";
 
 export const MAINTENANCE_PROTOCOL = 2;
 const ACTIVE = "state NOT IN ('COMPLETED','ROLLED_BACK','CANCELLED')";
@@ -31,7 +31,7 @@ function verifyNativeReceipt(s:Session,evidence:MaintenanceEvidence|undefined,ph
  if(e.phase!==phase||!id.test(e.receipt_id)||e.session_id!==s.session_id||e.generation!==s.generation||e.deployment_id!==s.deployment_id||e.scope_type!==s.scope_type||e.scope_id!==s.scope_id||e.target_revision!==s.target_revision||e.lock_held!==true||!Number.isSafeInteger(e.observed_at_ms)||e.observed_at_ms<s.created_at_ms-30_000||e.observed_at_ms<now-120_000||e.observed_at_ms>now+30_000)throw Error("MAINTENANCE_EVIDENCE_MISMATCH");
  if(phase==="INTENT"&&e.observed_revision!==s.previous_revision)throw Error("MAINTENANCE_EVIDENCE_MISMATCH");
  if(phase!=="INTENT"&&(e.observed_revision!==(phase==="ROLLBACK_VERIFIED"?s.previous_revision:s.target_revision)||e.health_ready!==true||e.protocol!==2||e.round_trip!==true||(s.scope_type==="GLOBAL"&&(e.mounts_verified!==true||e.unrelated_services_verified!==true))))throw Error("MAINTENANCE_EVIDENCE_MISMATCH");
- verifyProjectionProof(s,e.projection_config,phase==="VERIFIED"?"CANARY":"OFF");
+ verifyProjectionProof(s,e.projection_config,projectionExpectedMode(s,phase==="VERIFIED"?"target":"previous"));
  return e;
 }
 export const ADMIN:Principal={type:"ADMIN",id:"coordinator-admin"};
@@ -178,7 +178,7 @@ export function takeoverMaintenance(db:Database.Database,actor:Principal,session
    if(input.evidence.projection_interrupted!==undefined){
     if(input.evidence.disposition!=="ROLLBACK"||input.evidence.projection_config!==undefined||input.evidence.compatible_previous!==true||input.evidence.backup_verified!==true||input.evidence.observed_revision!==s.previous_revision||!drainCounts(db,scopeOf(s),now).drained)throw Error("MAINTENANCE_PROJECTION_RECOVERY_RESTRICTED");
     verifyInterruptedProjection(s,input.evidence.projection_interrupted);
-   }else verifyProjectionProof(s,input.evidence.projection_config,input.evidence.disposition==="CANCEL_UNSTARTED"?"OFF":"EITHER");
+   }else verifyProjectionProof(s,input.evidence.projection_config,input.evidence.disposition==="CANCEL_UNSTARTED"?projectionExpectedMode(s,"previous"):"EITHER");
   }
   const generation=randomUUID();
   db.prepare("UPDATE maintenance_sessions SET owner_type='ADMIN',owner_id=?,generation=?,state='RECOVERY_REQUIRED',state_version=state_version+1,updated_at_ms=?,heartbeat_at_ms=?,deadline_at_ms=?,last_error_code='ADMIN_TAKEOVER' WHERE session_id=?").run(actor.id,generation,now,now,now+1_800_000,s.session_id);
@@ -268,7 +268,7 @@ export function transitionMaintenance(db:Database.Database,actor:Principal,idVal
   const e=input.evidence;
   if(s.reason_code===PROJECTION_REASON){
    if(e?.kind!=="RECOVERY_PROOF"||e.disposition!=="CANCEL_UNSTARTED"||e.projection_interrupted!==undefined||e.no_side_effects!==true||s.evidence_json!==null)throw Error("MAINTENANCE_PROJECTION_RECOVERY_RESTRICTED");
-   verifyProjectionProof(s,e.projection_config,"OFF");
+   verifyProjectionProof(s,e.projection_config,projectionExpectedMode(s,"previous"));
   }
   if(e?.kind==="CUTOVER_PROOF"){
    if(!leases.drained)throw Error("MAINTENANCE_NOT_DRAINED");

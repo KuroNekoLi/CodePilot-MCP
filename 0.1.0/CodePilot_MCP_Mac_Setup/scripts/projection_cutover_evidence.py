@@ -59,6 +59,8 @@ def verify_readback(intent, session, observation, *, phase):
         require(observation.get(service + '_ready') is True, 'SERVICE_NOT_READY')
     for key in ('mounts_unchanged', 'unrelated_services_unchanged', 'publisher_identity_verified', 'backup_verified'):
         require(observation.get(key) is True, 'NATIVE_VERIFICATION_INCOMPLETE')
+    if phase == 'TARGET' and intent.get('target_mode') == 'ON':
+        require(observation.get('canary_acceptance_verified') is True, 'CANARY_ACCEPTANCE_READBACK_REQUIRED')
     return {'kind': 'PROJECTION_CONFIG_READBACK', 'phase': phase, 'config_sha256': expected_hash,
             'session_id': session['session_id'], 'generation': session['generation'], 'deployment_id': session['deployment_id'],
             'mode': mode, 'material_id': material, 'configuration_verified': True, 'production_authorized': False}
