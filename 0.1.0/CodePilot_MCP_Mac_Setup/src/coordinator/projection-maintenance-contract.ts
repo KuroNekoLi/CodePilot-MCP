@@ -12,6 +12,7 @@ export type ProjectionIntent = {
 export type ProjectionProof = {
  config_sha256:string; mode:"OFF"|"CANARY"; material_id:string; publisher_image_id:string;
 };
+export type InterruptedProjection = {config_sha256:string; material_id:string; publisher_image_id:string; coordinator_mode:"OFF"|"CANARY"; publisher_mode:"OFF"|"CANARY"|"MISSING"};
 type Binding = {
  reason_code:string; reason?:string|null; scope_type?:string; scope_id?:string;
  target_revision?:string|null; previous_revision?:string|null;
@@ -33,6 +34,13 @@ export function projectionIntent(s:Binding):ProjectionIntent|undefined {
     typeof x.material_id!=="string"||!material.test(x.material_id)||
     typeof x.publisher_image_id!=="string"||!digest.test(x.publisher_image_id))reject();
  return x;
+}
+// Partial observations authorize rollback only; never accept them as a completion receipt.
+export function verifyInterruptedProjection(s:Binding,proof:InterruptedProjection|undefined) {
+ const i=projectionIntent(s);
+ if(!i||!proof||!exactKeys(proof,["config_sha256","material_id","publisher_image_id","coordinator_mode","publisher_mode"])||
+    ![i.previous_sha256,i.target_sha256].includes(proof.config_sha256)||proof.material_id!==i.material_id||proof.publisher_image_id!==i.publisher_image_id||
+    !["OFF","CANARY"].includes(proof.coordinator_mode)||!["OFF","CANARY","MISSING"].includes(proof.publisher_mode))reject();
 }
 export function verifyProjectionProof(s:Binding,proof:ProjectionProof|undefined,expected:"OFF"|"CANARY"|"EITHER") {
  const i=projectionIntent(s);
