@@ -68,7 +68,12 @@ def assert_host_lock():
     actual=os.fstat(9);expected=lock.stat()
     require((actual.st_dev,actual.st_ino)==(expected.st_dev,expected.st_ino),"NATIVE_DEPLOYMENT_LOCK_REQUIRED")
     fcntl.flock(9,fcntl.LOCK_EX|fcntl.LOCK_NB)
-def main(activation=None,argv=None):
+def main(activation=None,argv=None,*,projection=None):
+    # Candidate integration hook, not a CLI or CI forced-command entry point.
+    # Native owner authorization and configuration-aware recovery are separate gates.
+    require(activation is None or projection is None,"PROJECTION_ACTIVATION_CONFLICT")
+    projected=projection is not None
+    if projected:activation=projection
     assert_host_lock()
     args=sys.argv[1:] if argv is None else argv
     require(len(args)==4,"NATIVE_DEPLOYMENT_ARGUMENTS_INVALID")
@@ -84,13 +89,22 @@ def main(activation=None,argv=None):
     require(status.get("maintenance_protocol")==2 and status["global"]["admission"]=="OPEN","NATIVE_DEPLOYMENT_SCOPE_UNAVAILABLE")
     if activation is not None:
         activation.preflight(previous,image)
+    if projected:
+        require(old==target and previous==image,"PROJECTION_SAME_IMAGE_REQUIRED")
+        projection_intent=activation.evidence()
+        require(projection_intent.get("kind")=="PROJECTION_CONFIG_CUTOVER","PROJECTION_INTENT_REQUIRED")
+        require(DIGEST.fullmatch(projection_intent.get("publisher_image_id","")),"PROJECTION_PUBLISHER_IMAGE_REQUIRED")
+        from projection_cutover_evidence import HEX, verify_readback
+        planned=projection_intent.get("plan",{})
+        require(planned.get("previous_mode")=="OFF" and planned.get("target_mode")=="CANARY" and planned.get("previous_material")=="" and re.fullmatch(r"[A-Za-z0-9_-]{1,128}",planned.get("target_material","")) and planned.get("rollback") is False,"PROJECTION_CANARY_INTENT_REQUIRED")
+        require(all(isinstance(planned.get(k),str) and HEX.fullmatch(planned[k]) for k in ("previous_sha256","target_sha256")) and planned["previous_sha256"]!=planned["target_sha256"],"PROJECTION_CONFIG_HASH_REQUIRED")
     if old==target and activation is None:
         require(ready() and image_revision(previous)==commit,"NATIVE_DEPLOYMENT_TARGET_UNVERIFIED")
         print("Coordinator already runs the verified V4 image.");return
     before_mounts,before_others=mounts(),others()
-    data={"scope":{"type":"GLOBAL","id":"GLOBAL"},"operation_kind":"DEPLOY","reason_code":"PUBLISHER_FIRST_ACTIVATION" if activation is not None else "COORDINATOR_RELEASE","deployment_id":str(uuid.uuid4()),"target_revision":target,"previous_revision":old}
+    data={"scope":{"type":"GLOBAL","id":"GLOBAL"},"operation_kind":"DEPLOY","reason_code":"PROJECTION_CONFIG_CUTOVER" if projected else "PUBLISHER_FIRST_ACTIVATION" if activation is not None else "COORDINATOR_RELEASE","deployment_id":str(uuid.uuid4()),"target_revision":target,"previous_revision":old}
     journal={"schema_version":2,"target_commit":commit,"target_image":image,"previous_image":previous,"input":data,"session":None,"pending_request":None}
-    if activation is not None:journal["activation"]=activation.evidence()
+    if activation is not None:journal["activation"]=projection_intent if projected else activation.evidence()
     s=None;stop=threading.Event();thread=None;last_heartbeat=0;heartbeat_error=[]
     def record(state,**extra):
         journal.update(state=state,session=s,updated_at_ms=now(),**extra);write_json(STATE,journal)
@@ -122,6 +136,12 @@ def main(activation=None,argv=None):
             require(ready() and inspect('{{ index .Config.Labels "org.opencontainers.image.revision" }}')==commit and check["global"]["active_session"]["session_id"]==s["session_id"],"NATIVE_DEPLOYMENT_TARGET_UNVERIFIED")
             if activation is None:require(mounts()==before_mounts and others()==before_others,"NATIVE_DEPLOYMENT_TARGET_UNVERIFIED")
             else:activation.verify(before_mounts,before_others)
+            if projected:
+                observation=projection.readback(s)
+                require(observation.get("coordinator_before_image")==old and observation.get("publisher_before_image")==projection_intent["publisher_image_id"],"PROJECTION_IMAGE_BINDING_MISMATCH")
+                proof=verify_readback(planned,s,observation,phase="TARGET")
+                # Persist evidence before any central completion transition.
+                record(s["state"],projection_readback=proof)
             e.update(health_ready=True,protocol=2,round_trip=True,mounts_verified=True,unrelated_services_verified=True)
         return e
     try:
@@ -146,7 +166,8 @@ def main(activation=None,argv=None):
             set_image(image);compose("up","-d","--no-deps","--no-build","--pull","never","--force-recreate",SERVICE)
         else:
             activation.assert_prepared()
-            set_image(image);activation.install()
+            if not projected:set_image(image)
+            activation.install()
         while True:
             require(now()<s["deadline_at_ms"] and not heartbeat_error and now()-last_heartbeat<120_000,"NATIVE_DEPLOYMENT_HEARTBEAT_LOST")
             try:
