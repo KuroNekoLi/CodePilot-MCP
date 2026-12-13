@@ -31,6 +31,8 @@ class HostTest(unittest.TestCase):
         self.pubref = "fixture-publisher"
         self.enabled = False
         self.material = ""
+        self.publisher_present = True
+        self.publisher_enabled = False
         self.recreates = 0
         self.session = {"session_id": "s", "generation": "g", "deployment_id": "d", "state": "DEPLOYING", "state_version": 3,
                         "scope_type": "GLOBAL", "scope_id": "GLOBAL", "owner_type": "ADMIN"}
@@ -44,10 +46,25 @@ class HostTest(unittest.TestCase):
             cfg = config(self.env.read_bytes())
             self.enabled = cfg["services"][COORD]["environment"][REQUIRED] == "true"
             self.material = cfg["services"][COORD]["environment"][CANARY]
+            self.publisher_present = True
+            self.publisher_enabled = cfg["services"][PUB]["environment"][MODE] == "enabled"
             self.recreates += 1
 
         def live_mode():
             return (("CANARY", self.material) if self.enabled else ("OFF", "")), "true" if self.enabled else "false", self.material, "enabled" if self.enabled else "off"
+
+        def flag(target, key, default):
+            if key == REQUIRED: return "true" if self.enabled else "false"
+            if key == CANARY: return self.material
+            if key == MODE:
+                assert self.publisher_present
+                return "enabled" if self.publisher_enabled else "off"
+            raise AssertionError("unexpected flag")
+
+        def run(*args):
+            assert args[:3] == ("docker", "ps", "-a")
+            if "--filter" in args: return ""
+            return n.PUB if self.publisher_present else ""
 
         def readiness():
             return ({"status": "ready", "schema_version": 4, "maintenance_protocol": 2, "projection_config_recovery_contract": 1, "publisher_projection_required": self.enabled, "publisher_projection_canary": self.enabled},
@@ -65,9 +82,9 @@ class HostTest(unittest.TestCase):
         for obj, attr, val in [
             (n.d, "BASE", self.root), (n, "root_lock", lambda: None), (n, "resolve", lambda path: config(path.read_bytes())),
             (n, "preview", config), (n, "config_ready", lambda cfg: None), (n, "verify_identity", lambda: None),
-            (n, "live_mode", live_mode), (n, "ready_values", readiness), (n, "mount_rows", lambda target: ["publisher-mount"]),
+            (n, "live_mode", live_mode), (n, "flag", flag), (n.d, "run", run), (n, "ready_values", readiness), (n, "mount_rows", lambda target: ["publisher-mount"]),
             (n, "recreate", recreate), (n.d, "inspect", inspect), (n.d, "image_id", lambda ref: self.old if ref == self.ref else self.pub),
-            (n.d, "mounts", lambda: ["coordinator-mount"]), (n.d, "others", lambda: ["unrelated id", n.PUB + " " + str(self.recreates)]),
+            (n.d, "mounts", lambda: ["coordinator-mount"]), (n.d, "others", lambda: ["unrelated id"] + ([n.PUB + " " + str(self.recreates)] if self.publisher_present else [])),
             (n.d, "atomic", lambda path, raw: path.write_bytes(raw)), (n.d, "api", status),
             (n.a.Activation, "verify_category", lambda self: None)]:
             self.stack.enter_context(patch.object(obj, attr, val))
@@ -90,6 +107,21 @@ class HostTest(unittest.TestCase):
         n.restore_configuration(journal, self.session)
         self.assertEqual(self.env.read_bytes(), self.raw)
         self.assertEqual(self.recreates, 2)
+        self.assertEqual(n.verify_restored(journal, self.session)["mode"], "OFF")
+
+    def test_interrupted_between_recreates_and_missing_publisher(self):
+        host = self.prepare()
+        host.install()
+        journal = {"activation": host.evidence(), "session": dict(self.session), "projection_data_backup_verified": True}
+        self.publisher_enabled = False
+        proof = n.recovery_observation(journal)
+        self.assertEqual((proof["coordinator_mode"], proof["publisher_mode"]), ("CANARY", "OFF"))
+        self.publisher_present = False
+        self.assertEqual(n.recovery_observation(journal)["publisher_mode"], "MISSING")
+        self.session.update(state="ROLLING_BACK", state_version=5)
+        n.restore_configuration(journal, self.session)
+        self.assertTrue(self.publisher_present)
+        self.assertEqual(self.env.read_bytes(), self.raw)
         self.assertEqual(n.verify_restored(journal, self.session)["mode"], "OFF")
 
     def test_no_backup_no_mutation(self):
