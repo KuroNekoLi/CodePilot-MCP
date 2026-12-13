@@ -58,14 +58,72 @@ def activate(material_id, coordinator_revision, publisher_revision):
     d.main(argv=[coordinator_revision, ref, ref, ref], projection=host.NativeHost(material_id))
 
 
+def begin_owned_recovery(journal, session):
+    """Use the existing ADMIN recovery contract under the same host lock.
+
+    Never recover a foreign or ambiguous journal; no replay of unknown writes.
+    Interrupted evidence can authorize rollback only, not release.
+    """
+    host.root_lock()
+    require(journal.get("pending_request") is None, "PROJECTION_AMBIGUOUS_REQUEST_REQUIRES_NATIVE_REVIEW")
+    original = journal.get("session") or {}
+    require(all(session.get(k) and session[k] == original.get(k) for k in ("session_id", "deployment_id")), "RECOVERY_SESSION_MISMATCH")
+    status = d.api("GET", "/status")
+    active = status["global"]["active_session"]
+    require(status["global"]["admission"] == "BLOCKED" and active and all(active.get(k) == session.get(k) for k in ("session_id", "generation", "deployment_id", "state_version", "state")), "PROJECTION_SESSION_LOST")
+    leases = status["central_leases"]
+    require(leases["drained"] is True and leases["live_count"] == 0 and leases["unresolved_publisher"] == 0, "PROJECTION_RECOVERY_NOT_DRAINED")
+    intent = journal["activation"]
+    require(session.get("reason_code") == "PROJECTION_CONFIG_CUTOVER" and session.get("target_revision") == session.get("previous_revision") == intent["baseline"]["coordinator_image_id"], "PROJECTION_ROLLBACK_BINDING_MISMATCH")
+    commitment = {"previous_sha256": intent["plan"]["previous_sha256"], "target_sha256": intent["plan"]["target_sha256"],
+                  "material_id": intent["plan"]["target_material"], "publisher_image_id": intent["publisher_image_id"]}
+    require(json.loads(session.get("reason") or "null") == commitment, "PROJECTION_ROLLBACK_BINDING_MISMATCH")
+    require(session.get("state") in ("DEPLOYING", "VERIFYING", "RECOVERY_REQUIRED"), "PROJECTION_RECOVERY_STATE_UNSUPPORTED")
+    require(session.get("owner_type") == "ADMIN" and session.get("scope_type") == "GLOBAL" and session.get("scope_id") == "GLOBAL", "PROJECTION_RECOVERY_SESSION_REQUIRED")
+    # All local observations must succeed before changing central state.
+    observation = host.recovery_observation(journal)
+
+    def post(suffix, body):
+        nonlocal session
+        key = str(uuid.uuid4())
+        before = session
+        journal.update(state="TRANSITION_REQUESTED", session=session, pending_request={"key": key, "body": body}, updated_at_ms=d.now())
+        d.write_json(d.STATE, journal)
+        session = d.api("POST", "/sessions/" + session["session_id"] + suffix, body, key)
+        require(all(session.get(k) == before.get(k) for k in ("session_id", "deployment_id")) and session.get("state_version") == before["state_version"] + 1, "PROJECTION_RECOVERY_SESSION_LOST")
+        journal.update(state=session["state"], session=session, pending_request=None, updated_at_ms=d.now())
+        d.write_json(d.STATE, journal)
+
+    def version():
+        return {"generation": session["generation"], "expected_state_version": session["state_version"]}
+
+    def proof():
+        return {"kind": "RECOVERY_PROOF", "session_id": session["session_id"], "generation": session["generation"],
+                "receipt_id": str(uuid.uuid4()), "observed_at_ms": d.now(), "lock_held": True, "prior_process_stopped": True,
+                "disposition": "ROLLBACK", "observed_revision": session["previous_revision"], "compatible_previous": True,
+                "backup_verified": True, "projection_interrupted": observation}
+
+    if session["state"] != "RECOVERY_REQUIRED":
+        post("/transition", {**version(), "action": "request-recovery"})
+    require(session["state"] == "RECOVERY_REQUIRED", "PROJECTION_RECOVERY_STATE_UNSUPPORTED")
+    post("/takeover", {**version(), "reason": "Owner-approved projection configuration rollback", "evidence": proof()})
+    require(session["state"] == "RECOVERY_REQUIRED", "PROJECTION_RECOVERY_TAKEOVER_FAILED")
+    post("/transition", {**version(), "action": "begin-rollback", "evidence": proof()})
+    require(session["state"] == "ROLLING_BACK", "PROJECTION_RECOVERY_ROLLBACK_REQUIRED")
+    return session
+
+
 def restore_owned_rollback():
-    """Complete only an already-authorized, unambiguous ROLLING_BACK session."""
+    """Restore only a journal-bound, unambiguous owner-authorized session."""
     host.root_lock()
     journal = json.loads(host.read_regular(d.STATE))
     require(journal.get("pending_request") is None, "PROJECTION_AMBIGUOUS_REQUEST_REQUIRES_NATIVE_REVIEW")
     status = d.api("GET", "/status")
     s = status["global"]["active_session"]
     require(isinstance(s, dict), "PROJECTION_ROLLBACK_SESSION_REQUIRED")
+    if s.get("state") != "ROLLING_BACK":
+        s = begin_owned_recovery(journal, s)
+        status = d.api("GET", "/status")
     host.require_recovery_scope(s, journal, status)
     intent = journal["activation"]
     require(s.get("reason_code") == "PROJECTION_CONFIG_CUTOVER" and s.get("target_revision") == s.get("previous_revision") == intent["baseline"]["coordinator_image_id"], "PROJECTION_ROLLBACK_BINDING_MISMATCH")
