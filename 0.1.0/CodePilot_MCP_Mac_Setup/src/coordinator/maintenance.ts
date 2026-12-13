@@ -174,6 +174,7 @@ export function takeoverMaintenance(db:Database.Database,actor:Principal,session
   recoveryBinding(s,input.evidence,now);
   if(s.reason_code===PROJECTION_REASON){
    if(input.evidence.disposition!=="ROLLBACK"&&input.evidence.disposition!=="CANCEL_UNSTARTED")throw Error("MAINTENANCE_PROJECTION_RECOVERY_RESTRICTED");
+   if(input.evidence.disposition==="CANCEL_UNSTARTED"&&(s.evidence_json!==null||input.evidence.no_side_effects!==true))throw Error("MAINTENANCE_PROJECTION_RECOVERY_RESTRICTED");
    verifyProjectionProof(s,input.evidence.projection_config,input.evidence.disposition==="CANCEL_UNSTARTED"?"OFF":"EITHER");
   }
   const generation=randomUUID();
@@ -258,7 +259,7 @@ export function transitionMaintenance(db:Database.Database,actor:Principal,idVal
   if(s.last_error_code!=="ADMIN_TAKEOVER"||now-s.heartbeat_at_ms>=120_000||now>=s.deadline_at_ms)throw Error("MAINTENANCE_TAKEOVER_REQUIRED");
   const e=input.evidence;
   if(s.reason_code===PROJECTION_REASON){
-   if(e?.kind!=="RECOVERY_PROOF"||e.disposition!=="CANCEL_UNSTARTED"||e.no_side_effects!==true)throw Error("MAINTENANCE_PROJECTION_RECOVERY_RESTRICTED");
+   if(e?.kind!=="RECOVERY_PROOF"||e.disposition!=="CANCEL_UNSTARTED"||e.no_side_effects!==true||s.evidence_json!==null)throw Error("MAINTENANCE_PROJECTION_RECOVERY_RESTRICTED");
    verifyProjectionProof(s,e.projection_config,"OFF");
   }
   if(e?.kind==="CUTOVER_PROOF"){
