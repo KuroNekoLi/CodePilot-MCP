@@ -14,15 +14,16 @@ import pathlib
 import re
 import stat
 import sys
+import threading
 import time
 import uuid
 
 HERE = pathlib.Path(__file__).resolve().parent
-spec = importlib.util.spec_from_file_location("projection_native_host", HERE / "projection-native-host.py")
-host = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(host)
-d = host.d
-require = d.require
+def require(ok, code):
+    if not ok:
+        raise RuntimeError(code)
+
+
 LOCK = pathlib.Path("/run/lock/codepilot-coordinator-production-deploy.lock")
 
 
@@ -37,6 +38,14 @@ def trusted_release():
                  "publisher-activation-preflight.py", "coordinator-deployment-v2.py"):
         st = (HERE / name).lstat()
         require(stat.S_ISREG(st.st_mode) and st.st_uid == 0 and not st.st_mode & 0o022, "PROJECTION_RELEASE_NOT_PROTECTED")
+
+
+if __name__ == "__main__":
+    trusted_release()
+spec = importlib.util.spec_from_file_location("projection_native_host", HERE / "projection-native-host.py")
+host = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(host)
+d = host.d
 
 
 def activate(material_id, coordinator_revision, publisher_revision):
@@ -80,19 +89,44 @@ def restore_owned_rollback():
         require(all(s.get(k) == before.get(k) for k in ("session_id", "generation", "deployment_id")) and s.get("state_version") == before["state_version"] + 1, "PROJECTION_ROLLBACK_SESSION_LOST")
         record(s["state"], pending_request=None)
 
-    # The existing recovery authority owns the deadline and generation. Do not
-    # try to complete after a long-running ambiguous rollback operation.
+    last_heartbeat = 0
+    heartbeat_error = []
+    stop = threading.Event()
+    thread = None
+
+    def heartbeat():
+        nonlocal last_heartbeat
+        v = d.api("POST", "/sessions/" + s["session_id"] + "/heartbeat", {"generation": s["generation"], "expected_state_version": s["state_version"]})
+        require(all(v.get(k) == s.get(k) for k in ("session_id", "generation", "state_version", "state")), "PROJECTION_ROLLBACK_SESSION_LOST")
+        last_heartbeat = d.now()
+
+    def pulse():
+        while not stop.wait(15):
+            try:
+                heartbeat()
+            except Exception:
+                if d.now() - last_heartbeat >= 90_000:
+                    heartbeat_error.append(True)
+                    return
+
     record("ROLLING_BACK", pending_request=None)
     try:
+        heartbeat()
+        thread = threading.Thread(target=pulse, daemon=True)
+        thread.start()
         host.restore_configuration(journal, s)
         proof = None
-        while d.now() < min(s["deadline_at_ms"], s["heartbeat_at_ms"] + 100_000):
+        while d.now() < s["deadline_at_ms"] and not heartbeat_error and d.now() - last_heartbeat < 100_000:
             try:
                 proof = host.verify_restored(journal, s)
                 break
             except Exception:
                 time.sleep(2)
-        require(proof is not None, "PROJECTION_ROLLBACK_READBACK_FAILED")
+        stop.set()
+        thread.join()
+        thread = None
+        require(proof is not None and not heartbeat_error, "PROJECTION_ROLLBACK_READBACK_FAILED")
+        heartbeat()
         record("ROLLING_BACK", projection_rollback_readback=proof)
         receipt = {"kind": "NATIVE_RECEIPT", "phase": "ROLLBACK_VERIFIED", "receipt_id": str(uuid.uuid4()),
                    "session_id": s["session_id"], "generation": s["generation"], "deployment_id": s["deployment_id"],
@@ -108,6 +142,9 @@ def restore_owned_rollback():
         require(s["state"] == "ROLLED_BACK", "PROJECTION_ROLLBACK_COMPLETION_FAILED")
         os.replace(d.STATE, d.LAST)
     except Exception:
+        stop.set()
+        if thread is not None:
+            thread.join()
         # A pending request may already have committed. Keep the journal and
         # never retry, take over, or release based on a guessed state.
         if journal.get("pending_request") is None and s.get("state") == "ROLLING_BACK":
