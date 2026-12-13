@@ -124,6 +124,17 @@ class HostTest(unittest.TestCase):
         self.assertEqual(self.env.read_bytes(), self.raw)
         self.assertEqual(n.verify_restored(journal, self.session)["mode"], "OFF")
 
+    def test_recreate_inherits_deployment_lock(self):
+        # The fixture normally replaces recreate; exercise the actual function
+        # loaded from the same source using a separate module.
+        spec2 = importlib.util.spec_from_file_location("native_host_lock_fixture", pathlib.Path(__file__).with_name("projection-native-host.py"))
+        module = importlib.util.module_from_spec(spec2);spec2.loader.exec_module(module)
+        with patch.object(module.d, "compose") as compose:
+            module.recreate()
+            self.assertEqual(compose.call_count,2)
+            for call in compose.call_args_list:
+                self.assertTrue(call.kwargs["inherit_lock"])
+
     def test_no_backup_no_mutation(self):
         host = n.NativeHost("bbc_fixture")
         host.preflight(self.ref, self.ref)
