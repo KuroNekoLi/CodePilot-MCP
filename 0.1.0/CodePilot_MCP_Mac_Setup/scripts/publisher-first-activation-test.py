@@ -134,45 +134,68 @@ class LegacyOverlay(unittest.TestCase):
             a.p.validate(merged)
             a.verify_delta(before,merged,source)
 class Supervisor(unittest.TestCase):
-    def exercise(self,fail=False,same_image=False):
+    def exercise(self,fail=False,same_image=False,projected=False,bad_config=False):
         from contextlib import ExitStack
         with tempfile.TemporaryDirectory() as tmp,ExitStack() as stack:
             base=pathlib.Path(tmp);state=base/".deployment-state";last=base/".deployment-last-receipt.json"
             rev="a"*40;oldref="codepilot/workflow-coordinator:production-"+"b"*40;targetref="codepilot/workflow-coordinator:production-"+rev
-            old="sha256:"+"b"*64;target=old if same_image else "sha256:"+"a"*64
+            old="sha256:"+"b"*64;target=old if same_image or projected else "sha256:"+"a"*64
+            if projected:oldref=targetref
             live={"image":old,"session":None};actions=[]
             def api(method,path,body=None,key=None):
                 if method=="GET":
                     return {"maintenance_protocol":2,"global":{"admission":"BLOCKED" if live["session"] else "OPEN","active_session":live["session"]},"central_leases":{"drained":True,"live_count":0,"unresolved_publisher":0}}
                 if path=="/sessions":
+                    if projected:self.assertEqual(body["reason_code"],"PROJECTION_CONFIG_CUTOVER")
                     live["session"]={"session_id":"fixture-session","generation":"fixture-generation","state_version":1,"state":"DRAINING","owner_type":"ADMIN","scope_type":"GLOBAL","scope_id":"GLOBAL","deployment_id":body["deployment_id"],"target_revision":body["target_revision"],"previous_revision":body["previous_revision"],"deadline_at_ms":d.now()+120000}
                 elif path.endswith("/heartbeat"):
                     return dict(live["session"])
                 else:
                     action=body["action"];actions.append(action);v=live["session"]
-                    if action=="verify-deploy":self.assertEqual(body["evidence"]["phase"],"VERIFIED");self.assertTrue(body["evidence"]["mounts_verified"])
+                    if action=="verify-deploy":
+                        self.assertEqual(body["evidence"]["phase"],"VERIFIED");self.assertTrue(body["evidence"]["mounts_verified"])
+                        if projected:self.assertTrue(json.loads(state.read_text())["projection_readback"]["configuration_verified"])
                     v["state"]={"observe-drain":"DRAINED","begin-deploy":"DEPLOYING","verify-deploy":"VERIFYING","complete":"COMPLETED","request-recovery":"RECOVERY_REQUIRED"}[action];v["state_version"]+=1
                 return dict(live["session"])
             replacements={"BASE":base,"STATE":state,"LAST":last,"assert_host_lock":lambda:None,"ready":lambda:True,"image_id":lambda x:old if x==oldref else target,"image_revision":lambda x:rev,"inspect":lambda fmt:live["image"] if fmt=="{{.Image}}" else rev,"mounts":lambda:["existing"],"others":lambda:["unrelated"],"api":api,"execute":MagicMock(),"set_image":MagicMock()}
             for k,v in replacements.items():stack.enter_context(patch.object(d,k,v))
             # Only the Windows test fixture substitutes Linux directory fsync/chown.
             if not hasattr(d.os,"O_DIRECTORY"):stack.enter_context(patch.object(d,"atomic",lambda path,value:path.write_bytes(value)))
-            activation=MagicMock(spec=a.Activation);activation.evidence.return_value={"kind":"PUBLISHER_FIRST_ACTIVATION"};activation.ready.return_value=True
+            activation=MagicMock() if projected else MagicMock(spec=a.Activation)
+            activation.evidence.return_value={"kind":"PUBLISHER_FIRST_ACTIVATION"};activation.ready.return_value=True
+            if projected:
+                from projection_cutover_evidence import plan
+                from projection_config_delta import COORD,PUB,REQUIRED,CANARY,MODE
+                before={"services":{COORD:{"environment":{REQUIRED:"false",CANARY:""}},PUB:{"environment":{MODE:"off"}}}}
+                after=copy.deepcopy(before);after["services"][COORD]["environment"].update({REQUIRED:"true",CANARY:"bbc_fixture"});after["services"][PUB]["environment"][MODE]="enabled"
+                intent=plan(before,after,"CANARY","bbc_fixture");pub_image="sha256:"+"c"*64
+                activation.evidence.return_value={"kind":"PROJECTION_CONFIG_CUTOVER","plan":intent,"publisher_image_id":pub_image}
+                def readback(session):
+                    return {**{k:session[k] for k in ("session_id","generation","deployment_id")},"lock_held":True,"drained":True,"live_count":0,"unresolved_publisher":0,"config_sha256":intent["previous_sha256" if bad_config else "target_sha256"],"mode":"CANARY","material_id":"bbc_fixture","coordinator_required":True,"coordinator_canary":True,"publisher_mode":"enabled","coordinator_before_image":old,"coordinator_after_image":old,"publisher_before_image":pub_image,"publisher_after_image":pub_image,"coordinator_ready":True,"publisher_ready":True,"mounts_unchanged":True,"unrelated_services_unchanged":True,"publisher_identity_verified":True,"backup_verified":True}
+                activation.readback.side_effect=readback
+            def invoke():
+                if projected:d.main(argv=[rev,targetref,oldref,oldref],projection=activation)
+                else:d.main(activation,[rev,targetref,oldref,oldref])
             def install():
                 live["image"]=target
                 if fail:raise RuntimeError("TEST_ACTIVATION_FAILED")
             activation.install.side_effect=install
-            if fail:
-                with self.assertRaisesRegex(RuntimeError,"TEST_ACTIVATION_FAILED"):d.main(activation,[rev,targetref,oldref,oldref])
+            if fail or bad_config:
+                with self.assertRaisesRegex(ValueError if bad_config else RuntimeError,"CONFIG_READBACK_MISMATCH" if bad_config else "TEST_ACTIVATION_FAILED"):invoke()
                 self.assertEqual(json.loads(state.read_text())["state"],"RECOVERY_REQUIRED")
                 self.assertNotIn("complete",actions);activation.complete.assert_not_called()
                 self.assertFalse(last.exists())
             else:
-                d.main(activation,[rev,targetref,oldref,oldref])
+                invoke()
                 self.assertEqual(actions,["observe-drain","begin-deploy","verify-deploy","complete"])
-                self.assertFalse(state.exists());self.assertEqual(json.loads(last.read_text())["activation"]["kind"],"PUBLISHER_FIRST_ACTIVATION")
+                self.assertFalse(state.exists());self.assertEqual(json.loads(last.read_text())["activation"]["kind"],"PROJECTION_CONFIG_CUTOVER" if projected else "PUBLISHER_FIRST_ACTIVATION")
+                if projected:
+                    self.assertEqual(json.loads(last.read_text())["projection_readback"]["mode"],"CANARY")
+                    d.set_image.assert_not_called()
                 activation.verify_category.assert_called_once();activation.verify.assert_called_once_with(["existing"],["unrelated"]);activation.complete.assert_called_once()
     def test_success_uses_existing_global_supervisor(self):self.exercise()
     def test_failed_cutover_keeps_owned_recovery(self):self.exercise(True)
     def test_same_image_first_activation_still_performs_verified_cutover(self):self.exercise(same_image=True)
+    def test_projection_requires_durable_configuration_receipt(self):self.exercise(projected=True)
+    def test_projection_wrong_config_keeps_recovery_required(self):self.exercise(projected=True,bad_config=True)
 if __name__=="__main__":unittest.main()
