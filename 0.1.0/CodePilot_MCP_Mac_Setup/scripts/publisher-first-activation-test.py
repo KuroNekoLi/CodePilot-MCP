@@ -161,7 +161,7 @@ class Supervisor(unittest.TestCase):
             for k,v in replacements.items():stack.enter_context(patch.object(d,k,v))
             # Only the Windows test fixture substitutes Linux directory fsync/chown.
             if not hasattr(d.os,"O_DIRECTORY"):stack.enter_context(patch.object(d,"atomic",lambda path,value:path.write_bytes(value)))
-            activation=MagicMock(spec=["preflight","evidence","assert_prepared","install","ready","verify_category","verify","readback","complete","backup_completed"]) if projected else MagicMock(spec=a.Activation)
+            activation=MagicMock(spec=["preflight","evidence","assert_prepared","install","ready","verify_category","verify","readback","complete","backup_completed","intent_proof"]) if projected else MagicMock(spec=a.Activation)
             activation.evidence.return_value={"kind":"PUBLISHER_FIRST_ACTIVATION"};activation.ready.return_value=True
             if projected:
                 from projection_cutover_evidence import plan
@@ -170,6 +170,7 @@ class Supervisor(unittest.TestCase):
                 after=copy.deepcopy(before);after["services"][COORD]["environment"].update({REQUIRED:"true",CANARY:"bbc_fixture"});after["services"][PUB]["environment"][MODE]="enabled"
                 intent=plan(before,after,"CANARY","bbc_fixture");pub_image="sha256:"+"c"*64
                 activation.evidence.return_value={"kind":"PROJECTION_CONFIG_CUTOVER","plan":intent,"publisher_image_id":pub_image}
+                activation.intent_proof.return_value={"config_sha256":intent["previous_sha256"],"mode":"OFF","material_id":"","publisher_image_id":pub_image}
                 def readback(session):
                     return {**{k:session[k] for k in ("session_id","generation","deployment_id")},"lock_held":True,"drained":True,"live_count":0,"unresolved_publisher":0,"config_sha256":intent["previous_sha256" if bad_config else "target_sha256"],"mode":"CANARY","material_id":"bbc_fixture","coordinator_required":True,"coordinator_canary":True,"publisher_mode":"enabled","coordinator_before_image":old,"coordinator_after_image":old,"publisher_before_image":pub_image,"publisher_after_image":pub_image,"coordinator_ready":True,"publisher_ready":True,"mounts_unchanged":True,"unrelated_services_unchanged":True,"publisher_identity_verified":True,"backup_verified":True}
                 activation.readback.side_effect=readback
