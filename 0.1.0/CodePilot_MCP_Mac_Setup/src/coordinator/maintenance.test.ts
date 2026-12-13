@@ -3,7 +3,7 @@ import test from "node:test";
 import {mkdtempSync,rmSync} from "node:fs";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
-import {ADMIN,beginMaintenance,drainCounts,effectiveSession,maintenanceHeartbeat,maintenanceStatus,transitionMaintenance,type Principal,type Session} from "./maintenance.js";
+import {ADMIN,beginMaintenance,drainCounts,effectiveSession,maintenanceHeartbeat,maintenanceStatus,transitionMaintenance,takeoverMaintenance,type Principal,type Session} from "./maintenance.js";
 import {maintenanceRoute} from "./maintenance-api.js";
 import {beginBbcDiscoverySweep,claimNextJob,claimPublication,createJobs,failPublication,finishBbcDiscoverySweep,issueWorker,openCoordinatorDatabase,registerWorkflow,releaseLease,renewLease} from "./store.js";
 import {BBC_COORDINATOR_WORKFLOW} from "./bbc-client.js";
@@ -169,5 +169,56 @@ test("owner configuration-only first activation can attest the same immutable im
  change("verify-deploy",{...receipt,receipt_id:"activation-verified",phase:"VERIFIED",health_ready:true,protocol:2,round_trip:true,mounts_verified:true,unrelated_services_verified:true});
  change("complete");assert.equal(s.state,"COMPLETED");
  assert.equal(maintenanceStatus(f.db,ADMIN,N+2).global.admission,"OPEN");
+ }finally{f.close();}
+});
+
+test("projection recovery requires exact configuration commitment on native receipts",()=>{
+ const f=fixture();try{
+  const image="sha256:"+"a".repeat(64), publisher="sha256:"+"b".repeat(64);
+  const commitment={previous_sha256:"1".repeat(64),target_sha256:"2".repeat(64),material_id:"bbc_fixture",publisher_image_id:publisher};
+  const request={scope:{type:"GLOBAL" as const,id:"GLOBAL"},operation_kind:"DEPLOY" as const,reason_code:"PROJECTION_CONFIG_CUTOVER",deployment_id:"projection-fixture",target_revision:image,previous_revision:image,reason:JSON.stringify(commitment)};
+  assert.throws(()=>beginMaintenance(f.db,ADMIN,{...request,reason:"invalid"},N),/PROJECTION_EVIDENCE_MISMATCH/);
+  let s=beginMaintenance(f.db,ADMIN,request,N);
+  s=step(f.db,ADMIN,s,"observe-drain",N+1);
+  const off={config_sha256:commitment.previous_sha256,mode:"OFF" as const,material_id:"",publisher_image_id:publisher};
+  const canary={config_sha256:commitment.target_sha256,mode:"CANARY" as const,material_id:"bbc_fixture",publisher_image_id:publisher};
+  function receipt(phase:"INTENT"|"VERIFIED"|"ROLLBACK_VERIFIED",proof?:typeof off|typeof canary){
+   return {kind:"NATIVE_RECEIPT" as const,phase,receipt_id:"projection-receipt",session_id:s.session_id,generation:s.generation,deployment_id:s.deployment_id!,scope_type:"GLOBAL" as const,scope_id:"GLOBAL",target_revision:image,observed_revision:image,observed_at_ms:N+2,lock_held:true as const,health_ready:true as const,protocol:2 as const,round_trip:true as const,mounts_verified:true as const,unrelated_services_verified:true as const,...(proof?{projection_config:proof}:{})};
+  }
+  const run=(action:"begin-deploy"|"verify-deploy",evidence:ReturnType<typeof receipt>)=>transitionMaintenance(f.db,ADMIN,s.session_id,{generation:s.generation,expected_state_version:s.state_version,action,evidence},N+2);
+  assert.throws(()=>run("begin-deploy",receipt("INTENT")),/PROJECTION_EVIDENCE_MISMATCH/);
+  s=run("begin-deploy",receipt("INTENT",off));
+  assert.throws(()=>run("verify-deploy",receipt("VERIFIED")),/PROJECTION_EVIDENCE_MISMATCH/);
+  assert.throws(()=>run("verify-deploy",receipt("VERIFIED",off)),/PROJECTION_EVIDENCE_MISMATCH/);
+  assert.throws(()=>run("verify-deploy",receipt("VERIFIED",{...canary,material_id:"other"})),/PROJECTION_EVIDENCE_MISMATCH/);
+  s=run("verify-deploy",receipt("VERIFIED",canary));
+  assert.equal(transitionMaintenance(f.db,ADMIN,s.session_id,{generation:s.generation,expected_state_version:s.state_version,action:"complete"},N+3).state,"COMPLETED");
+ }finally{f.close();}
+});
+test("projection recovery rejects image-only takeover and rollback release",()=>{
+ const f=fixture();try{
+  const image="sha256:"+"a".repeat(64),publisher="sha256:"+"b".repeat(64);
+  const intent={previous_sha256:"1".repeat(64),target_sha256:"2".repeat(64),material_id:"bbc_fixture",publisher_image_id:publisher};
+  let s=beginMaintenance(f.db,ADMIN,{scope:{type:"GLOBAL",id:"GLOBAL"},operation_kind:"DEPLOY",reason_code:"PROJECTION_CONFIG_CUTOVER",deployment_id:"projection-recovery",target_revision:image,previous_revision:image,reason:JSON.stringify(intent)},N);
+  s=step(f.db,ADMIN,s,"observe-drain",N+1);
+  const off={config_sha256:intent.previous_sha256,mode:"OFF" as const,material_id:"",publisher_image_id:publisher};
+  const canary={config_sha256:intent.target_sha256,mode:"CANARY" as const,material_id:"bbc_fixture",publisher_image_id:publisher};
+  function native(phase:"INTENT"|"ROLLBACK_VERIFIED",proof?:typeof off|typeof canary){return {kind:"NATIVE_RECEIPT" as const,phase,receipt_id:"native-fixture",session_id:s.session_id,generation:s.generation,deployment_id:s.deployment_id!,scope_type:"GLOBAL" as const,scope_id:"GLOBAL",target_revision:image,observed_revision:image,observed_at_ms:N+2,lock_held:true as const,health_ready:true as const,protocol:2 as const,round_trip:true as const,mounts_verified:true as const,unrelated_services_verified:true as const,...(proof?{projection_config:proof}:{})};}
+  const action=(name:Parameters<typeof transitionMaintenance>[3]["action"],evidence?:Parameters<typeof transitionMaintenance>[3]["evidence"])=>transitionMaintenance(f.db,ADMIN,s.session_id,{generation:s.generation,expected_state_version:s.state_version,action:name,...(evidence?{evidence}:{})},N+3);
+  s=action("begin-deploy",native("INTENT",off));s=action("request-recovery");
+  const recovery=()=>({kind:"RECOVERY_PROOF" as const,session_id:s.session_id,generation:s.generation,receipt_id:"recovery-fixture",observed_at_ms:N+3,lock_held:true as const,prior_process_stopped:true as const,disposition:"ROLLBACK" as const,observed_revision:image,compatible_previous:true as const,backup_verified:true as const});
+  const takeover=(proof:Parameters<typeof takeoverMaintenance>[3]["evidence"])=>takeoverMaintenance(f.db,ADMIN,s.session_id,{generation:s.generation,expected_state_version:s.state_version,reason:"fixture recovery",evidence:proof},N+3);
+  assert.throws(()=>takeover(recovery()),/PROJECTION_EVIDENCE_MISMATCH/);
+  const interrupted={config_sha256:intent.target_sha256,material_id:intent.material_id,publisher_image_id:publisher,coordinator_mode:"CANARY" as const,publisher_mode:"MISSING" as const};
+  assert.throws(()=>takeover({...recovery(),projection_interrupted:{...interrupted,config_sha256:"3".repeat(64)}}),/PROJECTION_EVIDENCE_MISMATCH/);
+  assert.throws(()=>takeover({...recovery(),disposition:"CANCEL_UNSTARTED",projection_interrupted:interrupted}),/PROJECTION_RECOVERY_RESTRICTED/);
+  s=takeover({...recovery(),projection_interrupted:interrupted});
+  assert.throws(()=>action("begin-rollback",recovery()),/PROJECTION_EVIDENCE_MISMATCH/);
+  assert.throws(()=>action("recover",{...recovery(),disposition:"VERIFY_TARGET",projection_interrupted:interrupted}),/PROJECTION_RECOVERY_RESTRICTED/);
+  s=action("begin-rollback",{...recovery(),projection_interrupted:interrupted});
+  assert.throws(()=>action("verify-deploy",native("ROLLBACK_VERIFIED")),/PROJECTION_EVIDENCE_MISMATCH/);
+  assert.throws(()=>action("verify-deploy",native("ROLLBACK_VERIFIED",canary)),/PROJECTION_EVIDENCE_MISMATCH/);
+  s=action("verify-deploy",native("ROLLBACK_VERIFIED",off));
+  assert.equal(action("complete").state,"ROLLED_BACK");
  }finally{f.close();}
 });
