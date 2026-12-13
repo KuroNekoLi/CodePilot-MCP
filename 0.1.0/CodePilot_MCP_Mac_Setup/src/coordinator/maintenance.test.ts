@@ -207,11 +207,15 @@ test("projection recovery rejects image-only takeover and rollback release",()=>
   const action=(name:Parameters<typeof transitionMaintenance>[3]["action"],evidence?:Parameters<typeof transitionMaintenance>[3]["evidence"])=>transitionMaintenance(f.db,ADMIN,s.session_id,{generation:s.generation,expected_state_version:s.state_version,action:name,...(evidence?{evidence}:{})},N+3);
   s=action("begin-deploy",native("INTENT",off));s=action("request-recovery");
   const recovery=()=>({kind:"RECOVERY_PROOF" as const,session_id:s.session_id,generation:s.generation,receipt_id:"recovery-fixture",observed_at_ms:N+3,lock_held:true as const,prior_process_stopped:true as const,disposition:"ROLLBACK" as const,observed_revision:image,compatible_previous:true as const,backup_verified:true as const});
-  const takeover=(proof:ReturnType<typeof recovery>&{projection_config?:typeof canary})=>takeoverMaintenance(f.db,ADMIN,s.session_id,{generation:s.generation,expected_state_version:s.state_version,reason:"fixture recovery",evidence:proof},N+3);
+  const takeover=(proof:Parameters<typeof takeoverMaintenance>[3]["evidence"])=>takeoverMaintenance(f.db,ADMIN,s.session_id,{generation:s.generation,expected_state_version:s.state_version,reason:"fixture recovery",evidence:proof},N+3);
   assert.throws(()=>takeover(recovery()),/PROJECTION_EVIDENCE_MISMATCH/);
-  s=takeover({...recovery(),projection_config:canary});
+  const interrupted={config_sha256:intent.target_sha256,material_id:intent.material_id,publisher_image_id:publisher,coordinator_mode:"CANARY" as const,publisher_mode:"MISSING" as const};
+  assert.throws(()=>takeover({...recovery(),projection_interrupted:{...interrupted,config_sha256:"3".repeat(64)}}),/PROJECTION_EVIDENCE_MISMATCH/);
+  assert.throws(()=>takeover({...recovery(),disposition:"CANCEL_UNSTARTED",projection_interrupted:interrupted}),/PROJECTION_RECOVERY_RESTRICTED/);
+  s=takeover({...recovery(),projection_interrupted:interrupted});
   assert.throws(()=>action("begin-rollback",recovery()),/PROJECTION_EVIDENCE_MISMATCH/);
-  s=action("begin-rollback",{...recovery(),projection_config:canary});
+  assert.throws(()=>action("recover",{...recovery(),disposition:"VERIFY_TARGET",projection_interrupted:interrupted}),/PROJECTION_RECOVERY_RESTRICTED/);
+  s=action("begin-rollback",{...recovery(),projection_interrupted:interrupted});
   assert.throws(()=>action("verify-deploy",native("ROLLBACK_VERIFIED")),/PROJECTION_EVIDENCE_MISMATCH/);
   assert.throws(()=>action("verify-deploy",native("ROLLBACK_VERIFIED",canary)),/PROJECTION_EVIDENCE_MISMATCH/);
   s=action("verify-deploy",native("ROLLBACK_VERIFIED",off));
