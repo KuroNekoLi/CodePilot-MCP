@@ -162,6 +162,9 @@ def main(activation=None,argv=None,*,projection=None):
         require(not heartbeat_error and now()-last_heartbeat<90_000,"NATIVE_DEPLOYMENT_HEARTBEAT_LOST")
         v=api("GET","/status");a=v["global"]["active_session"]
         require(a["session_id"]==s["session_id"] and a["generation"]==s["generation"] and a["state"]=="DEPLOYING" and v["central_leases"]["drained"],"NATIVE_DEPLOYMENT_OWNERSHIP_LOST")
+        if projected:
+            projection.backup_completed()
+            record(s["state"],projection_data_backup_verified=True)
         if activation is None:
             set_image(image);compose("up","-d","--no-deps","--no-build","--pull","never","--force-recreate",SERVICE)
         else:
