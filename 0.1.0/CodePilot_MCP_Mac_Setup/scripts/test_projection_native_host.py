@@ -1,0 +1,145 @@
+"""Host-free native adapter tests; no Docker operations on a real deployment."""
+import contextlib
+import importlib.util
+import os
+import pathlib
+import shutil
+import subprocess
+import tempfile
+import unittest
+from unittest.mock import patch
+from projection_config_delta import COORD, PUB, REQUIRED, CANARY, MODE
+from projection_native_config import render_canary
+from projection_cutover_evidence import verify_readback
+
+spec = importlib.util.spec_from_file_location("native_host", pathlib.Path(__file__).with_name("projection-native-host.py"))
+n = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(n)
+
+
+class HostTest(unittest.TestCase):
+    def setUp(self):
+        self.stack = contextlib.ExitStack()
+        self.addCleanup(self.stack.close)
+        self.root = pathlib.Path(self.stack.enter_context(tempfile.TemporaryDirectory()))
+        self.env = self.root / ".env"
+        self.raw = b"OTHER=keep\n"
+        self.env.write_bytes(self.raw)
+        self.old = "sha256:" + "a" * 64
+        self.pub = "sha256:" + "b" * 64
+        self.ref = "fixture-coordinator"
+        self.pubref = "fixture-publisher"
+        self.enabled = False
+        self.material = ""
+        self.recreates = 0
+        self.session = {"session_id": "s", "generation": "g", "deployment_id": "d", "state": "DEPLOYING", "state_version": 3,
+                        "scope_type": "GLOBAL", "scope_id": "GLOBAL", "owner_type": "ADMIN"}
+
+        def config(raw):
+            env = dict(line.split("=", 1) for line in raw.decode().splitlines() if "=" in line)
+            return {"services": {COORD: {"image": self.ref, "environment": {REQUIRED: env.get(REQUIRED, "false"), CANARY: env.get(CANARY, ""), "OTHER": env["OTHER"]}},
+                                 PUB: {"image": self.pubref, "environment": {MODE: env.get(MODE, "off")}}}}
+
+        def recreate():
+            cfg = config(self.env.read_bytes())
+            self.enabled = cfg["services"][COORD]["environment"][REQUIRED] == "true"
+            self.material = cfg["services"][COORD]["environment"][CANARY]
+            self.recreates += 1
+
+        def live_mode():
+            return (("CANARY", self.material) if self.enabled else ("OFF", "")), "true" if self.enabled else "false", self.material, "enabled" if self.enabled else "off"
+
+        def readiness():
+            return ({"status": "ready", "schema_version": 4, "maintenance_protocol": 2, "publisher_projection_required": self.enabled, "publisher_projection_canary": self.enabled},
+                    {"status": "ready", "coordinator_ready": True, "content_projection_mode": "enabled" if self.enabled else "off"})
+
+        def inspect(fmt, target=n.d.CONTAINER):
+            if fmt == "{{.Image}}": return self.pub if target == n.PUB else self.old
+            if fmt == "{{.Id}}": return target + str(self.recreates)
+            raise AssertionError("unexpected inspect")
+
+        def status(method, path):
+            self.assertEqual((method, path), ("GET", "/status"))
+            return {"global": {"active_session": dict(self.session), "admission": "BLOCKED"}, "central_leases": {"drained": True, "live_count": 0, "unresolved_publisher": 0}}
+
+        for obj, attr, val in [
+            (n.d, "BASE", self.root), (n, "root_lock", lambda: None), (n, "resolve", lambda path: config(path.read_bytes())),
+            (n, "preview", config), (n, "config_ready", lambda cfg: None), (n, "verify_identity", lambda: None),
+            (n, "live_mode", live_mode), (n, "ready_values", readiness), (n, "mount_rows", lambda target: ["publisher-mount"]),
+            (n, "recreate", recreate), (n.d, "inspect", inspect), (n.d, "image_id", lambda ref: self.old if ref == self.ref else self.pub),
+            (n.d, "mounts", lambda: ["coordinator-mount"]), (n.d, "others", lambda: ["unrelated id", n.PUB + " " + str(self.recreates)]),
+            (n.d, "atomic", lambda path, raw: path.write_bytes(raw)), (n.d, "api", status),
+            (n.a.Activation, "verify_category", lambda self: None)]:
+            self.stack.enter_context(patch.object(obj, attr, val))
+
+    def prepare(self):
+        host = n.NativeHost("bbc_fixture")
+        host.preflight(self.ref, self.ref)
+        host.backup_completed()
+        return host
+
+    def test_native_apply_and_exact_recovery(self):
+        host = self.prepare()
+        host.install()
+        self.assertEqual(self.recreates, 1)
+        host.verify_category()
+        host.verify(["coordinator-mount"], ["unrelated id", n.PUB + " 0"])
+        self.assertTrue(verify_readback(host.plan, self.session, host.readback(self.session), phase="TARGET")["configuration_verified"])
+        journal = {"activation": host.evidence(), "session": dict(self.session), "projection_data_backup_verified": True}
+        self.session.update(state="ROLLING_BACK", generation="recovery-g", state_version=5)
+        n.restore_configuration(journal, self.session)
+        self.assertEqual(self.env.read_bytes(), self.raw)
+        self.assertEqual(self.recreates, 2)
+        self.assertEqual(n.verify_restored(journal, self.session)["mode"], "OFF")
+
+    def test_no_backup_no_mutation(self):
+        host = n.NativeHost("bbc_fixture")
+        host.preflight(self.ref, self.ref)
+        with self.assertRaisesRegex(RuntimeError, "PROJECTION_DATA_BACKUP_REQUIRED"): host.install()
+        self.assertEqual(self.env.read_bytes(), self.raw)
+        self.assertEqual(self.recreates, 0)
+
+    def test_drift_no_mutation(self):
+        host = self.prepare()
+        self.env.write_bytes(b"OTHER=changed\n")
+        with self.assertRaisesRegex(RuntimeError, "PROJECTION_CONFIG_DRIFT"): host.install()
+        self.assertEqual(self.recreates, 0)
+
+    def test_foreign_config_rollback_blocked(self):
+        host = self.prepare()
+        host.install()
+        journal = {"activation": host.evidence(), "session": dict(self.session), "projection_data_backup_verified": True}
+        self.session.update(state="ROLLING_BACK", generation="recovery-g", state_version=5)
+        self.env.write_bytes(b"OTHER=foreign\n")
+        with self.assertRaisesRegex(RuntimeError, "PROJECTION_FOREIGN_CONFIG"): n.restore_configuration(journal, self.session)
+        self.assertEqual(self.recreates, 1)
+
+    def test_wrong_session_rollback_blocked(self):
+        host = self.prepare()
+        host.install()
+        journal = {"activation": host.evidence(), "session": dict(self.session), "projection_data_backup_verified": True}
+        self.session.update(state="ROLLING_BACK", deployment_id="foreign")
+        with self.assertRaisesRegex(RuntimeError, "RECOVERY_SESSION_MISMATCH"): n.restore_configuration(journal, self.session)
+        self.assertEqual(self.recreates, 1)
+
+
+class ComposeFixture(unittest.TestCase):
+    def test_real_compose_render_only(self):
+        # Compose config does not require a running Docker daemon or images.
+        available = shutil.which("docker") and subprocess.run(["docker", "compose", "version"], capture_output=True).returncode == 0
+        if not available:
+            if os.environ.get("GITHUB_ACTIONS") == "true": self.fail("Docker Compose required in CI")
+            self.skipTest("Docker Compose unavailable")
+        with tempfile.TemporaryDirectory() as tmp, patch.object(n.d, "BASE", pathlib.Path(tmp)):
+            root = pathlib.Path(tmp)
+            (root / "compose.yml").write_text("services:\n  workflow-coordinator-production:\n    image: fixture-coordinator\n")
+            (root / "compose.publisher.yml").write_text(
+                "services:\n  workflow-coordinator-production:\n    environment:\n      " + REQUIRED + ': "${' + REQUIRED + ':-false}"\n      ' +
+                CANARY + ': "${' + CANARY + ':-}"\n  firebase-publisher:\n    image: fixture-publisher\n    environment:\n      ' + MODE + ': "${' + MODE + ':-off}"\n')
+            raw = b"OTHER=keep\n"
+            (root / ".env").write_bytes(raw)
+            before, after = n.resolve(root / ".env"), n.preview(render_canary(raw, "bbc_fixture"))
+            self.assertEqual(n.plan(before, after, "CANARY", "bbc_fixture")["target_mode"], "CANARY")
+            self.assertEqual((root / ".env").read_bytes(), raw)
+
+if __name__ == "__main__": unittest.main()
