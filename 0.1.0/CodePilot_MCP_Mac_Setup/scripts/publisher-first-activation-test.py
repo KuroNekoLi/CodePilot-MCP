@@ -161,7 +161,7 @@ class Supervisor(unittest.TestCase):
             for k,v in replacements.items():stack.enter_context(patch.object(d,k,v))
             # Only the Windows test fixture substitutes Linux directory fsync/chown.
             if not hasattr(d.os,"O_DIRECTORY"):stack.enter_context(patch.object(d,"atomic",lambda path,value:path.write_bytes(value)))
-            activation=MagicMock(spec=["preflight","evidence","assert_prepared","install","ready","verify_category","verify","readback","complete"]) if projected else MagicMock(spec=a.Activation)
+            activation=MagicMock(spec=["preflight","evidence","assert_prepared","install","ready","verify_category","verify","readback","complete","backup_completed"]) if projected else MagicMock(spec=a.Activation)
             activation.evidence.return_value={"kind":"PUBLISHER_FIRST_ACTIVATION"};activation.ready.return_value=True
             if projected:
                 from projection_cutover_evidence import plan
