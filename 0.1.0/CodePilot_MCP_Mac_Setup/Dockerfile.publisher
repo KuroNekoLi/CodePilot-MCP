@@ -10,6 +10,13 @@ COPY src/storage.ts ./src/
 COPY skills/learning-content/chatgpt-learning-kit ./skills/learning-content/chatgpt-learning-kit
 RUN ./node_modules/.bin/tsc -p tsconfig.publisher.json
 
+FROM docker.io/library/node@sha256:7d44e1134e45410e9d513b5b0ca605e0d5b2140eee40fcf77e85f3dded87e4ce AS elp-projection-dependencies
+WORKDIR /tmp
+COPY scripts/verify-elp-projection-bundle.mjs ./
+WORKDIR /opt/elp-private-projection
+COPY runtime/elp-projection ./
+RUN node /tmp/verify-elp-projection-bundle.mjs /opt/elp-private-projection && npm ci --omit=dev --ignore-scripts --no-audit --no-fund
+
 FROM ghcr.io/kuronekoli/codepilot-runtime-base@sha256:6eca975651ed7b2ed8eb492fd9b10e509590389ab10c7723e43031607ca3b02f AS runtime
 ENV NODE_ENV=production
 WORKDIR /app
@@ -22,6 +29,10 @@ COPY --from=build --chown=node:node /app/dist/workflows/bbc-firebase-sync.js ./d
 COPY --from=build --chown=node:node /app/dist/workflows/bbc-quality.js ./dist/workflows/bbc-quality.js
 COPY --from=build --chown=node:node /app/dist/workflows/bbc-publication-limits.js ./dist/workflows/bbc-publication-limits.js
 COPY --from=build --chown=node:node /app/dist/storage.js ./dist/storage.js
+COPY --from=elp-projection-dependencies /opt/elp-private-projection /opt/elp-private-projection
+COPY --from=build /app/dist/publisher/content-candidate.js /opt/elp-private-projection/builder/publisher/content-candidate.js
+COPY --from=build /app/dist/workflows/bbc-quality.js /opt/elp-private-projection/builder/workflows/bbc-quality.js
+RUN printf '{"type":"module","private":true}\n' > /opt/elp-private-projection/builder/package.json && chmod -R a+rX /opt/elp-private-projection
 USER node
 EXPOSE 8091
 CMD ["node","dist/publisher/main.js"]

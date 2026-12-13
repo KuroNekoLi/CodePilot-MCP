@@ -16,6 +16,13 @@ class Contract(unittest.TestCase):
         return b,m
     def test_only_declared_configuration_changes(self):
         b,m=self.fixture();a.verify_delta(b,m)
+    def test_projection_configuration_remains_disabled_during_first_activation(self):
+        b,m=self.fixture();c=m["services"][d.SERVICE]["environment"];p=m["services"][a.p.PUB].setdefault("environment",{})
+        c.update({"ELP_PUBLISHER_PROJECTION_REQUIRED":"false","ELP_PUBLISHER_PROJECTION_CANARY_MATERIAL_ID":""});p["ELP_PUBLISHER_PROJECTION_MODE"]="off"
+        a.verify_delta(b,m)
+        for service,key,value in ((d.SERVICE,"ELP_PUBLISHER_PROJECTION_REQUIRED","true"),(d.SERVICE,"ELP_PUBLISHER_PROJECTION_CANARY_MATERIAL_ID","fixture"),(a.p.PUB,"ELP_PUBLISHER_PROJECTION_MODE","enabled")):
+            changed=copy.deepcopy(m);changed["services"][service]["environment"][key]=value
+            with self.assertRaisesRegex(RuntimeError,"PROJECTION_MUST_BE_OFF"):a.verify_delta(b,changed)
     def test_reject_unrelated_service_changes(self):
         b,m=self.fixture();m["services"]["unrelated"]["image"]="different"
         with self.assertRaisesRegex(RuntimeError,"SERVICE_DELTA"):a.verify_delta(b,m)

@@ -5,6 +5,7 @@ import { basename, extname, join, relative, resolve, sep } from "node:path";
 import { Readable } from "node:stream";
 import { homedir } from "node:os";
 import { validateBbcArtifacts } from "./bbc-quality.js";
+import { prepareContentCandidate, type ContentRef } from "../publisher/content-candidate.js";
 import { getDataDirectory } from "../storage.js";
 import type { BbcFirebaseTarget } from "../publisher/contract.js";
 
@@ -28,6 +29,8 @@ export type BbcPublicationContext = {
   publisherIdentity:{service:string;publication_id:string;generation:number};
   credentialProvider:()=>Promise<string>|string;
   artifactProvider:{root:string;resolve:(job:BbcPublicationJob)=>Promise<{media_path:string;subtitle_path:string;learning_content_path:string}>};
+  // Shadow candidate only; no production caller enables this hook.
+  contentCandidate?: { ref: ContentRef; accept: (candidate: ReturnType<typeof prepareContentCandidate>) => Promise<void> | void };
   hooks?:{afterStorageUploaded?:()=>Promise<void>|void;beforeFirestoreCommit?:()=>Promise<void>|void;afterFirestoreCommit?:()=>Promise<void>|void;afterFirebaseReadback?:()=>Promise<void>|void};
 };
 
@@ -544,6 +547,20 @@ export async function publishBbcArtifacts(job: BbcPublicationJob, context:BbcPub
   const learningHash = canonicalLearning.sha256;
   const mediaBytes = media.size, subtitleBytes = srt.size, learningBytes = canonicalLearning.bytes.length;
   const uid = cfg.uid, materialId = `bbc_${job.video_id}`, assetId = `bbc_${job.video_id}_${mediaHash.slice(0, 20)}`;
+  if(context.contentCandidate){
+    const ref=context.contentCandidate.ref;
+    // Legacy publisher target is private. Platform scope requires a separate
+    // authorized publication route; never infer sharing from the source.
+    if(ref.scope!=="private"||ref.ownerId!==uid||ref.materialId!==materialId)
+      throw Error("CONTENT_SHADOW_SCOPE_MISMATCH");
+    await context.contentCandidate.accept(prepareContentCandidate({
+      ref,title:job.title,subtitle:readFileSync(srt.path),subtitleSha256:subtitleHash,
+      artifacts:[
+        {slot:"audio",kind:"audio",sha256:mediaHash,byteLength:mediaBytes,mediaType,schemaVersion:1},
+        {slot:"learning",kind:"learning",sha256:learningHash,byteLength:learningBytes,mediaType:"application/json",schemaVersion:1}
+      ],nonEnglish
+    }));
+  }
   const identityRef = ["users", uid, "materialIdentities", mediaHash];
   const identityDocument = {schemaVersion:1,ownerId:uid,sha256:mediaHash,materialId};
   const identity = await client.readDoc(identityRef);

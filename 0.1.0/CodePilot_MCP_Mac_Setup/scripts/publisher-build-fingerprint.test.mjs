@@ -14,13 +14,16 @@ test("Publisher fingerprint follows its build dependency closure and ignores Coo
   try{
     git("init","-q");git("config","core.autocrlf","false");
     for(const path of inputs){
-      if(path==="src/publisher"||path==="skills/learning-content/chatgpt-learning-kit")put(`${path}/input.txt`);
+      if(path==="src/publisher"||path==="skills/learning-content/chatgpt-learning-kit"||path==="runtime/elp-projection")put(`${path}/input.txt`);
       else put(path);
     }
     put("src/coordinator/server.ts","coordinator-v1");
     const original=snapshot(),base=fingerprint({repo,ref:original,prefix:""});
     put("docs/deployment.md","unrelated");put("src/coordinator/server.ts","coordinator-v2");
     assert.equal(fingerprint({repo,ref:snapshot(),prefix:""}),base);
+    put("runtime/elp-projection/input.txt","projection-v2");
+    assert.notEqual(fingerprint({repo,ref:snapshot(),prefix:""}),base);
+    put("runtime/elp-projection/input.txt","x");
     put("src/publisher/main.ts","publisher-v2");
     assert.notEqual(fingerprint({repo,ref:snapshot(),prefix:""}),base);
   }finally{rmSync(repo,{recursive:true,force:true});}

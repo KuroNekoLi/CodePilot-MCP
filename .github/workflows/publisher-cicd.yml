@@ -2,7 +2,7 @@ name: Firebase Publisher CI/CD
 on:
   pull_request:
   push:
-    branches: [main]
+    branches: [main, fix/elp-content-vnext]
   workflow_dispatch:
     inputs:
       deploy:
@@ -55,7 +55,7 @@ jobs:
           npm ci
           npm run build
           npx --no-install tsc -p tsconfig.publisher.json
-          node --test scripts/publisher-build-fingerprint.test.mjs scripts/coordinator-build-fingerprint.test.mjs scripts/runtime-base-contract.test.mjs scripts/runtime-layer-delta.test.mjs
+          node --test scripts/publisher-build-fingerprint.test.mjs scripts/verify-elp-projection-bundle.test.mjs scripts/coordinator-build-fingerprint.test.mjs scripts/runtime-base-contract.test.mjs scripts/runtime-layer-delta.test.mjs
           bash -n scripts/deploy-publisher-production.sh scripts/codepilot-coordinator-ci-command.sh scripts/install-coordinator-ci-deployment-identity.sh
           bash scripts/deploy-coordinator-ci-command.test.sh
           python3 -B scripts/publisher-deployment-v2-test.py
@@ -74,7 +74,7 @@ jobs:
 
   publish:
     needs: verify
-    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    if: (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/fix/elp-content-vnext') && github.event_name != 'pull_request'
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     permissions:

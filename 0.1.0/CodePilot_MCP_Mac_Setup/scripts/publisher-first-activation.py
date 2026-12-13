@@ -43,7 +43,8 @@ def verify_delta(base,merged,legacy_source=None):
     """Permit only the declared Coordinator-side additions and one new service."""
     before=copy.deepcopy(base["services"]);after=copy.deepcopy(merged["services"])
     require(p.PUB not in before and set(after)==set(before)|{p.PUB},"ACTIVATION_SERVICE_DELTA_INVALID")
-    after.pop(p.PUB)
+    publisher=after.pop(p.PUB)
+    require(publisher.get("environment",{}).get("ELP_PUBLISHER_PROJECTION_MODE","off")=="off","ACTIVATION_PROJECTION_MUST_BE_OFF")
     c0,c1=before[d.SERVICE],after[d.SERVICE]
     old,new=c0.pop("environment",{}),c1.pop("environment",{})
     if legacy_source is not None:
@@ -55,7 +56,10 @@ def verify_delta(base,merged,legacy_source=None):
         require(sum(legacy_volume(v,legacy_source) for v in volumes)==1,"ACTIVATION_LEGACY_VOLUME_UNVERIFIED")
         c0["volumes"]=[v for v in volumes if not legacy_volume(v,legacy_source)]
         require(not any(isinstance(v,dict) and (v.get("source")==legacy_source or v.get("target")==LEGACY_DEST) for v in c1.get("volumes",[])),"ACTIVATION_LEGACY_VOLUME_RETAINED")
-    require(set(new)-set(old)<=ALLOWED_ENV and all(new.get(k)==v for k,v in old.items() if k not in ALLOWED_ENV),"ACTIVATION_UNEXPECTED_ENV_DELTA")
+    projection_defaults={"ELP_PUBLISHER_PROJECTION_REQUIRED":"false","ELP_PUBLISHER_PROJECTION_CANARY_MATERIAL_ID":""}
+    require(all(new.get(k,v)==v and old.get(k,v)==v for k,v in projection_defaults.items()),"ACTIVATION_PROJECTION_MUST_BE_OFF")
+    allowed=ALLOWED_ENV|set(projection_defaults)
+    require(set(new)-set(old)<=allowed and all(new.get(k)==v for k,v in old.items() if k not in allowed),"ACTIVATION_UNEXPECTED_ENV_DELTA")
     old_secrets,new_secrets=p.refs(c0),p.refs(c1)
     require(p.SHARED not in old_secrets and new_secrets in ({**old_secrets,p.SHARED:p.SHARED},{**old_secrets,p.SHARED:"/run/secrets/"+p.SHARED}),"ACTIVATION_UNEXPECTED_SECRET_DELTA")
     c0.pop("secrets",None);c1.pop("secrets",None)

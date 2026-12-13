@@ -1038,10 +1038,11 @@ export function preparePublication(db: Database.Database, jobId: string, lease: 
 }
 
 export type PublicationRow={publication_id:string;job_id:string;manifest_hash:string;state:string;target_key:string;target_json:string;publication_generation:number;quality_receipt_id:string;publisher_owner:string|null;publisher_lease_until_ms:number|null;execution_attempt:number;request_worker_id:string|null;authorized_fencing_token:number|null};
-export function claimPublication(db:Database.Database,owner:string,now=Date.now(),leaseMs=120_000):PublicationRow|null{
+export function claimPublication(db:Database.Database,owner:string,now=Date.now(),leaseMs=120_000,canaryMaterialId?:string):PublicationRow|null{
+  if(canaryMaterialId!==undefined&&!/^[A-Za-z0-9_-]{1,128}$/.test(canaryMaterialId))throw Error("COORDINATOR_PROJECTION_CANARY_INVALID");
   const claim=db.transaction(()=>{
     if(effectiveSession(db)||activeSession(db,{type:"PUBLISHER",id:"PUBLISHER"}))return null;
-    const row=db.prepare(`SELECT * FROM coordinator_publications WHERE state IN ('REQUESTED','RECONCILE_REQUIRED','RETRYABLE_FAILURE') AND (publisher_lease_until_ms IS NULL OR publisher_lease_until_ms<=?) ORDER BY created_at_ms LIMIT 1`).get(now) as PublicationRow|undefined;
+    const row=db.prepare(`SELECT * FROM coordinator_publications WHERE state IN ('REQUESTED','RECONCILE_REQUIRED','RETRYABLE_FAILURE') AND (publisher_lease_until_ms IS NULL OR publisher_lease_until_ms<=?) AND (? IS NULL OR (json_extract(target_json,'$.material_id')=? AND NOT EXISTS (SELECT 1 FROM coordinator_publications prior WHERE prior.state='COMPLETED' AND json_extract(prior.target_json,'$.material_id')=?))) ORDER BY created_at_ms LIMIT 1`).get(now,canaryMaterialId??null,canaryMaterialId??null,canaryMaterialId??null) as PublicationRow|undefined;
     if(!row)return null;
     const changed=db.prepare("UPDATE coordinator_publications SET state='PUBLISHING',publisher_owner=?,publisher_lease_until_ms=?,execution_attempt=execution_attempt+1,updated_at_ms=? WHERE publication_id=? AND (publisher_lease_until_ms IS NULL OR publisher_lease_until_ms<=?)").run(owner,now+leaseMs,now,row.publication_id,now).changes;
     if(changed!==1)return null;
@@ -1049,6 +1050,18 @@ export function claimPublication(db:Database.Database,owner:string,now=Date.now(
     return db.prepare("SELECT * FROM coordinator_publications WHERE publication_id=?").get(row.publication_id) as PublicationRow;
   });return claim.immediate();
 }
+/** Internal authority snapshot only: this is not a bearer grant and must not
+ * be returned to an untrusted worker as proof of Firebase ownership.
+ * The caller must serialize target issue/revoke with the lease lifecycle. */
+export function readContentPublicationClaim(db:Database.Database,publicationId:string,owner:string,expectedTarget:{project:string;bucket:string;uid:string;material_id:string},now=Date.now()){
+  const row=db.prepare("SELECT * FROM coordinator_publications WHERE publication_id=? AND publisher_owner=? AND state='PUBLISHING' AND publisher_lease_until_ms>?").get(publicationId,owner,now) as PublicationRow|undefined;
+  if(!row||!row.publisher_lease_until_ms||row.publisher_lease_until_ms>now+120_000||!Number.isSafeInteger(row.execution_attempt)||row.execution_attempt<1||!Number.isSafeInteger(row.publication_generation)||row.publication_generation<1)throw Error("COORDINATOR_PUBLISHER_OWNERSHIP_LOST");
+  const target=JSON.parse(row.target_json);
+  if(!["project","bucket","uid","material_id"].every(k=>target[k]===expectedTarget[k as keyof typeof expectedTarget]))throw Error("COORDINATOR_PUBLICATION_TARGET_MISMATCH");
+  return {publicationId:row.publication_id,publicationGeneration:row.publication_generation,executionAttempt:row.execution_attempt,
+    leaseUntilMs:row.publisher_lease_until_ms,ownerId:target.uid as string,materialId:target.material_id as string,state:"PUBLISHING" as const};
+}
+
 export function renewPublicationOwnership(db:Database.Database,publicationId:string,owner:string,now=Date.now(),leaseMs=120_000){
   const changed=db.prepare("UPDATE coordinator_publications SET publisher_lease_until_ms=?,updated_at_ms=? WHERE publication_id=? AND publisher_owner=? AND state='PUBLISHING' AND publisher_lease_until_ms>?").run(now+leaseMs,now,publicationId,owner,now).changes;
   if(changed!==1)throw new Error("COORDINATOR_PUBLISHER_OWNERSHIP_LOST");

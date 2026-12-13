@@ -1,0 +1,56 @@
+{
+  "schemaVersion": 1,
+  "elpCommit": "f12e8a50b73b7dfc88b8a395be681d655983876c",
+  "files": [
+    {
+      "file": "content-coordinator-authority.cjs",
+      "source": "firebase-functions/content-coordinator-authority.cjs",
+      "sha256": "dfbe1a1174e295d404f448e157ecf6c30a4f401dacca8389daafa9672b7560bb"
+    },
+    {
+      "file": "content-legacy-source-guard.cjs",
+      "source": "firebase-functions/content-legacy-source-guard.cjs",
+      "sha256": "1bcb24ff9e25bf26af283b8bfb5fcd187e12aae4e11877ea31ff75c418027822"
+    },
+    {
+      "file": "content-private-migration.cjs",
+      "source": "firebase-functions/content-private-migration.cjs",
+      "sha256": "4011465ad85aafa25399267bedbf77d65da0db23933505c11cc2ec4a4ea98b79"
+    },
+    {
+      "file": "content-private-projection.cjs",
+      "source": "firebase-functions/content-private-projection.cjs",
+      "sha256": "8513d2208b7aaf605984dcf28919677d3b335e424f27f96b085bbbab4b850717"
+    },
+    {
+      "file": "content-publication-fence.cjs",
+      "source": "firebase-functions/content-publication-fence.cjs",
+      "sha256": "96ca4b5eaf6f106d2fe01ed908d7265c2c9867417904a279f0167fc0e0227661"
+    },
+    {
+      "file": "content-publisher-projection-runtime.cjs",
+      "source": "firebase-functions/content-publisher-projection-runtime.cjs",
+      "sha256": "888aa9910c849f96080970fb1bf88b616c3098537e697bad3ae0e0b49cf998b0"
+    },
+    {
+      "file": "content-storage.cjs",
+      "source": "firebase-functions/content-storage.cjs",
+      "sha256": "803002a6a9081ffe355a2585468ffeb3537912b6da7eb57057f14f5a5a210730"
+    },
+    {
+      "file": "content-vnext.cjs",
+      "source": "firebase-functions/content-vnext.cjs",
+      "sha256": "badcae312e5c1582bf49e08c7b502f9838e75ace162489bb42568c8e49f0ac63"
+    },
+    {
+      "file": "package-lock.json",
+      "source": "firebase-functions/package-lock.json",
+      "sha256": "18342f8940f52fe9a5c2d22a384bb17bcf512085b149a91c33d769e032a214ea"
+    },
+    {
+      "file": "package.json",
+      "source": "firebase-functions/package.json",
+      "sha256": "0357f7ea2d2b58780dd3d96e932bf5445746dd8a7b0fd2bba227a25a87546027"
+    }
+  ]
+}

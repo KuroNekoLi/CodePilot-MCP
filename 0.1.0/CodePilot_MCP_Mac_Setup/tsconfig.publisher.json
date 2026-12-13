@@ -1,5 +1,5 @@
 {
   "extends": "./tsconfig.json",
   "include": [],
-  "files": ["src/publisher/main.ts"]
+  "files": ["src/publisher/main.ts", "src/publisher/content-candidate.ts"]
 }

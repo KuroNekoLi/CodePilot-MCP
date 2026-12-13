@@ -21,7 +21,15 @@ if(publisherTokenInline&&publisherTokenFile)throw Error("COORDINATOR_PUBLISHER_T
 const publisherToken=publisherTokenFile?readFileSync(resolve(publisherTokenFile),"utf8").trim():publisherTokenInline;
 const nativeEnv=["MUSE_NATIVE_PYTHON","MUSE_NATIVE_WRAPPER","MUSE_NATIVE_BUNDLE","MUSE_NATIVE_MANIFEST_SHA256","MUSE_NATIVE_DART"].map(name=>process.env[name]);
 if(nativeEnv.some(Boolean)&&!nativeEnv.every(Boolean))throw Error("COORDINATOR_NATIVE_CONFIG_INCOMPLETE");
+const publisherProjectionRequiredRaw=process.env.ELP_PUBLISHER_PROJECTION_REQUIRED??"false";
+if(!["true","false"].includes(publisherProjectionRequiredRaw))throw Error("CONTENT_PROJECTION_CONFIG_INVALID");
+const publisherProjectionRequired=publisherProjectionRequiredRaw==="true";
+const publisherProjectionCanaryMaterialId=process.env.ELP_PUBLISHER_PROJECTION_CANARY_MATERIAL_ID||undefined;
+if((process.env.ELP_PRIVATE_PROJECTION_MODE??"off")!=="off"||(publisherProjectionRequired&&!publisherConfigured))throw Error("CONTENT_PROJECTION_AUTHORITY_CONFLICT");
 const server=createCoordinatorServer({
+  publisherProjectionRequired,
+  ...(publisherProjectionCanaryMaterialId?{publisherProjectionCanaryMaterialId}:{}),
+  privateProjectionMode:"off",
   ...(nativeEnv.every(Boolean)?{museNativeValidator:{python:nativeEnv[0]!,wrapper:nativeEnv[1]!,bundle:nativeEnv[2]!,manifestSha256:nativeEnv[3]!,dart:nativeEnv[4]!}}:{}),databasePath:resolve(dataDirectory,"coordinator.sqlite3"),artifactDirectory:resolve(dataDirectory,"artifacts"),adminToken,
   ...(process.env.WORKFLOW_COORDINATOR_DASHBOARD_TOKEN?{dashboardToken:process.env.WORKFLOW_COORDINATOR_DASHBOARD_TOKEN}:{}),
   ...(process.env.WORKFLOW_COORDINATOR_MIGRATION_TOKEN?{migrationToken:process.env.WORKFLOW_COORDINATOR_MIGRATION_TOKEN}:{}),
@@ -32,5 +40,5 @@ const server=createCoordinatorServer({
   maxArtifactStorageBytes:Number(process.env.WORKFLOW_COORDINATOR_MAX_ARTIFACT_STORAGE_BYTES??8*1024*1024*1024),
   maxConcurrentUploads:Number(process.env.WORKFLOW_COORDINATOR_MAX_CONCURRENT_UPLOADS??4),
 });
-server.listen(port,"0.0.0.0",()=>console.log(JSON.stringify({event:"coordinator_started",port,schema_version:5,api_schema_version:4,maintenance_protocol:2})));
+server.listen(port,"0.0.0.0",()=>console.log(JSON.stringify({event:"coordinator_started",port,schema_version:5,api_schema_version:4,maintenance_protocol:2,private_projection_mode:"off",publisher_projection_required:publisherProjectionRequired})));
 for(const signal of ["SIGINT","SIGTERM"] as const)process.on(signal,()=>server.close(()=>process.exit(0)));

@@ -2,7 +2,7 @@ name: Coordinator CI/CD
 on:
   pull_request:
   push:
-    branches: [main, feat/maintenance-v2-release-candidate]
+    branches: [main, feat/maintenance-v2-release-candidate, fix/elp-content-vnext]
   schedule:
     - cron: '23 3 * * 1'
   workflow_dispatch:
@@ -49,7 +49,7 @@ jobs:
           set -euo pipefail
           npm ci
           command -v ffmpeg >/dev/null || { sudo apt-get update && sudo apt-get install -y ffmpeg; }
-          node --test scripts/coordinator-build-fingerprint.test.mjs scripts/coordinator-deployment-plan.test.mjs scripts/runtime-base-contract.test.mjs scripts/runtime-layer-delta.test.mjs
+          node --test scripts/coordinator-build-fingerprint.test.mjs scripts/coordinator-deployment-plan.test.mjs scripts/elp-owner-provisioning-contract.test.mjs scripts/verify-elp-projection-bundle.test.mjs scripts/runtime-base-contract.test.mjs scripts/runtime-layer-delta.test.mjs
           node scripts/coordinator-build-fingerprint.mjs HEAD
           bash scripts/coordinator-image-release.test.sh
           python3 -B scripts/backup-coordinator-incremental-test.py
@@ -181,7 +181,7 @@ jobs:
 
   publish:
     needs: [verify, runtime-verification-gate]
-    if: ${{ !cancelled() && needs.verify.result == 'success' && needs.runtime-verification-gate.result == 'success' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/feat/maintenance-v2-release-candidate') && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && needs.verify.outputs.decision != 'skip' }}
+    if: ${{ !cancelled() && needs.verify.result == 'success' && needs.runtime-verification-gate.result == 'success' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/feat/maintenance-v2-release-candidate' || github.ref == 'refs/heads/fix/elp-content-vnext') && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && needs.verify.outputs.decision != 'skip' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     permissions:
