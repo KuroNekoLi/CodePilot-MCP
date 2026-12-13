@@ -146,7 +146,7 @@ def observe(intent, session, phase, data_backup_verified):
 
 def recreate():
     for service in (d.SERVICE, p.PUB):
-        d.compose("up", "-d", "--no-deps", "--no-build", "--pull", "never", "--force-recreate", service)
+        d.compose("up", "-d", "--no-deps", "--no-build", "--pull", "never", "--force-recreate", service, inherit_lock=True)
 
 
 class NativeHost:
