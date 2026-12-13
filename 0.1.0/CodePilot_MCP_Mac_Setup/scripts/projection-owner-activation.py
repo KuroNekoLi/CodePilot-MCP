@@ -1,0 +1,154 @@
+"""Candidate owner-local activation entrypoint; no CI dispatch or permission grant.
+
+Install only from an independently reviewed release via the existing VPS Owner
+native authorization mechanism. Root execution and explicit apply are required.
+This program never installs itself, modifies sudoers, provisions credentials, or
+takes over a foreign/ambiguous maintenance session.
+"""
+import argparse
+import fcntl
+import importlib.util
+import json
+import os
+import pathlib
+import re
+import stat
+import sys
+import time
+import uuid
+
+HERE = pathlib.Path(__file__).resolve().parent
+spec = importlib.util.spec_from_file_location("projection_native_host", HERE / "projection-native-host.py")
+host = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(host)
+d = host.d
+require = d.require
+LOCK = pathlib.Path("/run/lock/codepilot-coordinator-production-deploy.lock")
+
+
+def trusted_release():
+    require(os.geteuid() == 0, "PROJECTION_OWNER_NATIVE_REQUIRED")
+    # Owner-installed release must not be writable by a non-root account.
+    for path in (HERE, *HERE.parents):
+        st = path.stat()
+        require(st.st_uid == 0 and not st.st_mode & 0o022, "PROJECTION_RELEASE_NOT_PROTECTED")
+    for name in ("projection-owner-activation.py", "projection-native-host.py", "projection_native_config.py",
+                 "projection_config_delta.py", "projection_cutover_evidence.py", "publisher-first-activation.py",
+                 "publisher-activation-preflight.py", "coordinator-deployment-v2.py"):
+        st = (HERE / name).lstat()
+        require(stat.S_ISREG(st.st_mode) and st.st_uid == 0 and not st.st_mode & 0o022, "PROJECTION_RELEASE_NOT_PROTECTED")
+
+
+def activate(material_id, coordinator_revision, publisher_revision):
+    host.root_lock()
+    require(d.SHA.fullmatch(coordinator_revision) and d.SHA.fullmatch(publisher_revision), "PROJECTION_REVISION_INVALID")
+    ref = d.inspect("{{.Config.Image}}")
+    label = '{{ index .Config.Labels "org.opencontainers.image.revision" }}'
+    require(d.IMAGE.fullmatch(ref) and d.inspect(label) == coordinator_revision and d.inspect(label, host.PUB) == publisher_revision,
+            "PROJECTION_REVIEWED_RELEASE_MISMATCH")
+    d.main(argv=[coordinator_revision, ref, ref, ref], projection=host.NativeHost(material_id))
+
+
+def restore_owned_rollback():
+    """Complete only an already-authorized, unambiguous ROLLING_BACK session."""
+    host.root_lock()
+    journal = json.loads(host.read_regular(d.STATE))
+    require(journal.get("pending_request") is None, "PROJECTION_AMBIGUOUS_REQUEST_REQUIRES_NATIVE_REVIEW")
+    status = d.api("GET", "/status")
+    s = status["global"]["active_session"]
+    require(isinstance(s, dict), "PROJECTION_ROLLBACK_SESSION_REQUIRED")
+    host.require_recovery_scope(s, journal, status)
+    intent = journal["activation"]
+    require(s.get("reason_code") == "PROJECTION_CONFIG_CUTOVER" and s.get("target_revision") == s.get("previous_revision") == intent["baseline"]["coordinator_image_id"], "PROJECTION_ROLLBACK_BINDING_MISMATCH")
+    commitment = {"previous_sha256": intent["plan"]["previous_sha256"], "target_sha256": intent["plan"]["target_sha256"],
+                  "material_id": intent["plan"]["target_material"], "publisher_image_id": intent["publisher_image_id"]}
+    require(json.loads(s.get("reason") or "null") == commitment, "PROJECTION_ROLLBACK_BINDING_MISMATCH")
+
+    def record(state, **extra):
+        journal.update(state=state, session=s, updated_at_ms=d.now(), **extra)
+        d.write_json(d.STATE, journal)
+
+    def transition(action, evidence=None):
+        nonlocal s
+        key = str(uuid.uuid4())
+        body = {"generation": s["generation"], "expected_state_version": s["state_version"], "action": action}
+        if evidence is not None:
+            body["evidence"] = evidence
+        record("TRANSITION_REQUESTED", pending_request={"key": key, "body": body})
+        before = s
+        s = d.api("POST", "/sessions/" + s["session_id"] + "/transition", body, key)
+        require(all(s.get(k) == before.get(k) for k in ("session_id", "generation", "deployment_id")) and s.get("state_version") == before["state_version"] + 1, "PROJECTION_ROLLBACK_SESSION_LOST")
+        record(s["state"], pending_request=None)
+
+    # The existing recovery authority owns the deadline and generation. Do not
+    # try to complete after a long-running ambiguous rollback operation.
+    record("ROLLING_BACK", pending_request=None)
+    try:
+        host.restore_configuration(journal, s)
+        proof = None
+        while d.now() < min(s["deadline_at_ms"], s["heartbeat_at_ms"] + 100_000):
+            try:
+                proof = host.verify_restored(journal, s)
+                break
+            except Exception:
+                time.sleep(2)
+        require(proof is not None, "PROJECTION_ROLLBACK_READBACK_FAILED")
+        record("ROLLING_BACK", projection_rollback_readback=proof)
+        receipt = {"kind": "NATIVE_RECEIPT", "phase": "ROLLBACK_VERIFIED", "receipt_id": str(uuid.uuid4()),
+                   "session_id": s["session_id"], "generation": s["generation"], "deployment_id": s["deployment_id"],
+                   "scope_type": "GLOBAL", "scope_id": "GLOBAL", "target_revision": s["target_revision"],
+                   "observed_revision": d.inspect("{{.Image}}"), "observed_at_ms": d.now(), "lock_held": True,
+                   "health_ready": True, "protocol": 2, "round_trip": True, "mounts_verified": True,
+                   "unrelated_services_verified": True,
+                   "projection_config": {"config_sha256": proof["config_sha256"], "mode": proof["mode"],
+                                         "material_id": proof["material_id"], "publisher_image_id": intent["publisher_image_id"]}}
+        transition("verify-deploy", receipt)
+        require(s["state"] == "VERIFYING", "PROJECTION_ROLLBACK_VERIFICATION_FAILED")
+        transition("complete")
+        require(s["state"] == "ROLLED_BACK", "PROJECTION_ROLLBACK_COMPLETION_FAILED")
+        os.replace(d.STATE, d.LAST)
+    except Exception:
+        # A pending request may already have committed. Keep the journal and
+        # never retry, take over, or release based on a guessed state.
+        if journal.get("pending_request") is None and s.get("state") == "ROLLING_BACK":
+            try:
+                transition("request-recovery")
+            except Exception:
+                pass
+        raise
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    sub = parser.add_subparsers(dest="command", required=True)
+    canary = sub.add_parser("canary")
+    canary.add_argument("--material-id", required=True)
+    canary.add_argument("--coordinator-revision", required=True)
+    canary.add_argument("--publisher-revision", required=True)
+    canary.add_argument("--apply", action="store_true")
+    rollback = sub.add_parser("rollback")
+    rollback.add_argument("--apply", action="store_true")
+    args = parser.parse_args()
+    require(args.apply, "PROJECTION_EXPLICIT_OWNER_APPLY_REQUIRED")
+    trusted_release()
+    fd = os.open(LOCK, os.O_RDWR | os.O_NOFOLLOW)
+    if fd != 9:
+        os.dup2(fd, 9)
+        os.close(fd)
+    try:
+        fcntl.flock(9, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if args.command == "canary":
+            activate(args.material_id, args.coordinator_revision, args.publisher_revision)
+        else:
+            restore_owned_rollback()
+    finally:
+        os.close(9)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Exception as error:
+        code = str(error)
+        print(code if re.fullmatch(r"[A-Z0-9_]{1,100}", code) else "PROJECTION_NATIVE_ACTIVATION_FAILED", file=sys.stderr)
+        sys.exit(1)
