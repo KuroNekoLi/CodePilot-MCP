@@ -239,6 +239,47 @@ class NativeHost:
         # Existing supervisor persists the journal containing exact readback.
 
 
+def recovery_observation(journal):
+    """Observe a partial cutover without claiming either final running mode.
+
+    A missing Publisher can be recreated from the same verified image and
+    configuration. Missing Coordinator or unreadable central authority stops.
+    """
+    root_lock()
+    intent = journal["activation"]
+    require(intent.get("kind") == "PROJECTION_CONFIG_CUTOVER", "PROJECTION_JOURNAL_REQUIRED")
+    require(journal.get("projection_data_backup_verified") is True, "PROJECTION_DATA_BACKUP_UNVERIFIED")
+    require(re.fullmatch(r"[a-f0-9]{32}", intent["backup_id"]), "PROJECTION_BACKUP_ID_INVALID")
+    saved = intent["baseline"]
+    config = resolve(d.BASE / ".env")
+    config_ready(config)
+    digest = configuration_digest(config)
+    require(digest in (intent["plan"]["previous_sha256"], intent["plan"]["target_sha256"]), "PROJECTION_FOREIGN_CONFIG")
+    require(sha256(read_regular(d.BASE / ".env")) in (intent["previous_file_sha256"], intent["target_file_sha256"]), "PROJECTION_FOREIGN_CONFIG")
+    path = d.BASE / ".projection-config-backups" / (intent["backup_id"] + ".env")
+    raw = restore_bytes(path, intent["previous_file_sha256"])
+    require(configuration_digest(preview(raw)) == intent["plan"]["previous_sha256"], "PROJECTION_BACKUP_CONFIG_MISMATCH")
+    require(d.image_id(config["services"][d.SERVICE]["image"]) == saved["coordinator_image_id"] and d.image_id(config["services"][p.PUB]["image"]) == saved["publisher_image_id"], "PROJECTION_CONFIG_IMAGE_MISMATCH")
+    require(d.inspect("{{.Image}}") == saved["coordinator_image_id"] and hash_rows(d.mounts()) == saved["coordinator_mounts_sha256"] and hash_rows(unrelated()) == saved["unrelated_sha256"], "PROJECTION_RUNTIME_BASELINE_CHANGED")
+    flags = (flag(d.CONTAINER, REQUIRED, "false"), flag(d.CONTAINER, CANARY, ""))
+    material = intent["plan"]["target_material"]
+    require(flags in (("false", ""), ("true", material)), "PROJECTION_FOREIGN_LIVE_FLAGS")
+    coordinator_mode = "OFF" if flags[0] == "false" else "CANARY"
+    names = d.run("docker", "ps", "-a", "--format", "{{.Names}}").splitlines()
+    if PUB in names:
+        require(d.inspect("{{.Image}}", PUB) == saved["publisher_image_id"] and hash_rows(mount_rows(PUB)) == saved["publisher_mounts_sha256"], "PROJECTION_RUNTIME_BASELINE_CHANGED")
+        mode = flag(PUB, MODE, "off")
+        require(mode in ("off", "enabled"), "PROJECTION_FOREIGN_LIVE_FLAGS")
+        publisher_mode = "OFF" if mode == "off" else "CANARY"
+    else:
+        # Refuse conflicting containers claiming the same project/service.
+        ids = d.run("docker", "ps", "-a", "--filter", "label=com.docker.compose.project=" + d.PROJECT, "--filter", "label=com.docker.compose.service=" + p.PUB, "--format", "{{.Names}}")
+        require(not ids, "PROJECTION_PUBLISHER_CONTAINER_AMBIGUOUS")
+        publisher_mode = "MISSING"
+    return {"config_sha256": digest, "material_id": material, "publisher_image_id": saved["publisher_image_id"],
+            "coordinator_mode": coordinator_mode, "publisher_mode": publisher_mode}
+
+
 def restore_configuration(journal, session):
     """Restore exact saved bytes under an already authorized rollback session.
 
@@ -256,7 +297,7 @@ def restore_configuration(journal, session):
     env = d.BASE / ".env"
     require(sha256(read_regular(env)) in (intent["previous_file_sha256"], intent["target_file_sha256"]), "PROJECTION_FOREIGN_CONFIG")
     require(configuration_digest(preview(raw)) == intent["plan"]["previous_sha256"], "PROJECTION_BACKUP_CONFIG_MISMATCH")
-    check_baseline(intent["baseline"])
+    recovery_observation(journal)
     d.atomic(env, raw)
     require(read_regular(env) == raw and configuration_digest(resolve(env)) == intent["plan"]["previous_sha256"], "PROJECTION_RESTORE_CONFIG_MISMATCH")
     recreate()
