@@ -9,7 +9,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { createCoordinatorServer, selectPublicationArtifactByRole } from "./server.js";
 import { coordinatorPublicationManifestHash } from "./server.js";
-import { hashCanonical, openCoordinatorDatabase, registerWorkflow, issueWorker, createJobs, claimNextJob, registerArtifact, submitQualityReceipt, listJobArtifacts } from "./store.js";
+import { hashCanonical, openCoordinatorDatabase, registerWorkflow, issueWorker, createJobs, claimNextJob, claimPublication, registerArtifact, submitQualityReceipt, listJobArtifacts } from "./store.js";
 import { uploadArtifactRemote, downloadArtifactRemote, BBC_COORDINATOR_WORKFLOW } from "./bbc-client.js";
 
 const ADMIN="a".repeat(48);
@@ -561,7 +561,7 @@ test("V3 prepare HTTP assembles quality receipt from stored evidence and exposes
   // The synthetic blobs are deliberately absent: Publisher must stop before provider I/O.
   const publisherToken=ADMIN;
   const server=createCoordinatorServer({databasePath,artifactDirectory,adminToken:ADMIN,publisherToken,publisherTarget:{project:"demo-contract-http",bucket:"demo-contract-http.appspot.com",uid:"fixture"},
-    publisherProjectionRequired:true});
+    publisherProjectionRequired:true,publisherProjectionCanaryMaterialId:"bbc_"+jobKey});
 
   await new Promise<void>(resolve=>server.listen(0,"127.0.0.1",resolve));
   const addr=server.address();assert.ok(addr&&typeof addr!=="string");
@@ -587,6 +587,11 @@ test("V3 prepare HTTP assembles quality receipt from stored evidence and exposes
     assert.equal((await publisherRequest(claimRoute,{owner:"publisher-invalid"},"x")).response.status,401);
     assert.equal((await publisherRequest(claimRoute,{owner:"old-publisher"})).response.status,409);
     assert.equal((await json(base,statusPath,worker(token,"GET"))).body.state,"REQUESTED");
+    const canaryDb=openCoordinatorDatabase(databasePath);
+    try{const q=canaryDb.prepare("SELECT execution_attempt FROM coordinator_publications WHERE publication_id=?");assert.equal((q.get(prepared.body.publication_id) as {execution_attempt:number}).execution_attempt,0);
+      assert.equal(claimPublication(canaryDb,"not-allowed",Date.now(),120_000,"bbc_other"),null);
+      assert.equal((q.get(prepared.body.publication_id) as {execution_attempt:number}).execution_attempt,0);
+    }finally{canaryDb.close();}
     const claim=await publisherRequest(claimRoute,{owner:"publisher-contract-test",content_projection_protocol:1});
     assert.equal(claim.response.status,200);assert.equal(claim.body.publication.publication.publication_id,prepared.body.publication_id);
     const secondClaim=await publisherRequest(claimRoute,{owner:"publisher-contract-test-2",content_projection_protocol:1});assert.equal(secondClaim.body.publication,null,"the active publication lease cannot be claimed twice");

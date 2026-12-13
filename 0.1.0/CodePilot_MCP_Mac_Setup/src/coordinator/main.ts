@@ -24,9 +24,11 @@ if(nativeEnv.some(Boolean)&&!nativeEnv.every(Boolean))throw Error("COORDINATOR_N
 const publisherProjectionRequiredRaw=process.env.ELP_PUBLISHER_PROJECTION_REQUIRED??"false";
 if(!["true","false"].includes(publisherProjectionRequiredRaw))throw Error("CONTENT_PROJECTION_CONFIG_INVALID");
 const publisherProjectionRequired=publisherProjectionRequiredRaw==="true";
+const publisherProjectionCanaryMaterialId=process.env.ELP_PUBLISHER_PROJECTION_CANARY_MATERIAL_ID||undefined;
 if((process.env.ELP_PRIVATE_PROJECTION_MODE??"off")!=="off"||(publisherProjectionRequired&&!publisherConfigured))throw Error("CONTENT_PROJECTION_AUTHORITY_CONFLICT");
 const server=createCoordinatorServer({
   publisherProjectionRequired,
+  ...(publisherProjectionCanaryMaterialId?{publisherProjectionCanaryMaterialId}:{}),
   privateProjectionMode:"off",
   ...(nativeEnv.every(Boolean)?{museNativeValidator:{python:nativeEnv[0]!,wrapper:nativeEnv[1]!,bundle:nativeEnv[2]!,manifestSha256:nativeEnv[3]!,dart:nativeEnv[4]!}}:{}),databasePath:resolve(dataDirectory,"coordinator.sqlite3"),artifactDirectory:resolve(dataDirectory,"artifacts"),adminToken,
   ...(process.env.WORKFLOW_COORDINATOR_DASHBOARD_TOKEN?{dashboardToken:process.env.WORKFLOW_COORDINATOR_DASHBOARD_TOKEN}:{}),
