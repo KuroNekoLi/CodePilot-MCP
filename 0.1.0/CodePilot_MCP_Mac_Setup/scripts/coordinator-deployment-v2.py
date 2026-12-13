@@ -16,8 +16,8 @@ def require(condition,code):
 def now(): return int(time.time()*1000)
 def run(*args,timeout=60):
     return subprocess.check_output(args,text=True,stderr=subprocess.DEVNULL,timeout=timeout).strip()
-def execute(*args,timeout=1800):
-    subprocess.run(args,check=True,timeout=timeout)
+def execute(*args,timeout=1800,pass_fds=()):
+    subprocess.run(args,check=True,timeout=timeout,**({"pass_fds":pass_fds} if pass_fds else {}))
 def atomic(path,value):
     fd,name=tempfile.mkstemp(prefix=path.name+".",dir=path.parent)
     try:
@@ -52,7 +52,7 @@ def set_image(image):
     matches=list(re.finditer(r"(?m)^WORKFLOW_COORDINATOR_IMAGE=.*$",raw))
     require(len(matches)==1,"NATIVE_DEPLOYMENT_ENV_INVALID")
     m=matches[0];atomic(p,(raw[:m.start()]+"WORKFLOW_COORDINATOR_IMAGE="+image+raw[m.end():]).encode())
-def compose(*args):
+def compose(*args,inherit_lock=False):
     files=["-f",str(BASE/"compose.yml")]
     overlay=BASE/"compose.publisher.yml"
     if overlay.exists():
@@ -61,7 +61,10 @@ def compose(*args):
         files+=["-f",str(overlay)]
     elif (BASE/".publisher-deployment-last-receipt.json").exists() or (BASE/".publisher-activation-receipt.json").exists():
         raise RuntimeError("PUBLISHER_COMPOSE_OVERLAY_MISSING")
-    execute("docker","compose","--project-name",PROJECT,"--env-file",str(BASE/".env"),*files,*args,timeout=300)
+    # A projection compose child retains the same flock if its parent exits.
+    # The next recovery process must not run while this mutation is in flight.
+    if inherit_lock:assert_host_lock()
+    execute("docker","compose","--project-name",PROJECT,"--env-file",str(BASE/".env"),*files,*args,timeout=300,**({"pass_fds":(9,)} if inherit_lock else {}))
 def assert_host_lock():
     import fcntl
     lock=pathlib.Path("/run/lock/codepilot-coordinator-production-deploy.lock")
