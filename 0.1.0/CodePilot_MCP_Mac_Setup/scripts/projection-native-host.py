@@ -124,6 +124,7 @@ def observe(intent, session, phase, data_backup_verified):
     (mode, material), required, _, pub_mode = live_mode()
     require(state(config) == (mode, material), "PROJECTION_CONFIG_LIVE_MISMATCH")
     c, pub = ready_values()
+    require(c.get("projection_config_recovery_contract")==1,"PROJECTION_RECOVERY_AUTHORITY_REQUIRED")
     verify_identity()
     backup_path = d.BASE / ".projection-config-backups" / (intent["backup_id"] + ".env")
     restore_bytes(backup_path, intent["previous_file_sha256"])
