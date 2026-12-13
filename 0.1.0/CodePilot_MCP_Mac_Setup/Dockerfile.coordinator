@@ -8,19 +8,12 @@ RUN npm prune --omit=dev
 
 FROM dependencies AS build
 COPY tsconfig.json tsconfig.coordinator.json ./
-COPY src/coordinator/muse-native-validator.ts src/coordinator/main.ts src/coordinator/private-projection-runtime.ts src/coordinator/server.ts src/coordinator/store.ts src/coordinator/maintenance.ts src/coordinator/maintenance-api.ts src/coordinator/maintenance-native-admin.ts src/coordinator/bbc-retention.ts src/coordinator/bbc-job-dedup.ts src/coordinator/worker-pool.ts src/coordinator/job-key.ts src/coordinator/backup-db.ts src/coordinator/verify-backup.ts ./src/coordinator/
-COPY src/publisher/contract.ts src/publisher/content-candidate.ts ./src/publisher/
-COPY src/workflows/bbc-publication-limits.ts src/workflows/bbc-quality.ts ./src/workflows/
+COPY src/coordinator/muse-native-validator.ts src/coordinator/main.ts src/coordinator/server.ts src/coordinator/store.ts src/coordinator/maintenance.ts src/coordinator/maintenance-api.ts src/coordinator/maintenance-native-admin.ts src/coordinator/bbc-retention.ts src/coordinator/bbc-job-dedup.ts src/coordinator/worker-pool.ts src/coordinator/job-key.ts src/coordinator/backup-db.ts src/coordinator/verify-backup.ts ./src/coordinator/
+COPY src/publisher/contract.ts ./src/publisher/
+COPY src/workflows/bbc-publication-limits.ts ./src/workflows/
 COPY src/storage.ts ./src/
 COPY skills/learning-content/chatgpt-learning-kit ./skills/learning-content/chatgpt-learning-kit
 RUN ./node_modules/.bin/tsc -p tsconfig.coordinator.json
-
-FROM dependencies AS elp-projection-dependencies
-WORKDIR /tmp
-COPY scripts/verify-elp-projection-bundle.mjs ./
-WORKDIR /opt/elp-private-projection
-COPY runtime/elp-projection ./
-RUN node /tmp/verify-elp-projection-bundle.mjs /opt/elp-private-projection && npm ci --omit=dev --ignore-scripts --no-audit --no-fund
 
 FROM ghcr.io/kuronekoli/codepilot-runtime-base@sha256:6eca975651ed7b2ed8eb492fd9b10e509590389ab10c7723e43031607ca3b02f AS runtime
 ENV NODE_ENV=production
@@ -33,10 +26,6 @@ COPY --from=production-dependencies /app/node_modules ./node_modules
 COPY --from=build /app/skills/learning-content/chatgpt-learning-kit ./skills/learning-content/chatgpt-learning-kit
 RUN chmod -R a+rX /app/skills/learning-content/chatgpt-learning-kit
 COPY --from=build /app/dist ./dist
-COPY --from=elp-projection-dependencies /opt/elp-private-projection /opt/elp-private-projection
-COPY --from=build /app/dist/publisher/content-candidate.js /opt/elp-private-projection/builder/publisher/content-candidate.js
-COPY --from=build /app/dist/workflows/bbc-quality.js /opt/elp-private-projection/builder/workflows/bbc-quality.js
-RUN printf '{"type":"module","private":true}\n' > /opt/elp-private-projection/builder/package.json && chmod -R a+rX /opt/elp-private-projection
 USER node
 EXPOSE 8090
 CMD ["node","dist/coordinator/main.js"]

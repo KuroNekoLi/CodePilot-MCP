@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "elpCommit": "a93bb08e2266873dcfab46717dcc78131a9da050",
+  "elpCommit": "f12e8a50b73b7dfc88b8a395be681d655983876c",
   "files": [
     {
       "file": "content-coordinator-authority.cjs",
@@ -20,12 +20,17 @@
     {
       "file": "content-private-projection.cjs",
       "source": "firebase-functions/content-private-projection.cjs",
-      "sha256": "721435bff3ca46550c02ed1ae53b4abbb9d8f782d1999a2264d8b08e11d1959b"
+      "sha256": "8513d2208b7aaf605984dcf28919677d3b335e424f27f96b085bbbab4b850717"
     },
     {
       "file": "content-publication-fence.cjs",
       "source": "firebase-functions/content-publication-fence.cjs",
       "sha256": "96ca4b5eaf6f106d2fe01ed908d7265c2c9867417904a279f0167fc0e0227661"
+    },
+    {
+      "file": "content-publisher-projection-runtime.cjs",
+      "source": "firebase-functions/content-publisher-projection-runtime.cjs",
+      "sha256": "888aa9910c849f96080970fb1bf88b616c3098537e697bad3ae0e0b49cf998b0"
     },
     {
       "file": "content-storage.cjs",
@@ -46,11 +51,6 @@
       "file": "package.json",
       "source": "firebase-functions/package.json",
       "sha256": "0357f7ea2d2b58780dd3d96e932bf5445746dd8a7b0fd2bba227a25a87546027"
-    },
-    {
-      "file": "runtime.cjs",
-      "source": "firebase-functions/content-projection-runtime.cjs",
-      "sha256": "21c7f76a16dab549a89c5c96c56eec46dd76b339adad9ce86b8d97abaae217c5"
     }
   ]
 }

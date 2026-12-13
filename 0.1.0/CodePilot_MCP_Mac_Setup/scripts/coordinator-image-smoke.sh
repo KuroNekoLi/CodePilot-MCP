@@ -4,7 +4,7 @@ image="${1:?image required}"
 name="coordinator-ci-smoke-$$"
 trap 'docker rm -f "$name" >/dev/null 2>&1 || true' EXIT
 docker run --rm --network none --entrypoint python3 "$image" -c 'from pathlib import Path;p=Path("/app/skills/learning-content/chatgpt-learning-kit/learning_kit.py");assert p.is_file();p.open("rb").read(1)'
-docker run --rm --network none --entrypoint node "$image" -e 'require("/opt/elp-private-projection/runtime.cjs").verifyRuntime().then(v=>{if(v.contractVersion!==1)process.exit(1)}).catch(()=>process.exit(1))'
+docker run --rm --network none --entrypoint node "$image" -e 'if(require("node:fs").existsSync("/opt/elp-private-projection"))process.exit(1)'
 # Synthetic credential and disposable container filesystem only; no production endpoints or volumes.
 docker run -d --network none --name "$name" -e WORKFLOW_COORDINATOR_ADMIN_TOKEN=ci-smoke-only-not-a-production-secret-000000 -e WORKFLOW_COORDINATOR_PORT=8090 "$image" >/dev/null
 for _ in $(seq 1 30); do

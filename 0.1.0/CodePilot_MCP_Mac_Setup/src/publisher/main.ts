@@ -2,6 +2,7 @@ import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
 import { createWriteStream, lstatSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
+import { createRequire } from "node:module";
 import { join, resolve } from "node:path";
 import { Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
@@ -32,6 +33,13 @@ if(!coordinatorUrl||!publisherToken||publisherToken.length<32||!serviceAccountFi
 const catalogProtocol:2|3=3;
 const credentialPath=resolve(serviceAccountFile);
 const credentialProvider=createFirebaseServiceAccountTokenProvider({credentialFile:credentialPath,expectedProject:target.project});
+const projectionMode=process.env.ELP_PUBLISHER_PROJECTION_MODE??"off";
+if(!["off","enabled"].includes(projectionMode))throw Error("CONTENT_PUBLISHER_MODE_INVALID");
+type ProjectionClaim={publicationId:string;publicationGeneration:number;executionAttempt:number;leaseUntilMs:number;ownerId:string;materialId:string;state:"PUBLISHING"};
+type ProjectionReceipt={schema_version:1;scope:"private";materialId:string;releaseId:string;generation:number;manifestSha256:string;pageCount:number;publicationId:string;publicationGeneration:number;executionAttempt:number};
+type ProjectionRuntime=(input:{target:WorkPackage["target"];readback:Record<string,string>;readClaim:()=>Promise<ProjectionClaim>})=>Promise<ProjectionReceipt>;
+let projectContent:ProjectionRuntime|undefined;
+if(projectionMode==="enabled"){const root="/opt/elp-private-projection";const runtime=createRequire(import.meta.url)(join(root,"content-publisher-projection-runtime.cjs")) as {createPublisherProjection(config:{project:string;bucket:string;ownerId:string;serviceAccountFile:string}):Promise<ProjectionRuntime>};projectContent=await runtime.createPublisherProjection({project:target.project,bucket:target.bucket,ownerId:target.uid,serviceAccountFile:credentialPath});}
 const root=resolve(process.env.WORKFLOW_PUBLISHER_TMP_DIR??join(tmpdir(),"workflow-publisher"));mkdirSync(root,{recursive:true,mode:0o700});
 const owner=`publisher-${process.env.HOSTNAME??"service"}-${process.pid}-${randomUUID()}`;
 const bytesLimit=Number(process.env.PUBLISHER_MAX_ARTIFACT_BYTES??268_435_456);
@@ -72,8 +80,15 @@ async function execute(work:WorkPackage){
   const result=await publishBbcArtifacts(input,{target,requireCategory:true,requireReadOnlyAtomicCategorySnapshot:true,catalogProtocol,publisherIdentity:{service:"firebase-publisher",publication_id:publication.publication_id,generation:publication.publication_generation},credentialProvider,
    artifactProvider:{root:temp,resolve:async()=>({media_path:paths.media,subtitle_path:paths.subtitle,learning_content_path:paths.learning_content})}});
   if(lost)throw Error("COORDINATOR_PUBLISHER_OWNERSHIP_LOST");
+  let projected:ProjectionReceipt|undefined;
+  if(projectContent){
+   const readClaim=async()=>{if(lost)throw Error("COORDINATOR_PUBLISHER_OWNERSHIP_LOST");const {claim}=await jsonRequest<{claim:ProjectionClaim}>(`/api/v1/publisher/publications/${encodeURIComponent(publication.publication_id)}/projection-claim`,{method:"POST",body:JSON.stringify({owner})},10_000);if(claim.publicationId!==publication.publication_id||claim.publicationGeneration!==publication.publication_generation||claim.executionAttempt!==publication.execution_attempt||claim.ownerId!==target.uid||claim.materialId!==work.target.material_id||claim.state!=="PUBLISHING"||claim.leaseUntilMs<=Date.now())throw Error("CONTENT_PROJECTION_LEASE_LOST");return claim;};
+   try{projected=await projectContent({target:work.target,readback:result.readback,readClaim});}
+   catch{throw Error("CONTENT_PROJECTION_RECONCILE");}
+   if(lost)throw Error("COORDINATOR_PUBLISHER_OWNERSHIP_LOST");
+  }
   const receipt={schema_version:1,source:"coordinator-external-publisher",publication_id:publication.publication_id,publication_generation:publication.publication_generation,manifest_hash:publication.manifest_hash,
-   quality_receipt_id:work.quality_receipt.receipt_id,verified_at:new Date().toISOString(),result};
+   quality_receipt_id:work.quality_receipt.receipt_id,verified_at:new Date().toISOString(),result,...(projected?{content_projection:projected}:{})};
   await jsonRequest(`/api/v1/publisher/publications/${encodeURIComponent(publication.publication_id)}/complete`,{method:"POST",body:JSON.stringify({owner,receipt})});
   console.log(JSON.stringify({event:"firebase_publication_completed",publication_id:publication.publication_id,publication_generation:publication.publication_generation,manifest_hash:publication.manifest_hash,readback:result.readback}));
  }catch(error){
@@ -85,17 +100,17 @@ async function execute(work:WorkPackage){
 }
 async function tick(){
  if(stopping||active)return;active=true;
- try{if(!await checkCoordinator())throw Error("COORDINATOR_PUBLISHER_NOT_READY");const response=await jsonRequest<{publication:WorkPackage|null}>("/api/v1/publisher/claim",{method:"POST",body:JSON.stringify({owner})});if(response.publication)await execute(response.publication);}
+ try{if(!await checkCoordinator())throw Error("COORDINATOR_PUBLISHER_NOT_READY");const response=await jsonRequest<{publication:WorkPackage|null}>("/api/v1/publisher/claim",{method:"POST",body:JSON.stringify({owner,...(projectionMode==="enabled"?{content_projection_protocol:1}:{})})});if(response.publication)await execute(response.publication);}
  catch(error){console.error(JSON.stringify({event:"firebase_publisher_poll_failed",error_code:error instanceof Error?error.message:"COORDINATOR_PUBLISHER_POLL_FAILED"}));}
  finally{active=false;if(!stopping)setTimeout(()=>void tick(),2_000).unref();}
 }
 let coordinatorReady=false;
 function credentialReady(){try{const stat=lstatSync(credentialPath);if(!stat.isFile()||stat.isSymbolicLink())return false;const value=JSON.parse(readFileSync(credentialPath,"utf8")) as Record<string,unknown>;return value.type==="service_account"&&value.project_id===target.project&&typeof value.client_email==="string"&&typeof value.private_key==="string";}catch{return false;}}
-async function checkCoordinator(){try{if(!credentialReady()){coordinatorReady=false;return false;}const value=await jsonRequest<{status?:string;schema_version?:number;maintenance_protocol?:number;target?:BbcFirebaseTarget}>("/api/v1/publisher/readiness",{},5_000);coordinatorReady=value.status==="ready"&&value.schema_version===4&&value.maintenance_protocol===2&&value.target?.project===target.project&&value.target?.bucket===target.bucket&&value.target?.uid===target.uid;return coordinatorReady;}catch{coordinatorReady=false;return false;}}
+async function checkCoordinator(){try{if(!credentialReady()){coordinatorReady=false;return false;}const value=await jsonRequest<{status?:string;schema_version?:number;maintenance_protocol?:number;content_projection_protocol?:number;content_projection_required?:boolean;target?:BbcFirebaseTarget}>("/api/v1/publisher/readiness",{},5_000);coordinatorReady=value.status==="ready"&&value.schema_version===4&&value.maintenance_protocol===2&&value.target?.project===target.project&&value.target?.bucket===target.bucket&&value.target?.uid===target.uid&&(projectionMode==="enabled"?value.content_projection_protocol===1&&value.content_projection_required===true:value.content_projection_required!==true);return coordinatorReady;}catch{coordinatorReady=false;return false;}}
 const server=createServer(async(req,res)=>{
  const path=new URL(req.url??"/","http://publisher.local").pathname;
  if(req.method==="GET"&&path==="/healthz"){res.writeHead(200,{"content-type":"application/json"}).end(JSON.stringify({status:"ok"}));return;}
- if(req.method==="GET"&&path==="/readyz"){const ready=!stopping&&await checkCoordinator();res.writeHead(ready?200:503,{"content-type":"application/json","cache-control":"no-store"}).end(JSON.stringify({status:ready?"ready":"not_ready",coordinator_ready:ready}));return;}
+ if(req.method==="GET"&&path==="/readyz"){const ready=!stopping&&await checkCoordinator();res.writeHead(ready?200:503,{"content-type":"application/json","cache-control":"no-store"}).end(JSON.stringify({status:ready?"ready":"not_ready",coordinator_ready:ready,content_projection_mode:projectionMode}));return;}
  if(req.method==="GET"&&path==="/api/v1/categories"){
   const received=req.headers["x-coordinator-publisher-token"];
   if(typeof received!=="string"||received.length!==publisherToken.length||!timingSafeEqual(Buffer.from(received),Buffer.from(publisherToken))){res.writeHead(401).end();return;}

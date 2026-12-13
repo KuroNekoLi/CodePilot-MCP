@@ -48,7 +48,7 @@ test("publisher readiness requires authenticated and configured target, without 
       const headers={"x-coordinator-publisher-token":credential};
       const actual=await json(base,path,{headers});
       assert.equal(actual.response.status,configured?200:503);
-      if(configured)assert.deepEqual(actual.body,{status:"ready",schema_version:4,maintenance_protocol:2,target});
+      if(configured)assert.deepEqual(actual.body,{status:"ready",schema_version:4,maintenance_protocol:2,content_projection_protocol:1,content_projection_required:false,target});
     }finally{await new Promise<void>(resolve=>server.close(()=>resolve()));}
   }
   rmSync(root,{recursive:true,force:true});
@@ -560,15 +560,8 @@ test("V3 prepare HTTP assembles quality receipt from stored evidence and exposes
   db.close();
   // The synthetic blobs are deliberately absent: Publisher must stop before provider I/O.
   const publisherToken=ADMIN;
-  let projectionCalls=0;
   const server=createCoordinatorServer({databasePath,artifactDirectory,adminToken:ADMIN,publisherToken,publisherTarget:{project:"demo-contract-http",bucket:"demo-contract-http.appspot.com",uid:"fixture"},
-    privateProjection:async ({target,readback,readClaim})=>{
-      projectionCalls++;const live=readClaim();
-      assert.equal(target.material_id,"bbc_"+jobKey);
-      assert.equal(readback.media,media);assert.equal(readback.subtitle,subtitle);
-      if(projectionCalls===1)throw Error("fixture projection unavailable");
-      return {schema_version:1,scope:"private",materialId:target.material_id,releaseId:"release-fixture",generation:1,manifestSha256:"a".repeat(64),pageCount:1,publicationId:live.publicationId,publicationGeneration:live.publicationGeneration,executionAttempt:live.executionAttempt};
-    }});
+    publisherProjectionRequired:true});
 
   await new Promise<void>(resolve=>server.listen(0,"127.0.0.1",resolve));
   const addr=server.address();assert.ok(addr&&typeof addr!=="string");
@@ -592,9 +585,11 @@ test("V3 prepare HTTP assembles quality receipt from stored evidence and exposes
     assert.equal(status.state,"REQUESTED");
     const claimRoute="/api/v1/publisher/claim",publisherRequest=(path:string,body:unknown,auth=publisherToken)=>json(base,path,{method:"POST",headers:{"content-type":"application/json","x-coordinator-publisher-token":auth},body:JSON.stringify(body)});
     assert.equal((await publisherRequest(claimRoute,{owner:"publisher-invalid"},"x")).response.status,401);
-    const claim=await publisherRequest(claimRoute,{owner:"publisher-contract-test"});
+    assert.equal((await publisherRequest(claimRoute,{owner:"old-publisher"})).response.status,409);
+    assert.equal((await json(base,statusPath,worker(token,"GET"))).body.state,"REQUESTED");
+    const claim=await publisherRequest(claimRoute,{owner:"publisher-contract-test",content_projection_protocol:1});
     assert.equal(claim.response.status,200);assert.equal(claim.body.publication.publication.publication_id,prepared.body.publication_id);
-    const secondClaim=await publisherRequest(claimRoute,{owner:"publisher-contract-test-2"});assert.equal(secondClaim.body.publication,null,"the active publication lease cannot be claimed twice");
+    const secondClaim=await publisherRequest(claimRoute,{owner:"publisher-contract-test-2",content_projection_protocol:1});assert.equal(secondClaim.body.publication,null,"the active publication lease cannot be claimed twice");
     const afterClaim=(await json(base,statusPath,worker(token,"GET"))).body;assert.equal(afterClaim.state,"PUBLISHING");
     const renewPath=`/api/v1/publisher/publications/${prepared.body.publication_id}/renew`;
     assert.equal((await publisherRequest(renewPath,{owner:"publisher-contract-test"})).response.status,200);
@@ -607,18 +602,28 @@ test("V3 prepare HTTP assembles quality receipt from stored evidence and exposes
       verified_at:new Date().toISOString(),result:{firebase_sync_status:"VERIFIED",owner_uid:"fixture",material_id:"bbc_"+jobKey,
       readback:{media,subtitle,reviewed_learning_content:learning,learning_content:learning}}};
     const blocked=await publisherRequest(completePath,{owner:"publisher-contract-test",receipt:validReceipt});
-    assert.equal(blocked.response.status,503);
-    assert.equal(projectionCalls,1);
+    assert.equal(blocked.response.status,400);
+    const projectionPath="/api/v1/publisher/publications/"+prepared.body.publication_id+"/projection-claim";
+    assert.equal((await publisherRequest(projectionPath,{owner:"publisher-contract-test"},"x")).response.status,401);
+    assert.equal((await publisherRequest(projectionPath,{owner:"wrong-owner"})).response.status,409);
+    const first=(await publisherRequest(projectionPath,{owner:"publisher-contract-test"}));
+    assert.equal(first.response.status,200);assert.equal(first.body.claim.executionAttempt,1);
+    assert.equal(first.body.claim.materialId,"bbc_"+jobKey);
     assert.equal((await json(base,statusPath,worker(token,"GET"))).body.state,"PUBLISHING");
     const failed=await publisherRequest(`/api/v1/publisher/publications/${prepared.body.publication_id}/fail`,{owner:"publisher-contract-test",error_code:"TEST_PUBLISHER_CRASH_AFTER_EXTERNAL_WRITE"});
     assert.equal(failed.response.status,200);assert.equal(failed.body.state,"RECONCILE_REQUIRED");
     const retryDb=openCoordinatorDatabase(databasePath);
     try{retryDb.prepare("UPDATE coordinator_publications SET publisher_lease_until_ms=? WHERE publication_id=? AND state='RECONCILE_REQUIRED'").run(Date.now()-1,prepared.body.publication_id);}finally{retryDb.close();}
-    const retry=await publisherRequest(claimRoute,{owner:"publisher-contract-retry"});
+    const retry=await publisherRequest(claimRoute,{owner:"publisher-contract-retry",content_projection_protocol:1});
     assert.equal(retry.response.status,200);
     assert.equal(retry.body.publication.publication.execution_attempt,2);
-    const completed=await publisherRequest(completePath,{owner:"publisher-contract-retry",receipt:validReceipt});
-    assert.equal(completed.response.status,200);assert.equal(projectionCalls,2);
+    assert.equal((await publisherRequest(projectionPath,{owner:"publisher-contract-test"})).response.status,409);
+    const live=(await publisherRequest(projectionPath,{owner:"publisher-contract-retry"})).body.claim;
+    assert.equal(live.executionAttempt,2);
+    const projection={schema_version:1,scope:"private",materialId:live.materialId,releaseId:"release-fixture",generation:1,manifestSha256:"a".repeat(64),pageCount:1,publicationId:live.publicationId,publicationGeneration:live.publicationGeneration,executionAttempt:live.executionAttempt};
+    assert.equal((await publisherRequest(completePath,{owner:"publisher-contract-retry",receipt:{...validReceipt,content_projection:{...projection,executionAttempt:1}}})).response.status,400);
+    const completed=await publisherRequest(completePath,{owner:"publisher-contract-retry",receipt:{...validReceipt,content_projection:projection}});
+    assert.equal(completed.response.status,200);
     const receiptDb=openCoordinatorDatabase(databasePath);
     try{
       const row=receiptDb.prepare("SELECT state,receipt_json FROM coordinator_publications WHERE publication_id=?").get(prepared.body.publication_id) as {state:string;receipt_json:string};

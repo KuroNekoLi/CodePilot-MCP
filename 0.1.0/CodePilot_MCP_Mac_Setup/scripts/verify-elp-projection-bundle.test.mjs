@@ -12,7 +12,7 @@ test('pinned ELP bundle matches its exact source hashes',()=>{
 test('modified content and additional untracked inputs fail closed',()=>{
  const dir=mkdtempSync(join(tmpdir(),'elp-bundle-'));
  try{
-  cpSync(root,dir,{recursive:true});appendFileSync(join(dir,'runtime.cjs'),'\n// tampered');
+  cpSync(root,dir,{recursive:true});appendFileSync(join(dir,'content-publisher-projection-runtime.cjs'),'\n// tampered');
   assert.throws(()=>verifyBundle(dir),/MISMATCH/);
   cpSync(root,dir,{recursive:true});writeFileSync(join(dir,'unexpected.txt'),'fixture');
   assert.throws(()=>verifyBundle(dir),/MISMATCH/);

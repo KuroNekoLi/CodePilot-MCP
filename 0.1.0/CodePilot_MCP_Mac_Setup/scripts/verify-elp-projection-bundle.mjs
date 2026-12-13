@@ -2,7 +2,7 @@ import {readFileSync,lstatSync,readdirSync} from 'node:fs';
 import {resolve,join} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {createHash} from 'node:crypto';
-const names=['content-coordinator-authority.cjs','content-legacy-source-guard.cjs','content-private-migration.cjs','content-private-projection.cjs','content-publication-fence.cjs','content-storage.cjs','content-vnext.cjs','package-lock.json','package.json','runtime.cjs'].sort();
+const names=['content-coordinator-authority.cjs','content-legacy-source-guard.cjs','content-private-migration.cjs','content-private-projection.cjs','content-publication-fence.cjs','content-storage.cjs','content-vnext.cjs','package-lock.json','package.json','content-publisher-projection-runtime.cjs'].sort();
 const hash=b=>createHash('sha256').update(b).digest('hex');
 const fail=()=>{throw Error('ELP_PROJECTION_BUNDLE_MISMATCH')};
 export function verifyBundle(root){
@@ -15,7 +15,7 @@ export function verifyBundle(root){
  const expected=new Set([...names,'source-manifest.json','.gitattributes']);
  for(const f of readdirSync(root))if(!expected.has(f))fail();
  for(const row of m.files){
-  const source='firebase-functions/'+(row.file==='runtime.cjs'?'content-projection-runtime.cjs':row.file);
+  const source='firebase-functions/'+row.file;
   const f=join(root,row.file),stat=lstatSync(f);
   if(row.source!==source||!stat.isFile()||stat.isSymbolicLink()||hash(readFileSync(f))!==row.sha256)fail();
  }

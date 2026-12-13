@@ -23,7 +23,7 @@ import type { BbcFirebaseTarget } from "../publisher/contract.js";
 import { BBC_PUBLICATION_MAX_MEDIA, BBC_PUBLICATION_MAX_SMALL, BBC_PUBLICATION_MAX_TITLE_LENGTH } from "../workflows/bbc-publication-limits.js";
 
 export type PrivateProjection = (input:{target:BbcFirebaseTarget&{material_id:string};readback:Record<string,string>;readClaim:()=>ReturnType<typeof readContentPublicationClaim>})=>Promise<{schema_version:1;scope:"private";materialId:string;releaseId:string;generation:number;manifestSha256:string;pageCount:number;publicationId:string;publicationGeneration:number;executionAttempt:number}>;
-export type CoordinatorServerOptions = { privateProjectionMode?:"off"|"verify"|"enabled"; privateProjection?:PrivateProjection; museNativeValidator?:NativeValidatorConfig; databasePath: string; artifactDirectory: string; adminToken: string; migrationToken?:string; dashboardToken?: string; maxArtifactBytes?: number; maxArtifactStorageBytes?: number; maxConcurrentUploads?: number; publisherTarget?:BbcFirebaseTarget; publisherToken?:string; publisherBaseUrl?:string;
+export type CoordinatorServerOptions = { publisherProjectionRequired?:boolean; privateProjectionMode?:"off"|"verify"|"enabled"; privateProjection?:PrivateProjection; museNativeValidator?:NativeValidatorConfig; databasePath: string; artifactDirectory: string; adminToken: string; migrationToken?:string; dashboardToken?: string; maxArtifactBytes?: number; maxArtifactStorageBytes?: number; maxConcurrentUploads?: number; publisherTarget?:BbcFirebaseTarget; publisherToken?:string; publisherBaseUrl?:string;
   /** @deprecated Accepted for legacy fixture compatibility only; no embedded Publisher is started. */
   firebasePublisher?:{target:BbcFirebaseTarget;credentialProvider:()=>Promise<string>|string;publisherId:string;catalogProtocol?:2|3}; publisherTestHooks?:unknown };
 const API = "/api/v1";
@@ -215,6 +215,7 @@ function publisherWorkPackage(db:ReturnType<typeof openCoordinatorDatabase>,row:
 }
 export function createCoordinatorServer(options:CoordinatorServerOptions):Server {
   const projectionMode=options.privateProjectionMode??(options.privateProjection?"enabled":"off");
+  if(options.publisherProjectionRequired&&options.privateProjection)throw Error("CONTENT_PROJECTION_AUTHORITY_CONFLICT");
   if((projectionMode==="enabled")!==Boolean(options.privateProjection))throw Error("CONTENT_PROJECTION_MODE_MISMATCH");
   if(options.adminToken.length<32)throw new Error("COORDINATOR_ADMIN_TOKEN_TOO_SHORT");
   if(options.migrationToken!==undefined&&options.migrationToken.length<32)throw new Error("COORDINATOR_MIGRATION_TOKEN_TOO_SHORT");
@@ -255,21 +256,23 @@ export function createCoordinatorServer(options:CoordinatorServerOptions):Server
     const requestId=randomUUID(),method=req.method??"GET",url=new URL(req.url??"/","http://coordinator.local"),path=url.pathname;
     try{
       if(method==="GET"&&path==="/healthz")return send(res,200,{status:"ok"});
-      if(method==="GET"&&path==="/readyz"){db.prepare("SELECT 1").get();return send(res,200,{status:"ready",schema_version:4,database_schema_version:Number(db.pragma("user_version",{simple:true})),maintenance_protocol:MAINTENANCE_PROTOCOL,private_projection_mode:projectionMode});}
+      if(method==="GET"&&path==="/readyz"){db.prepare("SELECT 1").get();return send(res,200,{status:"ready",schema_version:4,database_schema_version:Number(db.pragma("user_version",{simple:true})),maintenance_protocol:MAINTENANCE_PROTOCOL,private_projection_mode:projectionMode,publisher_projection_required:options.publisherProjectionRequired===true});}
       if(path.startsWith(`${API}/publisher/`)){
         if(!publisherAllowed(req,options.publisherToken))return fail(res,401,"COORDINATOR_PUBLISHER_AUTH_REQUIRED",requestId);
         if(method==="GET"&&path===`${API}/publisher/readiness`){
           const target=options.publisherTarget;
           if(!target||!options.publisherBaseUrl)return fail(res,503,"COORDINATOR_PUBLISHER_NOT_CONFIGURED",requestId);
-          return send(res,200,{status:"ready",schema_version:4,maintenance_protocol:MAINTENANCE_PROTOCOL,target:{project:target.project,bucket:target.bucket,uid:target.uid}});
+          return send(res,200,{status:"ready",schema_version:4,maintenance_protocol:MAINTENANCE_PROTOCOL,content_projection_protocol:1,content_projection_required:options.publisherProjectionRequired===true,target:{project:target.project,bucket:target.bucket,uid:target.uid}});
         }
         if(method==="POST"&&path===`${API}/publisher/claim`){
-          const input=parsed(z.object({owner:idSchema}).strict(),await jsonBody(req)),row=claimPublication(db,input.owner);
+          const input=parsed(z.object({owner:idSchema,content_projection_protocol:z.literal(1).optional()}).strict(),await jsonBody(req));
+          if((input.content_projection_protocol===1)!==(options.publisherProjectionRequired===true))return fail(res,409,"COORDINATOR_PUBLISHER_PROJECTION_PROTOCOL_MISMATCH",requestId);
+          const row=claimPublication(db,input.owner);
           if(!row)return send(res,200,{publication:null});
           try{return send(res,200,{publication:publisherWorkPackage(db,row)});}
           catch(error){const code=error instanceof Error?error.message:"COORDINATOR_PUBLICATION_INVALID";try{failPublication(db,row,input.owner,code);}catch{}return fail(res,409,code,requestId);}
         }
-        const publicationAction=path.match(new RegExp(`^${API}/publisher/publications/([^/]+)/(renew|complete|fail)$`));
+        const publicationAction=path.match(new RegExp(`^${API}/publisher/publications/([^/]+)/(renew|complete|fail|projection-claim)$`));
         const publicationArtifact=path.match(new RegExp(`^${API}/publisher/publications/([^/]+)/artifacts/([a-f0-9]{64})$`));
         if(method==="GET"&&publicationArtifact){
           const publicationId=decodeURIComponent(publicationArtifact[1]!),owner=req.headers["x-publisher-owner"],sha=publicationArtifact[2]!;
@@ -285,6 +288,11 @@ export function createCoordinatorServer(options:CoordinatorServerOptions):Server
           const publicationId=decodeURIComponent(publicationAction[1]!),action=publicationAction[2]!,input=parsed(z.object({owner:idSchema,receipt:z.record(z.string(),z.unknown()).optional(),error_code:z.string().regex(/^[A-Z0-9_]{1,100}$/).optional()}).strict(),await jsonBody(req));
           const row=db.prepare("SELECT * FROM coordinator_publications WHERE publication_id=? AND publisher_owner=? AND state='PUBLISHING' AND publisher_lease_until_ms>?").get(publicationId,input.owner,Date.now()) as PublicationRow|undefined;
           if(!row)return fail(res,409,"COORDINATOR_PUBLISHER_OWNERSHIP_LOST",requestId,true);
+          if(action==="projection-claim"){
+            if(!options.publisherProjectionRequired||input.receipt||input.error_code)return fail(res,409,"COORDINATOR_CONTENT_PROJECTION_DISABLED",requestId);
+            const expected=publisherWorkPackage(db,row);
+            return send(res,200,{claim:readContentPublicationClaim(db,publicationId,input.owner,expected.target)});
+          }
           if(action==="renew"){renewPublicationOwnership(db,publicationId,input.owner);return send(res,200,{renewed:true,publication_id:publicationId});}
           if(projecting.has(publicationId))return fail(res,409,"COORDINATOR_CONTENT_PROJECTION_IN_PROGRESS",requestId,true);
           if(action==="fail"){if(!input.error_code)throw Error("COORDINATOR_PUBLISHER_ERROR_CODE_REQUIRED");failPublication(db,row,input.owner,input.error_code);return send(res,200,{failed:true,publication_id:publicationId,state:"RECONCILE_REQUIRED"});}
@@ -292,6 +300,14 @@ export function createCoordinatorServer(options:CoordinatorServerOptions):Server
           const expected=publisherWorkPackage(db,row);
           if(!receipt||receipt.schema_version!==1||receipt.source!=="coordinator-external-publisher"||receipt.publication_id!==row.publication_id||receipt.publication_generation!==row.publication_generation||receipt.manifest_hash!==row.manifest_hash||receipt.quality_receipt_id!==row.quality_receipt_id||typeof receipt.verified_at!=="string"||!Number.isFinite(Date.parse(receipt.verified_at))||result?.firebase_sync_status!=="VERIFIED"||!readback||readback.media!==expected.artifacts.media.sha256||readback.subtitle!==expected.artifacts.subtitle.sha256||readback.reviewed_learning_content!==expected.artifacts.learning_content.sha256)throw Error("COORDINATOR_PUBLISHER_READBACK_RECEIPT_INVALID");
           let acceptedReceipt=receipt;
+          if(options.publisherProjectionRequired){
+            const live=readContentPublicationClaim(db,publicationId,input.owner,expected.target),projected=receipt.content_projection;
+            if(result.owner_uid!==expected.target.uid||result.material_id!==expected.target.material_id||!HASH.test(readback.learning_content??"")||!projected||
+              projected.schema_version!==1||projected.scope!=="private"||projected.materialId!==expected.target.material_id||projected.publicationId!==publicationId||
+              projected.publicationGeneration!==live.publicationGeneration||projected.executionAttempt!==live.executionAttempt||
+              typeof projected.releaseId!=="string"||!/^[A-Za-z0-9_-]{1,128}$/.test(projected.releaseId)||!HASH.test(projected.manifestSha256??"")||
+              !Number.isSafeInteger(projected.generation)||projected.generation<1||!Number.isSafeInteger(projected.pageCount)||projected.pageCount<1)throw Error("COORDINATOR_CONTENT_PROJECTION_RECEIPT_INVALID");
+          }else if(receipt.content_projection!==undefined)throw Error("COORDINATOR_CONTENT_PROJECTION_DISABLED");
           if(options.privateProjection){
             if(result.owner_uid!==expected.target.uid||result.material_id!==expected.target.material_id||!HASH.test(readback.learning_content??""))throw Error("COORDINATOR_CONTENT_PROJECTION_RECEIPT_INVALID");
             projecting.add(publicationId);

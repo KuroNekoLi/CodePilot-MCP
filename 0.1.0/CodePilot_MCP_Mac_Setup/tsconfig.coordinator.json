@@ -3,7 +3,6 @@
   "include": [],
   "files": [
     "src/coordinator/main.ts",
-    "src/publisher/content-candidate.ts",
     "src/coordinator/backup-db.ts",
     "src/coordinator/verify-backup.ts",
     "src/coordinator/maintenance-native-admin.ts"
