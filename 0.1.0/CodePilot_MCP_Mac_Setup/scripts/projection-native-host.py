@@ -171,6 +171,7 @@ class NativeHost:
         pub_ref = before["services"][p.PUB]["image"]
         require(d.image_id(pub_ref) == d.inspect("{{.Image}}", PUB) and d.image_id(previous) == d.inspect("{{.Image}}"), "PROJECTION_LIVE_IMAGE_MISMATCH")
         c, pub = ready_values()
+        require(c.get("projection_config_recovery_contract") == 1, "PROJECTION_RECOVERY_AUTHORITY_REQUIRED")
         require(c.get("status") == "ready" and c.get("publisher_projection_required") is False and c.get("publisher_projection_canary") is False and pub.get("status") == "ready" and pub.get("content_projection_mode") == "off", "PROJECTION_OFF_READINESS_REQUIRED")
         self.saved = baseline()
         self.intent = {"kind": "PROJECTION_CONFIG_CUTOVER", "plan": self.plan, "backup_id": self.backup_id,
@@ -180,6 +181,14 @@ class NativeHost:
 
     def evidence(self):
         return self.intent
+
+    def intent_proof(self):
+        root_lock()
+        require(read_regular(self.env)==self.raw and configuration_digest(resolve(self.env))==self.plan["previous_sha256"] and live_mode()[0]==("OFF", ""), "PROJECTION_INTENT_DRIFT")
+        check_baseline(self.saved)
+        c, pub = ready_values()
+        require(c.get("projection_config_recovery_contract")==1 and c.get("status")=="ready" and pub.get("status")=="ready" and pub.get("content_projection_mode")=="off", "PROJECTION_RECOVERY_AUTHORITY_REQUIRED")
+        return {"config_sha256":self.plan["previous_sha256"],"mode":"OFF","material_id":"","publisher_image_id":self.saved["publisher_image_id"]}
 
     def backup_completed(self):
         # Called only after the existing verified incremental backup exits 0.
