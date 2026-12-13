@@ -104,6 +104,12 @@ def config_ready(config):
     return paths
 
 
+def verify_identity():
+    # Existing Publisher identity validator; never return credential values.
+    code = """const {cert}=require('/opt/elp-private-projection/node_modules/firebase-admin/app'); const {validatePublisherIdentity}=require('/opt/elp-private-projection/content-publisher-projection-runtime.cjs'); try { validatePublisherIdentity(cert(process.env.PUBLISHER_FIREBASE_SERVICE_ACCOUNT_FILE),process.env.PUBLISHER_FIREBASE_PROJECT); console.log('PASS'); } catch { process.exit(1); }"""
+    require(d.run("docker", "exec", PUB, "node", "-e", code, timeout=15) == "PASS", "PROJECTION_IDENTITY_UNVERIFIED")
+
+
 def observe(intent, session, phase, data_backup_verified):
     root_lock()
     status = d.api("GET", "/status")
@@ -118,6 +124,7 @@ def observe(intent, session, phase, data_backup_verified):
     (mode, material), required, _, pub_mode = live_mode()
     require(state(config) == (mode, material), "PROJECTION_CONFIG_LIVE_MISMATCH")
     c, pub = ready_values()
+    verify_identity()
     backup_path = d.BASE / ".projection-config-backups" / (intent["backup_id"] + ".env")
     restore_bytes(backup_path, intent["previous_file_sha256"])
     return {"session_id": session["session_id"], "generation": session["generation"], "deployment_id": session["deployment_id"],
@@ -157,6 +164,7 @@ class NativeHost:
         before, after = resolve(self.env), preview(self.target_raw)
         config_ready(before)
         config_ready(after)
+        verify_identity()
         self.plan = plan(before, after, "CANARY", self.material)
         require(live_mode()[0] == ("OFF", ""), "PROJECTION_LIVE_NOT_OFF")
         require(before["services"][d.SERVICE]["image"] == previous, "PROJECTION_COORDINATOR_CONFIG_MISMATCH")
