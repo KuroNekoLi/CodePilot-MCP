@@ -29,7 +29,7 @@ export function projectionIntent(s:Binding):ProjectionIntent|undefined{
  return x;
 }
 export function projectionExpectedMode(s:Binding,side:"previous"|"target"):"OFF"|"CANARY"|"ON"|"EITHER"{
- const i=projectionIntent(s);return i?i[side+"_mode"]:"EITHER";
+ const i=projectionIntent(s);return i?i[side==="previous"?"previous_mode":"target_mode"]:"EITHER";
 }
 export function verifyInterruptedProjection(s:Binding,proof:InterruptedProjection|undefined){
  const i=projectionIntent(s);if(!i){if(proof!==undefined)reject();return;}
@@ -43,7 +43,7 @@ export function verifyProjectionProof(s:Binding,proof:ProjectionProof|undefined,
  const i=projectionIntent(s);if(!i){if(proof!==undefined)reject();return;}
  if(!proof||!exactKeys(proof,["config_sha256","mode","material_id","publisher_image_id"])||proof.publisher_image_id!==i.publisher_image_id)reject();
  const side=expected==="EITHER"?undefined:(expected===i.previous_mode?"previous":expected===i.target_mode?"target":undefined);
- if(!side){if(expected!=="EITHER")reject();const matches=(candidate:"previous"|"target")=>{const mode=i[candidate+"_mode"];return proof.mode===mode&&proof.material_id===(mode==="CANARY"?i.material_id:"")&&proof.config_sha256===i[candidate+"_sha256"];};if(!matches("previous")&&!matches("target"))reject();return;}
- const prefix=side==="previous"?"previous":"target",mode=i[prefix+"_mode"];
- if(proof.mode!==mode||proof.material_id!==(mode==="CANARY"?i.material_id:"")||proof.config_sha256!==i[prefix+"_sha256"])reject();
+ if(!side){if(expected!=="EITHER")reject();const matches=(candidate:"previous"|"target")=>{const mode=i[candidate==="previous"?"previous_mode":"target_mode"];return proof.mode===mode&&proof.material_id===(mode==="CANARY"?i.material_id:"")&&proof.config_sha256===i[candidate==="previous"?"previous_sha256":"target_sha256"];};if(!matches("previous")&&!matches("target"))reject();return;}
+ const prefix=side==="previous"?"previous":"target",mode=i[prefix==="previous"?"previous_mode":"target_mode"];
+ if(proof.mode!==mode||proof.material_id!==(mode==="CANARY"?i.material_id:"")||proof.config_sha256!==i[prefix==="previous"?"previous_sha256":"target_sha256"])reject();
 }
