@@ -264,6 +264,14 @@ test('bootstrap refuses mismatched pins, dirty release, wrong SHA, untracked or 
  assert.throws(()=>runVersionedSupervisor({resolveSupervisor:f.resolveSupervisor,execute:()=>{throw Error('must not execute')}}),/PROTOCOL_UNSUPPORTED/);
  rmSync(f.entry(old));assert.throws(()=>resolveVersionedSupervisor(base),/RELEASE_MISSING/);
 });
+test('bootstrap accepts an exact committed mixed-EOL blob but rejects different content',t=>{
+ const f=bootstrapFixture(t),base={platform:'win32',paths:f.paths};
+ const expected='c'.repeat(40),different='d'.repeat(40);
+ const gitWith=(raw,filtered)=>(r,a)=>a[0]==='hash-object'?(a.includes('--no-filters')?raw:filtered):f.git(r,a);
+ assert.equal(resolveVersionedSupervisor({...base,git:gitWith(expected,different)}).revision,old);
+ assert.equal(resolveVersionedSupervisor({...base,git:gitWith(different,expected)}).revision,old);
+ assert.throws(()=>resolveVersionedSupervisor({...base,git:gitWith(different,different)}),/ENTRY_CHANGED/);
+});
 test('bootstrap propagates child failure and rejects missing exit status',t=>{
  const f=bootstrapFixture(t);
  assert.equal(runVersionedSupervisor({resolveSupervisor:f.resolveSupervisor,execute:()=>({status:7})}).exitCode,7);
