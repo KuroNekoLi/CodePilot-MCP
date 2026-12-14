@@ -194,3 +194,27 @@ test('native Python stdin recognizes the ELP public SDK lookup, not the value',(
  const alternate=sample.replace('sdk[','sdk [');
  assert.deepEqual(inspectNativeShellStdin(alternate,'python.exe',['-']),inspectSecretText(alternate,'stdin.txt'));
 });
+
+test('Node stdin distinguishes parsed runtime references from static values',()=>{
+ const positive=[
+   'const '+name+' = provider.current();',
+   'const '+name+' = settings.header;',
+   'const '+name+' = config.value ?? undefined;',
+   'const headers = { '+auth+': config.header ?? undefined };'
+ ];
+ for(const sample of positive){
+  assert.equal(inspectSecretText(sample,'stdin.txt').blocked,true);
+  assert.deepEqual(inspectNativeShellStdin(sample,'node.exe',['-']),{blocked:false,rule:null});
+  assert.equal(inspectNativeShellStdin(sample,'node.exe',['script.js']).blocked,true);
+  assert.equal(inspectNativeShellStdin(sample,'python.exe',['-']).blocked,true);
+ }
+ const negative=[
+   'const '+name+' = '+lit(arbitrary)+';',
+   'const '+name+' = config.value ?? '+lit(arbitrary)+';',
+   'const '+name+' = provider.current(); const '+auth+' = '+lit(arbitrary)+';',
+   'const '+name+' = '+arbitrary+';',
+   'const '+name+' = provider.current(); /*',
+   'const '+name+' = provider.current(); const marker = '+lit(['gh','p_','Z'.repeat(36)].join(''))+';'
+ ];
+ for(const sample of negative)assert.equal(inspectNativeShellStdin(sample,'node.exe',['-']).blocked,true);
+});

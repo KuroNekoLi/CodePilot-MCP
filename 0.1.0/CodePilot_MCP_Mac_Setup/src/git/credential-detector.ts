@@ -142,7 +142,7 @@ export type SecretRule = "KNOWN_FORMAT" | "ESCAPED_LITERAL" | "AUTH_SCHEME" | "C
 // This does not authorize transmitting SDK values or private credentials in stdin.
 // Only an exact, nonliteral public SDK field lookup is recognized. Header and
 // known-format checks, escaped source and ordinary Git scans remain unchanged.
-type SourceContext = 'default' | 'python-stdin';
+type SourceContext = 'default' | 'python-stdin' | 'node-stdin';
 function publicFirebaseSdkLookup(text:string,match:RegExpMatchArray,at:number):boolean{
  const prefix=text.slice(Math.max(0,match.index!-80),at);
  const rest=text.slice(at);
@@ -158,6 +158,7 @@ function findSecretRule(raw:string,path:string,sourceContext:SourceContext='defa
   if(!safeFixture(m[0],path))return "AUTH_SCHEME";
  }
  const code=codeExtensions.has(extname(path).toLowerCase());
+ const nodeSource=sourceContext==='node-stdin';
  let context:((at:number)=>"UNKNOWN"|"REFERENCE"|"LITERAL")|undefined;
  for(const pattern of [assignment,header]){
   for(const m of text.matchAll(pattern)){
@@ -165,7 +166,7 @@ function findSecretRule(raw:string,path:string,sourceContext:SourceContext='defa
    const rest=text.slice(at);
    const {value,quoted}=staticLiteral(text,at);
    // Inspect the value-producing AST branches before the short-token rule.
-   const semantic=code&&pattern===assignment&&raw===text?(context??=syntaxContext(text,path))(at):"UNKNOWN";
+   const semantic=(code||nodeSource)&&pattern===assignment&&raw===text?(context??=syntaxContext(text,nodeSource?"stdin.js":path))(at):"UNKNOWN";
    if(semantic==="LITERAL")return "CREDENTIAL_LITERAL";
    if(sourceContext==='python-stdin'&&pattern===assignment&&raw===text&&
       !quoted&&publicFirebaseSdkLookup(text,m,at))continue;
@@ -211,6 +212,9 @@ function findSecretRule(raw:string,path:string,sourceContext:SourceContext='defa
     if(pattern===assignment&&/^\s*password\s*:\s*$/.test(prefix)&&reference.test(rest))continue;
     if(pattern===assignment&&/^\s*final\s+canUseUsernamePassword\s*=\s*$/.test(prefix)&&/^endpoint\s*!=\s*null\s*;/.test(rest))continue;
    }
+   // Require complete parse and the existing narrow runtime-reference grammar.
+   // No generic source exemption, literal exception, or change to Git scans.
+   if(nodeSource&&semantic==="REFERENCE"&&(reference.test(rest)||nullishRef.test(rest)))continue;
    if(code){
     if(semantic==="REFERENCE")continue;
     const lineStart=text.lastIndexOf('\n',m.index!)+1;
@@ -250,7 +254,8 @@ export function hasSecretText(text:string,sourcePath=''):boolean{return scanCont
 export function inspectNativeShellStdin(text:string,command:string,args:readonly string[]){
  const name=command.replaceAll('\\','/').split('/').at(-1)??'';
  const python=/^python(?:3(?:\.\d+)?)?(?:\.exe)?$/i.test(name)&&args.length===1&&args[0]==='-';
- const rule=findSecretRule(text,'stdin.txt',python?'python-stdin':'default');
+ const node=/^node(?:\.exe)?$/i.test(name)&&args.length===1&&args[0]==='-';
+ const rule=findSecretRule(text,'stdin.txt',python?'python-stdin':node?'node-stdin':'default');
  return {blocked:rule!==null,rule};
 }
 

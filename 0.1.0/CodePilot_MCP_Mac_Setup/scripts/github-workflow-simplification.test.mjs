@@ -107,3 +107,13 @@ test("pull requests skip native runtime verification but release-capable pushes 
   assert.match(coordinator,/^  schedule:/m);
   assert.match(coordinator,/^  workflow_dispatch:/m);
 });
+test("Coordinator verifies explicit media binaries before running Firebase publication fixtures",()=>{
+  const verify=job(coordinator,"verify");
+  const ffmpeg=verify.indexOf("export FFMPEG_PATH=/usr/bin/ffmpeg");
+  const ffprobe=verify.indexOf("export FFPROBE_PATH=/usr/bin/ffprobe");
+  const fixture=verify.indexOf("dist/workflows/bbc-firebase-sync.test.js");
+  assert.ok(ffmpeg>=0&&ffprobe>=0&&fixture>ffmpeg&&fixture>ffprobe);
+  assert.match(verify,/sudo apt-get install -y ffmpeg/);
+  assert.ok(verify.includes('"$FFMPEG_PATH" -version'));
+  assert.ok(verify.includes('"$FFPROBE_PATH" -version'));
+});
