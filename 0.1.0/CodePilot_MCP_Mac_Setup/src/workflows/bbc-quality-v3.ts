@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { assertBbcLibraryPath, assessBbcQualityPolicyV2, validateBbcSrt, subtitleDecisionTemplate, SUBTITLE_DECISION_GUIDANCE } from "./bbc-quality.js";
+import { assertBbcLibraryPath, assessBbcQualityPolicyV2, validateBbcSrt, subtitleDecisionTemplate, SUBTITLE_DECISION_GUIDANCE, subtitleRecoveryPlan } from "./bbc-quality.js";
 import { bbcVideoId } from "../coordinator/job-key.js";
 import { getRemoteJob, listArtifactsRemote, downloadArtifactRemote, uploadArtifactRemote, startLeaseHeartbeat, checkpointRemote, submitReceiptRemote, listQualityReceiptsRemote, hashCanonical, resolveBbcArtifactRoot, type RemoteConfig } from "../coordinator/bbc-client.js";
 
@@ -350,8 +350,12 @@ async function runV3Operation(config:RemoteConfig,input:V3Input){
       if(!comparison||(publisher?(comparison.data.schema!=="bbc-publisher-caption-comparison-v1"||comparison.data.gate_sha256!==hashCanonical(gate)||comparison.data.caption_sha256!==gate.caption_sha256||comparison.data.coverage!=="complete_source_caption_with_sampled_audio"):(comparison.data.schema!=="bbc-full-comparison-v3"||comparison.data.decoded_coverage!=="full")))throw Error("BBC_V3_CURRENT_COMPARISON_REQUIRED");
       if(!validateBbcSrt(readFileSync(sub.p,"utf8"),comparison.data.duration_ms,Array.isArray(cp.non_english_cue_indexes)?cp.non_english_cue_indexes.filter(Number.isSafeInteger):[]).ok)throw Error("BBC_V3_SRT_INVALID");
       const decision=await checked(input.decisionPath),data=readJson(decision.p);
-      if(data.hashes?.media!==mediaHash||data.hashes?.subtitle!==sub.sha||!Array.isArray(data.coverage?.evidence)||!data.coverage.evidence.includes(comparison.sha)||(publisher&&!data.coverage.evidence.includes(gate.review_sha256)))throw Error("BBC_V3_DECISION_DEPENDENCY_MISMATCH");
-      const result=assessBbcQualityPolicyV2(data,publisher);if(result.decision!=="SEMANTIC_ACCEPTED")return {...result,decision_template:subtitleDecisionTemplate({publisher,media:mediaHash,subtitle:sub.sha,comparison:comparison.sha,...(publisher?{publisherReview:requireHash(gate.review_sha256)}:{})}),decision_guidance:SUBTITLE_DECISION_GUIDANCE};
+      const dependencyMismatch=data.hashes?.media!==mediaHash||data.hashes?.subtitle!==sub.sha||!Array.isArray(data.coverage?.evidence)||!data.coverage.evidence.includes(comparison.sha)||(publisher&&!data.coverage.evidence.includes(gate.review_sha256));
+      const result=assessBbcQualityPolicyV2(data,publisher);
+      if(dependencyMismatch||result.decision!=="SEMANTIC_ACCEPTED"){
+        const blockers=[...(dependencyMismatch?["DECISION_DEPENDENCY_MISMATCH"]:[]),...result.blockers];
+        return {...result,status:"REVIEW_REQUIRED",decision:"REVIEW_REQUIRED",blockers,recovery:subtitleRecoveryPlan(blockers),decision_template:subtitleDecisionTemplate({publisher,media:mediaHash,subtitle:sub.sha,comparison:comparison.sha,...(publisher?{publisherReview:requireHash(gate.review_sha256)}:{})}),decision_guidance:SUBTITLE_DECISION_GUIDANCE};
+      }
       await checkLease();
       await record("bilingual_srt",sub.p,mediaHash,"bilingual-srt-v1");
       const sha=await record("v3_subtitle_decision",decision.p,sub.sha,"bbc-quality-policy-v2");
@@ -359,7 +363,7 @@ async function runV3Operation(config:RemoteConfig,input:V3Input){
       await checkLease();
       const receipt=await submitReceiptRemote(config,jobId,fence,{receiptType:"subtitle_review",receiptSha256:hashCanonical(payload),dependencyHash:sub.sha,validatorVersion:"bbc-quality-v3",payload});
       await checkpoint({hashes:{media:mediaHash,subtitle:sub.sha,learning_content:null},v3_freeze:payload,v3_final_preflight:null});
-      return {status:"FROZEN",...payload,receipt};
+      return {status:"FROZEN",...payload,receipt,accepted_non_material:result.accepted_non_material,recovery:subtitleRecoveryPlan([])};
     }
     throw Error("BBC_V3_OPERATION_INVALID");
   }finally{await leaseHeartbeat.stop();rmSync(scratch,{recursive:true,force:true});}

@@ -14,7 +14,7 @@ import { openCoordinatorDatabase, registerWorkflow, issueWorker, createJobs, rev
 import { checkReview, translationReviewContract, learningReviewContract, asrReviewContract } from "./completion.js";
 import { validateBbcSrt } from "../workflows/bbc-quality.js";
 import { BBC_COORDINATOR_WORKFLOW } from "../coordinator/bbc-client.js";
-import { ExecutionRegistry } from "./execution.js";
+import { ExecutionRegistry, executionRecovery } from "./execution.js";
 import { loadSkillBundle, signTicket, verifyTicket } from "./transfer.js";
 import { BBC_CHANNEL_ID } from "../coordinator/bbc-retention.js";
 const hash=(v:string)=>createHash("sha256").update(v).digest("hex");
@@ -660,4 +660,16 @@ test("ASR review template shares the completion contract and rejects stale or pa
   assert.deepEqual(c.rows,[{id:"segment:0",sha256:hashCanonical(value.segments[0])}]);
   assert.throws(()=>asrReviewContract(cp,hash("stale"),value),/ASR_CANDIDATE_INVALID/);
   assert.throws(()=>asrReviewContract(cp,transcript,{...value,decoded_coverage:"partial"}),/ASR_CANDIDATE_INVALID/);
+});
+
+test("execution recovery guidance is bounded and never auto-selects full ASR",async()=>{
+ for(const code of ["BBC_COORDINATOR_UNAVAILABLE","COORDINATOR_LEASE_LOST"])assert.equal(executionRecovery(code).next_action,"RECONCILE_BEFORE_RETRY");
+ assert.equal(executionRecovery("MUSE_SEMANTIC_REVIEW_BLOCKED").next_action,"REFRESH_REVIEW_TEMPLATE");
+ assert.equal(executionRecovery("MUSE_COORDINATOR_UPGRADE_REQUIRED").next_action,"CHECK_APPROVED_RUNTIME");
+ assert.equal(executionRecovery("UNRECOGNIZED").retry_budget,0);
+ const registry=new ExecutionRegistry();
+ registry.start("failed","job",{},async()=>{throw Error("BBC_COORDINATOR_UNAVAILABLE");});
+ await delay(10);
+ const failed=registry.status("failed");
+ assert.equal(failed.state,"FAILED");assert.equal(failed.recovery?.next_action,"RECONCILE_BEFORE_RETRY");assert.equal(failed.recovery?.automatic_full_asr,false);
 });

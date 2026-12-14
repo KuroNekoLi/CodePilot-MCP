@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { test } from "node:test";
 import { createHash } from "node:crypto";
-import { canonicalBbcValidationPaths, assertBbcLibraryPath, validateBbcSrt, assessBbcQualityPolicyV2, BBC_QUALITY_POLICY_V2, subtitleDecisionTemplate, subtitleCoverageFields } from "./bbc-quality.js";
+import { canonicalBbcValidationPaths, assertBbcLibraryPath, validateBbcSrt, assessBbcQualityPolicyV2, BBC_QUALITY_POLICY_V2, subtitleDecisionTemplate, subtitleCoverageFields, subtitleRecoveryPlan } from "./bbc-quality.js";
 
 test("bilingual SRT gate accepts sequential aligned cues and reports full structural coverage", () => {
   const srt = "\uFEFF1\r\n00:00:00,000 --> 00:00:02,000\r\nThe city council voted today.\r\n市議會今天表決。\r\n\r\n2\r\n00:00:02,100 --> 00:00:05,000\r\nThe measure takes effect next month.\r\n這項措施將於下個月生效。\r\n";
@@ -147,4 +147,21 @@ test("server decision draft binds path-specific coverage and evidence without gr
   }
   assert.throws(()=>subtitleDecisionTemplate({publisher:true,media,subtitle,comparison}),/DEPENDENCY_INVALID/);
   assert.throws(()=>subtitleDecisionTemplate({publisher:false,media:"invalid",subtitle,comparison}),/DEPENDENCY_INVALID/);
+});
+
+test("recovery distinguishes format, incomplete review, material issues and unknown failures",()=>{
+ const a=subtitleRecoveryPlan(["DECISION_DEPENDENCY_MISMATCH","COVERAGE_INCOMPLETE:complete_source_caption_with_sampled_audio"]);
+ assert.equal(a.next_action,"REPAIR_DECISION_CONTRACT");assert.equal(a.automatic_full_asr,false);
+ assert.equal(a.contract_repair_attempt_budget,2);
+ assert.equal(subtitleRecoveryPlan(["COVERAGE_INCOMPLETE:full_audio_comparison"]).next_action,"COMPLETE_EVIDENCE_REVIEW");
+ assert.equal(subtitleRecoveryPlan(["POLICY_VERSION_REQUIRED","cue-1:MATERIAL_ISSUE_UNRESOLVED"]).next_action,"REVIEW_MATERIAL_ISSUES");
+ assert.equal(subtitleRecoveryPlan(["UNKNOWN_ERROR"]).next_action,"HOLD_AND_RECONCILE");
+ assert.equal(subtitleRecoveryPlan([]).next_action,"CONTINUE");
+});
+test("publisher clean comparison plus wrong coverage remains blocked and routes to review, not full ASR",()=>{
+ const d=decisionFixture();
+ const r=assessBbcQualityPolicyV2(d,true);
+ assert.deepEqual(r.blockers,["COVERAGE_INCOMPLETE:complete_source_caption_with_sampled_audio"]);
+ const plan=subtitleRecoveryPlan(r.blockers);
+ assert.equal(plan.next_action,"COMPLETE_EVIDENCE_REVIEW");assert.equal(plan.automatic_full_asr,false);
 });
