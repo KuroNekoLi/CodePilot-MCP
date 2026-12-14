@@ -5,7 +5,8 @@ import { youtubeDiscoveryPolicy } from "./bbc-retention.js";
 import { validateAgentSlot } from "./worker-pool.js";
 import { JOB_KEY_PATTERN, bbcVideoId } from "./job-key.js";
 import { createHash, createHmac, randomUUID, timingSafeEqual } from "node:crypto";
-import { closeSync, createReadStream, createWriteStream, existsSync, lstatSync, linkSync, mkdirSync, openSync, readdirSync, unlinkSync } from "node:fs";
+import { applyTranscriptCorrections } from "../workflows/bbc-transcript-correction.js";
+import { readFileSync, closeSync, createReadStream, createWriteStream, existsSync, lstatSync, linkSync, mkdirSync, openSync, readdirSync, unlinkSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { extname, join, relative, resolve, sep } from "node:path";
 import { pipeline } from "node:stream/promises";
@@ -585,7 +586,27 @@ export function createCoordinatorServer(options:CoordinatorServerOptions):Server
         if(method==="POST"&&action==="lease/renew"){const input=parsed(leaseSchema.extend({lease_ms:z.number().int().min(30_000).max(3_600_000).optional()}),await jsonBody(req));assertRequestSlot(jobId,input.fencing_token);return send(res,200,renewLease(db,jobId,{worker_id:worker.worker_id,fencing_token:input.fencing_token},input.lease_ms));}
         if(method==="POST"&&action==="lease/release"){const input=parsed(leaseSchema,await jsonBody(req));assertRequestSlot(jobId,input.fencing_token);return send(res,200,releaseLease(db,jobId,{worker_id:worker.worker_id,fencing_token:input.fencing_token}));}
         if(method==="PUT"&&action==="checkpoint"){const input=parsed(checkpointSchema,await jsonBody(req));assertRequestSlot(jobId,input.fencing_token);return send(res,200,{job:reportCheckpoint(db,jobId,{worker_id:worker.worker_id,fencing_token:input.fencing_token},{stage:input.stage,status:input.status,...(input.patch?{patch:input.patch}:{}),...(input.checkpoint?{checkpoint:input.checkpoint}:{})})});}
-        if(method==="POST"&&action==="artifacts"){const input=parsed(artifactSchema,await jsonBody(req));assertRequestSlot(jobId,input.fencing_token);const target=artifactPath(artifactRoot,input.sha256);if(!existsSync(target.path))throw new Error("COORDINATOR_ARTIFACT_NOT_UPLOADED");const size=await verifyStoredArtifact(target.path,input.sha256,maxArtifactBytes);if(size!==input.size_bytes)throw new Error("COORDINATOR_ARTIFACT_SIZE_MISMATCH");return send(res,201,registerArtifact(db,jobId,{worker_id:worker.worker_id,fencing_token:input.fencing_token},{sha256:input.sha256,size_bytes:input.size_bytes,artifact_type:input.artifact_type,storage_key:target.key,...(input.schema_version?{schema_version:input.schema_version}:{}),...(input.validator_version?{validator_version:input.validator_version}:{}),...(input.dependency_hash?{dependency_hash:input.dependency_hash}:{})}));}
+        if(method==="POST"&&action==="artifacts"){const input=parsed(artifactSchema,await jsonBody(req));assertRequestSlot(jobId,input.fencing_token);const target=artifactPath(artifactRoot,input.sha256);if(!existsSync(target.path))throw new Error("COORDINATOR_ARTIFACT_NOT_UPLOADED");const size=await verifyStoredArtifact(target.path,input.sha256,maxArtifactBytes);if(size!==input.size_bytes)throw new Error("COORDINATOR_ARTIFACT_SIZE_MISMATCH");
+          let correctionRegistration:{dependency_hash?:string;schema_version?:string;verifiedCorrectionReplay?:boolean}={};
+          if(input.artifact_type==="transcript_correction"){
+            const job=getJob(db,jobId),cp=job?.checkpoint as Record<string,any>|undefined;
+            if(job?.stage!=="TRANSCRIPTION"||cp?.v3_transcript_path!=="ASR"||size>16*1024*1024)throw Error("COORDINATOR_CORRECTION_REGISTRATION_INVALID");
+            const correction=JSON.parse(readFileSync(target.path,"utf8").replace(/^\uFEFF/,""));
+            const saved=cp.v3_transcript_correction,current=cp.v3_full_asr,media=cp.hashes?.media;
+            const replay=saved?.sha256===input.sha256;
+            const original=replay?saved.original_sha256:current?.sha256;
+            if(typeof original!=="string"||!HASH.test(original)||correction.original_artifact_sha256!==original||correction.media_sha256!==media||(input.dependency_hash!==undefined&&input.dependency_hash!==original)||!(listJobArtifacts(db,jobId) as Record<string,unknown>[]).some(r=>r.artifact_type==="asr_candidate"&&r.sha256===original&&r.dependency_hash===media))throw Error("COORDINATOR_CORRECTION_DEPENDENCY_MISMATCH");
+            const originalPath=artifactPath(artifactRoot,original).path;
+            await verifyStoredArtifact(originalPath,original,16*1024*1024);
+            const candidate=JSON.parse(readFileSync(originalPath,"utf8").replace(/^\uFEFF/,""));
+            const revised=applyTranscriptCorrections(candidate,correction,original);
+            if(replay){
+              if(saved.revised_sha256!==current?.sha256||createHash("sha256").update(JSON.stringify(revised)).digest("hex")!==current.sha256)throw Error("COORDINATOR_CORRECTION_REPLAY_INVALID");
+              await verifyStoredArtifact(artifactPath(artifactRoot,current.sha256).path,current.sha256,16*1024*1024);
+            }
+            correctionRegistration={dependency_hash:original,schema_version:"bbc-transcript-corrections-v1",...(replay?{verifiedCorrectionReplay:true}:{})};
+          }
+          return send(res,201,registerArtifact(db,jobId,{worker_id:worker.worker_id,fencing_token:input.fencing_token},{sha256:input.sha256,size_bytes:input.size_bytes,artifact_type:input.artifact_type,storage_key:target.key,...(input.schema_version?{schema_version:input.schema_version}:{}),...(input.validator_version?{validator_version:input.validator_version}:{}),...(input.dependency_hash?{dependency_hash:input.dependency_hash}:{}),...correctionRegistration}));}
         if(method==="POST"&&action==="quality-receipts"){const input=parsed(receiptSchema,await jsonBody(req));if(input.validator_version==="coordinator-native-dart-v1"||input.payload.source==="coordinator-native-dart-v1")return fail(res,403,"COORDINATOR_NATIVE_RECEIPT_FORBIDDEN",requestId);assertRequestSlot(jobId,input.fencing_token);return send(res,201,submitQualityReceipt(db,jobId,{worker_id:worker.worker_id,fencing_token:input.fencing_token},input));}
         if(method==="POST"&&action==="publications/prepare"){
           const publicationTarget=options.publisherTarget;

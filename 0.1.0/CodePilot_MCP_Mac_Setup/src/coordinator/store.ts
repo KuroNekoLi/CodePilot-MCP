@@ -928,7 +928,7 @@ export function reportCheckpoint(db: Database.Database, jobId: string, lease: Le
   return decodeJob(db.prepare("SELECT * FROM coordinator_jobs WHERE job_id=?").get(jobId) as Record<string,unknown>);
 }
 
-export function registerArtifact(db: Database.Database, jobId: string, lease: Lease, input: {sha256:string;size_bytes:number;artifact_type:string;schema_version?:string;validator_version?:string;dependency_hash?:string;storage_key:string}, now = Date.now()) {
+export function registerArtifact(db: Database.Database, jobId: string, lease: Lease, input: {sha256:string;size_bytes:number;artifact_type:string;schema_version?:string;validator_version?:string;dependency_hash?:string;storage_key:string;verifiedCorrectionReplay?:boolean}, now = Date.now()) {
   if (!HASH.test(input.sha256) || (input.dependency_hash && !HASH.test(input.dependency_hash)) ||
       !Number.isSafeInteger(input.size_bytes) || input.size_bytes < 0 || input.size_bytes > 256*1024*1024 || !capabilityPattern.test(input.artifact_type) ||
       !input.storage_key.startsWith(`${input.sha256.slice(0,2)}/${input.sha256}`)) throw new Error("COORDINATOR_ARTIFACT_INVALID");
@@ -936,6 +936,22 @@ export function registerArtifact(db: Database.Database, jobId: string, lease: Le
   db.prepare("INSERT INTO coordinator_artifacts VALUES(?,?,?,?) ON CONFLICT(sha256) DO NOTHING").run(input.sha256,input.size_bytes,input.storage_key,now);
   const stored = db.prepare("SELECT size_bytes,storage_key FROM coordinator_artifacts WHERE sha256=?").get(input.sha256) as {size_bytes:number;storage_key:string};
   if (stored.size_bytes !== input.size_bytes || stored.storage_key !== input.storage_key) throw new Error("COORDINATOR_ARTIFACT_IDENTITY_CONFLICT");
+  if(input.artifact_type==="transcript_correction"){
+    if(row.stage!=="TRANSCRIPTION"||!input.dependency_hash)throw Error("COORDINATOR_CORRECTION_DEPENDENCY_REQUIRED");
+    const prior=db.prepare("SELECT dependency_hash FROM coordinator_artifact_refs WHERE job_id=? AND stage=? AND artifact_type=? AND sha256=?").get(jobId,row.stage,input.artifact_type,input.sha256) as {dependency_hash:string|null}|undefined;
+    if(prior&&prior.dependency_hash!==input.dependency_hash){
+      // Only the HTTP artifact handler may set verifiedCorrectionReplay after replaying the exact immutable bytes.
+      if(prior.dependency_hash!==null||input.verifiedCorrectionReplay!==true)throw Error("COORDINATOR_ARTIFACT_DEPENDENCY_CONFLICT");
+      const cp=getJob(db,jobId)!.checkpoint,h=v3Object(cp.hashes),o=v3Object(cp.v3_original_asr_candidate),a=v3Object(cp.v3_full_asr),cor=v3Object(cp.v3_transcript_correction);
+      if(cp.v3_transcript_path!=="ASR"||cor.sha256!==input.sha256||o.sha256!==input.dependency_hash||cor.original_sha256!==o.sha256||cor.revised_sha256!==a.sha256||!v3Ref(db,jobId,"asr_candidate",o.sha256,h.media)||!v3Ref(db,jobId,"asr_candidate",a.sha256,h.media))throw Error("COORDINATOR_CORRECTION_REPLAY_INVALID");
+      return db.transaction(()=>{
+        const changed=db.prepare("UPDATE coordinator_artifact_refs SET dependency_hash=?,schema_version=COALESCE(schema_version,?) WHERE job_id=? AND stage=? AND artifact_type=? AND sha256=? AND dependency_hash IS NULL").run(input.dependency_hash,input.schema_version??null,jobId,row.stage,input.artifact_type,input.sha256);
+        if(changed.changes!==1)throw Error("COORDINATOR_CORRECTION_REPLAY_INVALID");
+        event(db,{workflow_id:row.workflow_id,job_id:jobId,worker_id:lease.worker_id,event_type:"ARTIFACT_DEPENDENCY_REPAIRED",fencing_token:lease.fencing_token,payload:{sha256:input.sha256,artifact_type:input.artifact_type,prior_dependency_hash:null,dependency_hash:input.dependency_hash,stage:row.stage},now});
+        return {sha256:input.sha256,size_bytes:input.size_bytes,artifact_type:input.artifact_type,stage:row.stage,created:false,repaired:true};
+      })();
+    }
+  }
   const result = db.prepare(`INSERT INTO coordinator_artifact_refs(sha256,workflow_id,job_id,stage,artifact_type,producer_worker_id,created_at_ms,schema_version,validator_version,dependency_hash)
     VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(job_id,stage,artifact_type,sha256) DO NOTHING`).run(input.sha256,row.workflow_id,jobId,row.stage,input.artifact_type,lease.worker_id,now,input.schema_version??null,input.validator_version??null,input.dependency_hash??null);
   if (result.changes) event(db,{workflow_id:row.workflow_id,job_id:jobId,worker_id:lease.worker_id,event_type:"ARTIFACT_REGISTERED",fencing_token:lease.fencing_token,payload:{sha256:input.sha256,size_bytes:input.size_bytes,artifact_type:input.artifact_type,stage:row.stage},now});

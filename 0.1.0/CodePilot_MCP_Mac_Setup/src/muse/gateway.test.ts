@@ -7,7 +7,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createServer, request, type Server } from "node:http";
-import { createMuseGateway } from "./gateway.js";
+import { createMuseGateway, correctionRegistrationDependency, subtitleDecisionContract } from "./gateway.js";
 import { assertLocalJob, downloadInvocation, localChildEnvironment } from "./local-runtime.js";
 import { createCoordinatorServer } from "../coordinator/server.js";
 import { openCoordinatorDatabase, registerWorkflow, issueWorker, createJobs, revokeWorker, claimNextJob, registerArtifact, hashCanonical, submitQualityReceipt, reportCheckpoint } from "../coordinator/store.js";
@@ -629,4 +629,24 @@ test("local invocation accepts only canonical video IDs and isolates subprocess 
   assert.ok(args.includes("--full-decode"));assert.ok(!args.includes("--cookies"));assert.ok(!args.includes("--progress"));
   assert.throws(()=>downloadInvocation("/bad-input!",tmpdir(),join(tmpdir(),"result.json")),/MUSE_LOCAL_DOWNLOAD_ARGUMENT_INVALID/);
   assert.deepEqual(localChildEnvironment({PATH:"fixture",PYTHON_PATH:"python",BBC_WORKFLOW_WORKER_TOKEN:"synthetic",MUSE_WORKER_CREDENTIAL_FILE:"synthetic",FIREBASE_KEY:"synthetic"}),{PATH:"fixture",PYTHON_PATH:"python"});
+});
+
+test("P0.2 gateway derives correction dependencies and rejects conflicts; freeze contract follows actual path",()=>{
+  const original=hash("original"),revised=hash("revised"),correction=hash("correction");
+  const job={stage:"TRANSCRIPTION",checkpoint:{v3_transcript_path:"ASR",v3_full_asr:{sha256:original}}};
+  assert.equal(correctionRegistrationDependency(job,correction),original);
+  assert.equal(correctionRegistrationDependency(job,correction,original),original);
+  assert.throws(()=>correctionRegistrationDependency(job,correction,revised),/MUSE_CORRECTION_DEPENDENCY_MISMATCH/);
+  assert.throws(()=>correctionRegistrationDependency({...job,stage:"SUBTITLE_REVIEW"},correction),/MUSE_CORRECTION_DEPENDENCY_MISMATCH/);
+  const saved={...job,checkpoint:{...job.checkpoint,v3_full_asr:{sha256:revised},v3_transcript_correction:{sha256:correction,original_sha256:original,revised_sha256:revised}}};
+  assert.equal(correctionRegistrationDependency(saved,correction),original);
+  assert.throws(()=>correctionRegistrationDependency(saved,correction,revised),/MUSE_CORRECTION_DEPENDENCY_MISMATCH/);
+  for(const path of ["ASR","PUBLISHER"]){
+    const contract=subtitleDecisionContract({stage:"SUBTITLE_REVIEW",checkpoint:{v3_transcript_path:path}});
+    assert.ok(contract);
+    assert.equal(contract.required_coverage_fields[0],path==="ASR"?"full_audio_comparison":"complete_source_caption_with_sampled_audio");
+    assert.equal(contract.comparison_artifact_type,path==="ASR"?"v3_full_comparison":"v3_publisher_comparison");
+    assert.equal(contract.required_coverage_fields.length,4);
+  }
+  assert.equal(subtitleDecisionContract(job),undefined);
 });
