@@ -11,6 +11,9 @@
     "src/coordinator/bbc-client.test.ts",
     "src/coordinator/firebase-service-account.test.ts",
     "src/workflows/bbc-quality.test.ts",
+    "src/workflows/bbc-quality-v3.test.ts",
+    "src/muse/gateway.test.ts",
+    "src/muse/main.ts",
     "src/workflows/bbc-firebase-sync.test.ts",
     "src/coordinator/claim-child.ts",
     "src/coordinator/maintenance-native-admin.ts"

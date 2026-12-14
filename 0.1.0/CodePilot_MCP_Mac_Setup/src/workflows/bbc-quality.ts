@@ -152,6 +152,7 @@ export async function validateBbcLearningSidecar(srtPath: string, documentPath: 
 }
 
 export const BBC_QUALITY_POLICY_V2 = "bbc-quality-policy-v2";
+export const BBC_AGENT_CONTRACT_VERSION = "bbc-agent-contract-v1";
 export function subtitleCoverageFields(publisher:boolean){
   return [publisher?"complete_source_caption_with_sampled_audio":"full_audio_comparison","boundaries_and_gaps_reviewed","english_context_reviewed","traditional_chinese_context_reviewed"] as const;
 }

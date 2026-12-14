@@ -31,6 +31,8 @@ EXPOSE 8090
 CMD ["node","dist/coordinator/main.js"]
 ARG VCS_REF=unknown
 ARG BUILD_FINGERPRINT=unknown
+ENV CODEPILOT_IMAGE_REVISION=$VCS_REF
+ENV CODEPILOT_IMAGE_BUILD_FINGERPRINT=$BUILD_FINGERPRINT
 LABEL org.opencontainers.image.revision=$VCS_REF \
       io.codepilot.coordinator.build-fingerprint=$BUILD_FINGERPRINT \
       org.opencontainers.image.source="https://github.com/KuroNekoLi/CodePilot-MCP"

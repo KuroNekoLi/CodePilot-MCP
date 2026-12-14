@@ -7,7 +7,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createServer, request, type Server } from "node:http";
-import { createMuseGateway, correctionRegistrationDependency, subtitleDecisionContract } from "./gateway.js";
+import { createMuseGateway, correctionRegistrationDependency, subtitleDecisionContract, loadRuntimeIdentity, runtimeCompatibility } from "./gateway.js";
 import { assertLocalJob, downloadInvocation, localChildEnvironment } from "./local-runtime.js";
 import { createCoordinatorServer } from "../coordinator/server.js";
 import { openCoordinatorDatabase, registerWorkflow, issueWorker, createJobs, revokeWorker, claimNextJob, registerArtifact, hashCanonical, submitQualityReceipt, reportCheckpoint } from "../coordinator/store.js";
@@ -149,6 +149,8 @@ test("skill bundle verifies the pinned Kit and signs short-lived file capabiliti
     assert.equal(reply.body.result.isError??false,false);
     const manifest=reply.body.result.structuredContent;
     assert.equal(manifest.version,bundle.version);
+    const status=(await rpc("tools/call",{name:"yt_worker_status",arguments:{}})).body.result.structuredContent;
+    assert.equal(status.skill_manifest_sha256,manifest.version);assert.equal(status.contract_version,manifest.contract_version);assert.equal(status.compatibility.status,"COMPATIBLE");assert.equal(status.publisher_revision,null);
     const entry=manifest.files.find((f:any)=>f.name.endsWith("learning-v1.schema.json"));
     const file=await transferRequest(base,entry.url);
     assert.equal(file.status,200);assert.equal(createHash("sha256").update(file.body).digest("hex"),entry.sha256);
@@ -672,4 +674,15 @@ test("execution recovery guidance is bounded and never auto-selects full ASR",as
  await delay(10);
  const failed=registry.status("failed");
  assert.equal(failed.state,"FAILED");assert.equal(failed.recovery?.next_action,"RECONCILE_BEFORE_RETRY");assert.equal(failed.recovery?.automatic_full_asr,false);
+});
+
+test("runtime identity binds revision metadata to actual compiled bytes and reports unknown when stale",()=>{
+  const read=(name:string)=>Buffer.from(name);
+  const first=loadRuntimeIdentity(read);
+  assert.equal(first.revision,null);assert.ok(first.runtime_sha256);
+  const stamp=Buffer.from(JSON.stringify({schema_version:1,revision:"a".repeat(40),runtime_sha256:first.runtime_sha256}));
+  assert.equal(loadRuntimeIdentity(name=>name==="muse-build-metadata.json"?stamp:read(name)).revision,"a".repeat(40));
+  assert.equal(loadRuntimeIdentity(name=>name==="muse-build-metadata.json"?stamp:name==="muse/gateway.js"?Buffer.from("changed"):read(name)).revision,null);
+  assert.equal(runtimeCompatibility({muse_today_claim_policy:2},{localRuntime:true}).status,"INCOMPATIBLE");
+  assert.equal(runtimeCompatibility({muse_today_claim_policy:2,muse_semantic_claim_policy:1},{localRuntime:true}).status,"COMPATIBLE");
 });
