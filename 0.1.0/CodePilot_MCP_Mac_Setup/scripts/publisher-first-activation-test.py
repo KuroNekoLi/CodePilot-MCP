@@ -168,7 +168,7 @@ class Supervisor(unittest.TestCase):
                 from projection_config_delta import COORD,PUB,REQUIRED,CANARY,MODE
                 before={"services":{COORD:{"environment":{REQUIRED:"false",CANARY:""}},PUB:{"environment":{MODE:"off"}}}}
                 after=copy.deepcopy(before);after["services"][COORD]["environment"].update({REQUIRED:"true",CANARY:"bbc_fixture"});after["services"][PUB]["environment"][MODE]="enabled"
-                intent=plan(before,after,"CANARY","bbc_fixture");pub_image="sha256:"+"c"*64
+                intent=plan(before,after,"CANARY","bbc_fixture");intent["material_id"]="bbc_fixture";pub_image="sha256:"+"c"*64
                 activation.evidence.return_value={"kind":"PROJECTION_CONFIG_CUTOVER","plan":intent,"publisher_image_id":pub_image}
                 activation.intent_proof.return_value={"config_sha256":intent["previous_sha256"],"mode":"OFF","material_id":"","publisher_image_id":pub_image}
                 def readback(session):
