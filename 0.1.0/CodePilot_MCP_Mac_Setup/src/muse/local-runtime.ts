@@ -7,7 +7,7 @@ import {bbcVideoId} from "../coordinator/job-key.js";
 import {isYoutubeDiscoveryInRange,resolveYoutubeDateRange} from "../coordinator/bbc-retention.js";
 import {getRemoteJob,listArtifactsRemote,downloadArtifactRemote,uploadArtifactRemote,resolveBbcArtifactRoot,startLeaseHeartbeat,checkpointRemote,submitReceiptRemote,listQualityReceiptsRemote,hashCanonical,preparePublicationRemote,type RemoteConfig} from "../coordinator/bbc-client.js";
 import {runBbcQualityV3} from "../workflows/bbc-quality-v3.js";
-import {checkReview} from "./completion.js";
+import {checkReview, asrReviewContract} from "./completion.js";
 
 type Data=Record<string,unknown>;
 export type LocalLease={job_id:string;fencing_token:number;agent_slot:number};
@@ -87,9 +87,8 @@ export async function completeLocalAsr(config:RemoteConfig,a:LocalLease,reviewHa
   return withLease(config,a,async(_signal,check)=>{
     const candidate=await registered(config,a,transcript,"asr_candidate",media,16*1024*1024);
     const review=await registered(config,a,sha(reviewHash),"muse_asr_review",transcript,16*1024*1024);
-    const d=obj(JSON.parse(await readFile(candidate,"utf8")));
-    if(d.media_sha256!==media||d.decoded_coverage!=="full"||!Array.isArray(d.segments)||!d.segments.length)throw Error("MUSE_LOCAL_ASR_CANDIDATE_INVALID");
-    const evidence=checkReview(JSON.parse(await readFile(review,"utf8")),"asr",{media,transcript},d.segments.map((x,i)=>({id:"segment:"+i,sha256:hashCanonical(x)})));
+    const contract=asrReviewContract(cp,transcript,JSON.parse(await readFile(candidate,"utf8")));
+    const evidence=checkReview(JSON.parse(await readFile(review,"utf8")),contract.kind,contract.hashes,contract.rows);
     await check();
     await exactReceipt(config,a,"asr_review",media,"muse-local-asr-review-v1",{...evidence,ok:true,media_sha256:media,transcript_sha256:transcript,review_sha256:reviewHash,decoded_coverage:"full"});
     return checkpointRemote(config,a.job_id,a.fencing_token,{stage:"TRANSCRIPTION",status:"PENDING"});

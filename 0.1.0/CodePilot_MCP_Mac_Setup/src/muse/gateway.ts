@@ -1,4 +1,5 @@
 import { completeStage, reviewTemplate } from "./completion.js";
+import { subtitleCoverageFields, SUBTITLE_DECISION_GUIDANCE } from "../workflows/bbc-quality.js";
 import { assertLocalJob, runLocalDownload, completeLocalAsr, runLocalNative, runLocalFinal } from "./local-runtime.js";
 import { listCategoriesRemote, hashCanonical } from "../coordinator/bbc-client.js";
 import { createHash, timingSafeEqual } from "node:crypto";
@@ -105,7 +106,7 @@ export function subtitleDecisionContract(job:RecordData){
   const cp=job.checkpoint as RecordData|undefined;
   if(job.stage!=="SUBTITLE_REVIEW"||!["ASR","PUBLISHER"].includes(String(cp?.v3_transcript_path)))return undefined;
   const publisher=cp?.v3_transcript_path==="PUBLISHER";
-  return {transcript_path:cp?.v3_transcript_path,required_coverage_fields:[publisher?"complete_source_caption_with_sampled_audio":"full_audio_comparison","boundaries_and_gaps_reviewed","english_context_reviewed","traditional_chinese_context_reviewed"],comparison_artifact_type:publisher?"v3_publisher_comparison":"v3_full_comparison",instructions:"Set a required coverage field true only after reviewing actual matching evidence. Publisher sampled audio is not full audio comparison."};
+  return {transcript_path:cp?.v3_transcript_path,required_coverage_fields:subtitleCoverageFields(publisher),comparison_artifact_type:publisher?"v3_publisher_comparison":"v3_full_comparison",instructions:SUBTITLE_DECISION_GUIDANCE};
 }
 function leaseResult(data:RecordData,workerId:string){
   if(data.job===null)return {job:null};
@@ -226,7 +227,7 @@ function createMcp(o:MuseGatewayOptions,bundle:SkillBundle|undefined,execution:E
   }
   if(o.enableLeaseWrites&&o.enablePipelineTools&&(o.enableExecution||o.semanticOnly)){
     const config=(agentSlot:number)=>({baseUrl:validateOptions(o).base,workerId:o.workerId,token:o.workerCredential,timeoutMs:12000,agentSlot});
-    if(o.enableCompletion)server.registerTool("yt_semantic_review_template",{description:"Return exact server-derived hashes and paginated row IDs/SHA for the registered translation or learning candidate. Read the candidate and add your actual semantic review; this is not a quality receipt.",inputSchema:z.strictObject({...leaseArgs,candidate_sha256:digest,offset:z.number().int().min(0).max(100000).default(0),limit:z.number().int().min(1).max(100).default(50)}),annotations:{readOnlyHint:true}},a=>safe(async()=>{
+    if(o.enableCompletion)server.registerTool("yt_semantic_review_template",{description:"Return exact server-derived hashes, paginated row IDs/SHA and an unapproved review_draft for the current registered ASR, translation or learning candidate. Fill disposition and rationale after actual semantic review; not a quality receipt.",inputSchema:z.strictObject({...leaseArgs,candidate_sha256:digest,offset:z.number().int().min(0).max(100000).default(0),limit:z.number().int().min(1).max(100).default(50)}),annotations:{readOnlyHint:true}},a=>safe(async()=>{
       await verifyWorker(o,true);await activeJob(o,a);return reviewTemplate(config(a.agent_slot),a);
     }));
     const runKey=(kind:string,requestId:string,jobId?:string,fenceValue?:number,agentSlot?:number)=>JSON.stringify([kind,requestId,jobId??null,fenceValue??null,agentSlot??null]);

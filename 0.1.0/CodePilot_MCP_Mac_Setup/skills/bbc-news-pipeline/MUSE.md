@@ -208,3 +208,10 @@ at LEARNING_CONTENT_GENERATION. It provides summary, sentence:<sentenceId>,
 item:<itemId> row IDs and exact SHA values; it never assigns acceptance.
 ASR correction artifact_type is transcript_correction; correction row ID field
 is segment_id (e.g. "segment:35"), not id. Never mutate the original candidate.
+
+## Contract-driven review drafts (P0.4.1)
+
+- For ASR, translation and learning candidates, use `yt_semantic_review_template` (where available). Copy `review_draft` and combine pages with identical candidate and hashes; fill `context_review`, row `disposition` and `rationale` after actual review. Do not use `decision` as a semantic row field. Never submit the unreviewed draft.
+- After compare, use the returned `decision_template` with exact media, subtitle, comparison and, for publisher, gate review hashes. The template starts with false coverage. Set fields true only after reviewing evidence; record actual issues and rationale.
+- Publisher coverage is complete source captions corroborated by sampled audio, not full ASR. A missing field is a contract/review problem: obtain the returned draft, correct the decision using actual evidence, register a new artifact, and retry freeze. Do not invoke full ASR solely because of malformed decision fields.
+- P2/P3 residual errors may be accepted with evidence and no material learning impact. Unresolved P0/P1 or accumulated errors affecting comprehension remain blockers. Structural and hash gates are unchanged.

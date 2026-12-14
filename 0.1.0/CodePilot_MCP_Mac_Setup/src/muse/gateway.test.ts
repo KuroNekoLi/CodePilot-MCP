@@ -11,7 +11,7 @@ import { createMuseGateway, correctionRegistrationDependency, subtitleDecisionCo
 import { assertLocalJob, downloadInvocation, localChildEnvironment } from "./local-runtime.js";
 import { createCoordinatorServer } from "../coordinator/server.js";
 import { openCoordinatorDatabase, registerWorkflow, issueWorker, createJobs, revokeWorker, claimNextJob, registerArtifact, hashCanonical, submitQualityReceipt, reportCheckpoint } from "../coordinator/store.js";
-import { checkReview, translationReviewContract, learningReviewContract } from "./completion.js";
+import { checkReview, translationReviewContract, learningReviewContract, asrReviewContract } from "./completion.js";
 import { validateBbcSrt } from "../workflows/bbc-quality.js";
 import { BBC_COORDINATOR_WORKFLOW } from "../coordinator/bbc-client.js";
 import { ExecutionRegistry } from "./execution.js";
@@ -576,7 +576,7 @@ test("V5 recovery receipt and review template use the current fenced registered 
       registerArtifact(d,j.job_id,{worker_id:workerId,fencing_token:j.fencing_token},{sha256:sub,size_bytes:Buffer.byteLength(raw),artifact_type:"bilingual_srt_candidate",dependency_hash:media,storage_key:sub.slice(0,2)+"/"+sub});
     }finally{d.close();}
     const t=await value("yt_semantic_review_template",{...lease,candidate_sha256:sub,limit:1});
-    assert.equal(t.hashes.transcript,corrected);assert.equal(t.total_rows,2);assert.equal(t.rows[0].id,"1");assert.equal(t.next_offset,1);
+    assert.equal(t.hashes.transcript,corrected);assert.equal(t.review_draft.rows[0].disposition,null);assert.equal(t.review_draft.rows[0].rationale,"");assert.equal(t.review_draft.context_review,"");assert.equal(t.total_rows,2);assert.equal(t.rows[0].id,"1");assert.equal(t.next_offset,1);
     const t2=await value("yt_semantic_review_template",{...lease,candidate_sha256:sub,offset:1,limit:1});assert.equal(t2.rows[0].id,"2");assert.equal(t2.next_offset,null);
     const c=translationReviewContract(cp,sub,raw);
     assert.deepEqual([...t.rows,...t2.rows],c.rows);
@@ -649,4 +649,15 @@ test("P0.2 gateway derives correction dependencies and rejects conflicts; freeze
     assert.equal(contract.required_coverage_fields.length,4);
   }
   assert.equal(subtitleDecisionContract(job),undefined);
+});
+
+test("ASR review template shares the completion contract and rejects stale or partial candidates",()=>{
+  const media=hash("media"),transcript=hash("asr");
+  const cp={hashes:{media},v3_transcript_path:"ASR",v3_full_asr:{sha256:transcript,media_sha256:media,decoded_coverage:"full"}};
+  const value={media_sha256:media,decoded_coverage:"full",segments:[{start_ms:0,end_ms:1000,text:"One"}]};
+  const c=asrReviewContract(cp,transcript,value);
+  assert.deepEqual(c.hashes,{media,transcript});
+  assert.deepEqual(c.rows,[{id:"segment:0",sha256:hashCanonical(value.segments[0])}]);
+  assert.throws(()=>asrReviewContract(cp,hash("stale"),value),/ASR_CANDIDATE_INVALID/);
+  assert.throws(()=>asrReviewContract(cp,transcript,{...value,decoded_coverage:"partial"}),/ASR_CANDIDATE_INVALID/);
 });

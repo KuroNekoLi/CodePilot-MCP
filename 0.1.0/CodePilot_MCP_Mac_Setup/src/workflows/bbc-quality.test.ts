@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { test } from "node:test";
 import { createHash } from "node:crypto";
-import { canonicalBbcValidationPaths, assertBbcLibraryPath, validateBbcSrt, assessBbcQualityPolicyV2, BBC_QUALITY_POLICY_V2 } from "./bbc-quality.js";
+import { canonicalBbcValidationPaths, assertBbcLibraryPath, validateBbcSrt, assessBbcQualityPolicyV2, BBC_QUALITY_POLICY_V2, subtitleDecisionTemplate, subtitleCoverageFields } from "./bbc-quality.js";
 
 test("bilingual SRT gate accepts sequential aligned cues and reports full structural coverage", () => {
   const srt = "\uFEFF1\r\n00:00:00,000 --> 00:00:02,000\r\nThe city council voted today.\r\n市議會今天表決。\r\n\r\n2\r\n00:00:02,100 --> 00:00:05,000\r\nThe measure takes effect next month.\r\n這項措施將於下個月生效。\r\n";
@@ -133,4 +133,18 @@ test("publisher coverage is explicit and cannot be substituted for ASR by a defa
   assert.equal(assessBbcQualityPolicyV2(publisher).decision,"REVIEW_REQUIRED");
   assert.equal(assessBbcQualityPolicyV2(publisher,true).decision,"SEMANTIC_ACCEPTED");
   assert.equal(assessBbcQualityPolicyV2(fixture,true).decision,"REVIEW_REQUIRED");
+});
+
+test("server decision draft binds path-specific coverage and evidence without granting acceptance",()=>{
+  const media="a".repeat(64),subtitle="b".repeat(64),comparison="c".repeat(64),publisherReview="d".repeat(64);
+  for(const publisher of [true,false]){
+    const draft=subtitleDecisionTemplate({publisher,media,subtitle,comparison,publisherReview});
+    assert.deepEqual(Object.keys(draft.coverage).filter(k=>k!=="evidence"),[...subtitleCoverageFields(publisher)]);
+    assert.deepEqual(draft.coverage.evidence,publisher?[comparison,publisherReview]:[comparison]);
+    assert.equal(assessBbcQualityPolicyV2(draft,publisher).decision,"REVIEW_REQUIRED");
+    const reviewed={...draft,coverage:{...Object.fromEntries(subtitleCoverageFields(publisher).map(k=>[k,true])),evidence:draft.coverage.evidence}};
+    assert.equal(assessBbcQualityPolicyV2(reviewed,publisher).decision,"SEMANTIC_ACCEPTED");
+  }
+  assert.throws(()=>subtitleDecisionTemplate({publisher:true,media,subtitle,comparison}),/DEPENDENCY_INVALID/);
+  assert.throws(()=>subtitleDecisionTemplate({publisher:false,media:"invalid",subtitle,comparison}),/DEPENDENCY_INVALID/);
 });

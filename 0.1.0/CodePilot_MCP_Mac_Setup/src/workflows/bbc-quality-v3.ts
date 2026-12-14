@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { assertBbcLibraryPath, assessBbcQualityPolicyV2, validateBbcSrt } from "./bbc-quality.js";
+import { assertBbcLibraryPath, assessBbcQualityPolicyV2, validateBbcSrt, subtitleDecisionTemplate, SUBTITLE_DECISION_GUIDANCE } from "./bbc-quality.js";
 import { bbcVideoId } from "../coordinator/job-key.js";
 import { getRemoteJob, listArtifactsRemote, downloadArtifactRemote, uploadArtifactRemote, startLeaseHeartbeat, checkpointRemote, submitReceiptRemote, listQualityReceiptsRemote, hashCanonical, resolveBbcArtifactRoot, type RemoteConfig } from "../coordinator/bbc-client.js";
 
@@ -343,7 +343,7 @@ async function runV3Operation(config:RemoteConfig,input:V3Input){
       const r=await python({op:publisher?"publisher-compare":op,subtitle:sub.p,windows:windows.map(x=>x.path),caption:caption.path,...(publisher?{gate_sha256:hashCanonical(gate)}:{})});
       const sha=await record(comparisonType,r.path,hashCanonical({media:mediaHash,subtitle:sub.sha}),r.data.schema);
       await checkpoint({v3_comparison:{sha256:sha,media_sha256:mediaHash,subtitle_sha256:sub.sha}});
-      return {status:"REVIEW_REQUIRED",artifact_sha256:sha,cues:r.data.cues.length,review_candidates:r.data.cues.filter((x:any)=>x.needs_review).length,gaps:r.data.gaps.length,...(publisher?{source_review_candidates:r.data.source_rows.filter((x:any)=>x.needs_review).length}:{})};
+      return {status:"REVIEW_REQUIRED",artifact_sha256:sha,cues:r.data.cues.length,review_candidates:r.data.cues.filter((x:any)=>x.needs_review).length,gaps:r.data.gaps.length,...(publisher?{source_review_candidates:r.data.source_rows.filter((x:any)=>x.needs_review).length}:{}),decision_template:subtitleDecisionTemplate({publisher,media:mediaHash,subtitle:sub.sha,comparison:sha,...(publisher?{publisherReview:requireHash(gate.review_sha256)}:{})}),decision_guidance:SUBTITLE_DECISION_GUIDANCE};
     }
     if(op==="freeze"){
       const comparison=(await evidence(comparisonType,hashCanonical({media:mediaHash,subtitle:sub.sha}))).find(r=>r.data.subtitle_sha256===sub.sha);
@@ -351,7 +351,7 @@ async function runV3Operation(config:RemoteConfig,input:V3Input){
       if(!validateBbcSrt(readFileSync(sub.p,"utf8"),comparison.data.duration_ms,Array.isArray(cp.non_english_cue_indexes)?cp.non_english_cue_indexes.filter(Number.isSafeInteger):[]).ok)throw Error("BBC_V3_SRT_INVALID");
       const decision=await checked(input.decisionPath),data=readJson(decision.p);
       if(data.hashes?.media!==mediaHash||data.hashes?.subtitle!==sub.sha||!Array.isArray(data.coverage?.evidence)||!data.coverage.evidence.includes(comparison.sha)||(publisher&&!data.coverage.evidence.includes(gate.review_sha256)))throw Error("BBC_V3_DECISION_DEPENDENCY_MISMATCH");
-      const result=assessBbcQualityPolicyV2(data,publisher);if(result.decision!=="SEMANTIC_ACCEPTED")return result;
+      const result=assessBbcQualityPolicyV2(data,publisher);if(result.decision!=="SEMANTIC_ACCEPTED")return {...result,decision_template:subtitleDecisionTemplate({publisher,media:mediaHash,subtitle:sub.sha,comparison:comparison.sha,...(publisher?{publisherReview:requireHash(gate.review_sha256)}:{})}),decision_guidance:SUBTITLE_DECISION_GUIDANCE};
       await checkLease();
       await record("bilingual_srt",sub.p,mediaHash,"bilingual-srt-v1");
       const sha=await record("v3_subtitle_decision",decision.p,sub.sha,"bbc-quality-policy-v2");

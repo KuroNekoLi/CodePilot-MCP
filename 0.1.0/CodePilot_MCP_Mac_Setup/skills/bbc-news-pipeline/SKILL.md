@@ -195,3 +195,10 @@ Call action=category-list at classification or when recovering an unknown histor
 
 ## Explicit calendar-date discovery
 For "today", "本日", "今天" use action=discover, date_mode=today; for yesterday use date_mode=yesterday. For custom dates use date_mode=range, start_date and end_date (YYYY-MM-DD, inclusive, Asia/Taipei). Optional source_channel_id selects one enabled channel; omitted selects all. Max range 31 calendar days; newest-first scan is bounded and estimated timestamps may shift at day boundaries. Only a centrally leased explicit range request can admit dates outside the rolling policy. It never marks a global rolling sweep complete. Inspect target_scan_complete and each channel's scan_complete, report partial results, and process only the returned scanned_video_ids via exact video ID claims; do not claim unrelated jobs. Discovery alone does not publish teaching material.
+
+## Contract-driven review drafts (P0.4.1)
+
+- For ASR, translation and learning candidates, use `yt_semantic_review_template` (where available). Copy `review_draft` and combine pages with identical candidate and hashes; fill `context_review`, row `disposition` and `rationale` after actual review. Do not use `decision` as a semantic row field. Never submit the unreviewed draft.
+- After compare, use the returned `decision_template` with exact media, subtitle, comparison and, for publisher, gate review hashes. The template starts with false coverage. Set fields true only after reviewing evidence; record actual issues and rationale.
+- Publisher coverage is complete source captions corroborated by sampled audio, not full ASR. A missing field is a contract/review problem: obtain the returned draft, correct the decision using actual evidence, register a new artifact, and retry freeze. Do not invoke full ASR solely because of malformed decision fields.
+- P2/P3 residual errors may be accepted with evidence and no material learning impact. Unresolved P0/P1 or accumulated errors affecting comprehension remain blockers. Structural and hash gates are unchanged.
