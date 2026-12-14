@@ -48,7 +48,15 @@ jobs:
         run: |
           set -euo pipefail
           npm ci
-          command -v ffmpeg >/dev/null || { sudo apt-get update && sudo apt-get install -y ffmpeg; }
+          # Resolve the distro executables, not a runner PATH shim.
+          if ! /usr/bin/ffmpeg -version >/dev/null 2>&1 || ! /usr/bin/ffprobe -version >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y ffmpeg
+          fi
+          export FFMPEG_PATH=/usr/bin/ffmpeg
+          export FFPROBE_PATH=/usr/bin/ffprobe
+          "$FFMPEG_PATH" -version
+          "$FFPROBE_PATH" -version
           node --test scripts/coordinator-build-fingerprint.test.mjs scripts/coordinator-deployment-plan.test.mjs scripts/verify-elp-projection-bundle.test.mjs scripts/runtime-base-contract.test.mjs scripts/runtime-layer-delta.test.mjs scripts/github-workflow-simplification.test.mjs
           node scripts/coordinator-build-fingerprint.mjs HEAD
           bash scripts/coordinator-image-release.test.sh
