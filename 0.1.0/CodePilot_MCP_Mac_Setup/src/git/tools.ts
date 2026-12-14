@@ -32,6 +32,8 @@ import {
 import {
   previewGitOperation,
   readGitOperation,
+  executeNativeGit,
+  nativeGitModeEnabled,
 } from "./operations.js";
 import { GitApprovalQueue } from "./approval.js";
 import { centralTrust } from "../trust/manager.js";
@@ -435,4 +437,54 @@ export function registerGitTools(
       }
     },
   );
+  if (nativeGitModeEnabled()) {
+    server.registerTool(
+      "git_native",
+      {
+        title: "Run native Git without CodePilot previews",
+        description:
+          "Opt-in host-admin tool. Runs the requested Git subcommand directly in any absolute repository path accessible to this OS user, without CodePilot's preview, commit-message policy or per-operation approval. A locally enabled global Full Trust grant is still required, including its Emergency Stop and native-terminal authority. Git hooks, aliases, credential helpers, configuration and all filesystem/network effects run with this host user's normal rights. This does not change GitHub branch protections or server-side policy. Prefer git_manage for scoped, reviewed operations.",
+        annotations: {
+          readOnlyHint: false,
+          destructiveHint: true,
+          idempotentHint: false,
+          openWorldHint: true,
+        },
+        inputSchema: {
+          repository_path: z.string().min(1).max(4096),
+          args: z.array(z.string().max(4096)).min(1).max(100),
+        },
+      },
+      async ({ repository_path, args }) => {
+        try {
+          const data = await executeNativeGit(repository_path, args);
+          await recordGit(null, "git_native_command", {
+            command: data.command,
+            exit_code: data.exit_code,
+          });
+          const result = { ok: data.exit_code === 0, repository_path, data };
+          return {
+            content: [{ type: "text", text: JSON.stringify(result) }],
+            structuredContent: result,
+            ...(data.exit_code === 0 ? {} : { isError: true }),
+          };
+        } catch (e) {
+          const code =
+            e instanceof Error && /^(TRUST_|GIT_)[A-Z_]+$/.test(e.message)
+              ? e.message
+              : "GIT_NATIVE_EXECUTION_FAILED";
+          await recordGit(null, "git_native_command_rejected", {
+            command: args[0] ?? null,
+            code,
+          });
+          const result = { ok: false, error: { code } };
+          return {
+            content: [{ type: "text", text: JSON.stringify(result) }],
+            structuredContent: result,
+            isError: true,
+          };
+        }
+      },
+    );
+  }
 }

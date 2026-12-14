@@ -4,10 +4,25 @@ import {resolve,dirname} from 'node:path';
 import {git,projectRoot,currentHead,currentIndexHash,normalizeGitPath,gitProposalTarget,gitProposalRoot,requireGitWriteAccess,isBareRepository,type GitProposalTarget} from './workflow.js';
 import {commitRef} from './inspect.js';
 import {getDataDirectory} from '../storage.js';
+import {centralTrust,currentTrustSignal} from '../trust/manager.js';
+import {runOwnedProcess} from '../trust/process.js';
 export type GitOperation='unstage'|'branch_create'|'branch_switch'|'branch_delete'|'tag_create'|'tag_delete'|'stash_push'|'stash_apply'|'stash_drop'|'fetch'|'pull_ff'|'push';
 export type GitOperationInput={operation:GitOperation;name?:string|undefined;ref?:string|undefined;remote?:string|undefined;paths?:string[]|undefined;message?:string|undefined};
 type Plan=GitProposalTarget & {id:string;created:number;state:'pending'|'executing'|'applied'|'failed';input:GitOperationInput;args:string[];baseline:string;summary:Record<string,unknown>;target_sha?:string;remote_url_hash?:string;remote_sha?:string;failure_code?:string};
 const digest=(s:string|Buffer)=>createHash('sha256').update(s).digest('hex');
+export const nativeGitModeEnabled=()=>process.env.CODEPILOT_GIT_NATIVE_MODE==='enabled';
+export async function executeNativeGit(repositoryPath:string,args:string[]){
+ if(!nativeGitModeEnabled())throw new Error('GIT_NATIVE_MODE_DISABLED');
+ if(!Array.isArray(args)||args.length<1||args.length>100||args.some(arg=>typeof arg!=='string'||arg.length>4096||arg.includes('\0'))||args.reduce((total,arg)=>total+Buffer.byteLength(arg,'utf8'),0)>65536)throw new Error('GIT_NATIVE_ARGUMENTS_INVALID');
+ if(!/^[a-z][a-z0-9-]*$/i.test(args[0]!))throw new Error('GIT_NATIVE_SUBCOMMAND_REQUIRED');
+ const root=await projectRoot(null,repositoryPath);
+ const env={...process.env} as Record<string,string>;
+ for(const key of Object.keys(env))if(key.startsWith('GIT_'))delete env[key];
+ env.GIT_TERMINAL_PROMPT='0';env.GIT_PAGER='cat';env.GCM_INTERACTIVE='Never';
+ const result=await runOwnedProcess('git',args,{cwd:root,timeout:120_000,maxBytes:2*1024*1024,env,...(currentTrustSignal()?{signal:currentTrustSignal()!}:{})});
+ centralTrust.requireGlobalFullTrust();
+ return {command:args[0],exit_code:result.exit_code,stdout:result.stdout,stderr:result.stderr};
+}
 function file(id:string){if(!/^gitop_[a-f0-9]{32}$/.test(id))throw new Error('GIT_PROPOSAL_INVALID');return resolve(getDataDirectory(),'git-operations',id+'.json');}
 async function save(plan:Plan){const f=file(plan.id);await mkdir(dirname(f),{recursive:true,mode:0o700});const t=f+'.'+randomUUID()+'.tmp';await writeFile(t,JSON.stringify(plan),{mode:0o600,flag:'wx'});await rename(t,f);}
 function optionalGit(root:string,args:string[]){try{return git(root,args).toString();}catch{return '';}}

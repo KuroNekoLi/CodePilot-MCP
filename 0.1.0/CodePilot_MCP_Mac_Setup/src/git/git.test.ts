@@ -32,12 +32,15 @@ test('MCP global Full Trust reads and writes unregistered repositories by absolu
   command(repositoryPath, 'config', 'user.email', 'test@example.test');
   await writeFile(resolve(repositoryPath, 'a.txt'), 'first\n');
   await commit(repositoryPath, 'initial commit');
+  const defaultEnvironment: Record<string, string> = {...process.env as Record<string, string>, CODEPILOT_DATA_DIR: process.env.CODEPILOT_DATA_DIR!};
+  delete defaultEnvironment.CODEPILOT_GIT_NATIVE_MODE;
   await client.connect(new StdioClientTransport({
    command: process.execPath,
    args: [resolve('dist/index.js')],
-   env: {...process.env as Record<string, string>, CODEPILOT_DATA_DIR: process.env.CODEPILOT_DATA_DIR!},
+   env: defaultEnvironment,
    stderr: 'pipe',
   }));
+  assert.equal((await client.listTools()).tools.some(tool=>tool.name==='git_native'),false);
   const call = (action: string, args: Record<string, unknown> = {}) =>
    client.callTool({name:'git_manage',arguments:{action,repository_path:repositoryPath,...args}});
   const previewId = async (action: string, args: Record<string, unknown>) => {
@@ -100,6 +103,33 @@ test('MCP global Full Trust reads and writes unregistered repositories by absolu
   await enableGlobal();
   assert.equal(errorCode(await call('operation_apply', {proposal_id:stale})), 'TRUST_AUTHORIZATION_CHANGED');
   assert.equal(command(repositoryPath, 'branch', '--list', 'stale'), '');
+
+  const nativeClient = new Client({name:'native-git-test',version:'1'});
+  try {
+   await nativeClient.connect(new StdioClientTransport({
+    command: process.execPath,
+    args: [resolve('dist/index.js')],
+    env: {...defaultEnvironment, CODEPILOT_GIT_NATIVE_MODE:'enabled'},
+    stderr: 'pipe',
+   }));
+   assert.ok((await nativeClient.listTools()).tools.some(tool=>tool.name==='git_native'));
+   centralTrust.revoke();
+   const denied = await nativeClient.callTool({name:'git_native',arguments:{repository_path:repositoryPath,args:['status','--short']}});
+   assert.equal((denied.structuredContent as any).error.code,'TRUST_GLOBAL_FULL_TRUST_REQUIRED');
+   await enableGlobal();
+   const branch = await nativeClient.callTool({name:'git_native',arguments:{repository_path:repositoryPath,args:['branch','native-without-preview']}});
+   assert.equal(branch.isError,undefined,JSON.stringify(branch.structuredContent));
+   assert.equal((branch.structuredContent as any).data.exit_code,0);
+   assert.equal((branch.structuredContent as any).data.proposal_id,undefined);
+   assert.ok(command(repositoryPath,'branch','--list','native-without-preview'));
+
+   const failed = await nativeClient.callTool({name:'git_native',arguments:{repository_path:repositoryPath,args:['not-a-real-git-subcommand']}});
+   assert.equal(failed.isError,true);
+   assert.ok((failed.structuredContent as any).data.exit_code>0);
+   assert.match((failed.structuredContent as any).data.stderr,/not-a-real-git-subcommand/);
+  } finally {
+   await nativeClient.close();
+  }
  } finally {
   await client.close();
   await f.close();

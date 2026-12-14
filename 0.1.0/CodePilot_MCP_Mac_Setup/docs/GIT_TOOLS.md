@@ -2,6 +2,18 @@
 
 Use `git_manage` with a repository target. Global Full Trust accepts an absolute `repository_path` for a repository on the host without project registration or `project_id`. On Windows, use a drive-qualified path such as `C:/work/my-repo`. For project access, pass the approved `project_id` and optionally a repository path relative to that project's root. Restricted writes require read/write project access and a single-use Git App approval. Full Trust writes use the preview and apply flow.
 
+## Optional host-admin native Git mode
+
+For administrators who deliberately want the installed Git CLI without CodePilot's Git previews, commit-subject policy or per-operation approvals, the MCP server can expose the separate `git_native` tool. Enable it only in that CodePilot MCP server's host configuration by setting:
+
+```json
+"env": { "CODEPILOT_GIT_NATIVE_MODE": "enabled" }
+```
+
+Restart the MCP server after changing the setting. To disable the tool again, remove the variable and restart the server. This is a host-process setting, not an MCP-callable switch. `git_native` still requires a locally authorized **global Full Trust** grant (with native terminal authority); the host flag alone grants nothing. `git_manage` and its existing previews/approvals are unchanged.
+
+The tool accepts an absolute `repository_path` and a Git argument array, for example `{"repository_path":"C:/work/project","args":["push","origin","main"]}`. It runs Git as the MCP server's OS user, in that repository, without CodePilot's preview/commit policy; Git hooks, aliases, credential helpers, configuration, local/global settings and network/file effects follow that user's normal Git and OS permissions. Commands are non-interactive, have a two-minute timeout and a combined two-megabyte output limit; the audit records the subcommand and exit code, not its full arguments. This does not change GitHub branch protections or server-side policy. It is not a filesystem sandbox or a safer replacement for `git_manage`; enable it only for a trusted local administrator.
+
 ```json
 {"action":"status","repository_path":"C:/work/my-repo"}
 ```
