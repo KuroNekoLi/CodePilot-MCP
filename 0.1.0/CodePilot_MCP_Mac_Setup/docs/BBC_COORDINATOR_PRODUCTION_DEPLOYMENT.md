@@ -125,4 +125,4 @@ Firebase objects. Historical BBC cleanup is a separate maintenance operation.
 
 ## ELP private projection activation
 
-See [ELP Owner Provisioning Contract](ELP_OWNER_PROVISIONING.md). Runtime activation is separate from credential bootstrap and requires independently verified Owner, preflight and deployment readback evidence.
+Content Projection is performed exclusively by the external Firebase Publisher using its existing authorized identity. The retired Coordinator-specific WIF identity and provisioning contract must not be recreated. The Coordinator validates the live publication claim and Publisher receipt, and retains the off-only readiness field for existing deployment checks. See [Publisher-first Projection](ELP_PUBLISHER_PROJECTION_R1.md) for the architecture. Use the existing Publisher activation, maintenance, Safe Drain and rollback procedures for configuration changes.
