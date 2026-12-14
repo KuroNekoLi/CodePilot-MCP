@@ -147,23 +147,30 @@ function result(target: SshTarget, status: string, identityFile?: string) {
   return { ok: true, status, target, ...(identityFile ? { identity_file: identityFile } : {}) };
 }
 
+export function buildVpsIdentityCandidates(identity: string | undefined, managedIdentity: string, managed: boolean) {
+  if (identity) return [identity];
+  return managed ? [managedIdentity, undefined] : [undefined];
+}
+
+export function shouldRetryVpsIdentity(stderr: string) {
+  return /Permission denied/i.test(stderr) &&
+    !/REMOTE HOST IDENTIFICATION HAS CHANGED|REVOKED HOST KEY|Host key verification failed/i.test(stderr);
+}
+
 export async function connectVps(target: SshTarget, signal: AbortSignal, existingIdentity?: string) {
   sshExecutable();
   const publicPath = publicKeyPath(target);
   const managedIdentity = publicPath.slice(0, -4);
   const managed = await exists(managedIdentity);
+  const identities = buildVpsIdentityCandidates(existingIdentity, managedIdentity, managed);
   const probeExisting = async () => {
-    const normal = await probe(target, signal, existingIdentity);
-    if (normal.ok) return { ...normal, identity: existingIdentity };
-    if (/REMOTE HOST IDENTIFICATION HAS CHANGED|REVOKED HOST KEY|Host key verification failed/i.test(normal.stderr)) return {...normal,identity:undefined};
-    let last = normal;
-    const identities = new Set([managed && managedIdentity !== existingIdentity ? managedIdentity : undefined]);
+    let last: { ok: boolean; stderr: string; stdout: string } | undefined;
     for (const identity of identities) {
-      if (!identity) continue;
       last = await probe(target, signal, identity);
       if (last.ok) return { ...last, identity };
+      if (!shouldRetryVpsIdentity(last.stderr)) break;
     }
-    return { ...last, identity: undefined };
+    return { ...last!, identity: undefined };
   };
   let connection = await probeExisting();
   if (connection.ok) return result(target, "existing_ssh", connection.identity);
@@ -217,8 +224,11 @@ export async function connectVps(target: SshTarget, signal: AbortSignal, existin
 // This fixed remote helper must be installed and authorized by the VPS owner.
 export async function coordinatorStatus(target:SshTarget,signal:AbortSignal,identity?:string){
   const managed=publicKeyPath(target).slice(0,-4);
-  if(!identity && await exists(managed))identity=managed;
-  const result=await ssh(target,["-o","BatchMode=yes","-o","StrictHostKeyChecking=yes","-o","UpdateHostKeys=no","-o","ControlPath=none",...(identity?["-i",identity,"-o","IdentitiesOnly=yes"]:[])],"/usr/local/bin/codepilot-coordinator-status",signal);
-  if(!result.ok) throw Error("VPS_SSH_STATUS_UNAVAILABLE");
-  return parseCoordinatorStatus(result.stdout);
+  const identities=buildVpsIdentityCandidates(identity,managed,await exists(managed));
+  for(const candidate of identities){
+    const result=await ssh(target,["-o","BatchMode=yes","-o","StrictHostKeyChecking=yes","-o","UpdateHostKeys=no","-o","ControlPath=none",...(candidate?["-i",candidate,"-o","IdentitiesOnly=yes"]:[])],"/usr/local/bin/codepilot-coordinator-status",signal);
+    if(result.ok)return parseCoordinatorStatus(result.stdout);
+    if(!shouldRetryVpsIdentity(result.stderr))break;
+  }
+  throw Error("VPS_SSH_STATUS_UNAVAILABLE");
 }

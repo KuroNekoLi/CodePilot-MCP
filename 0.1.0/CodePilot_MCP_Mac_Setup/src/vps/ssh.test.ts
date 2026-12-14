@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { sshExecutable, buildVpsProbeArgs } from "./ssh.js";
+import { sshExecutable, buildVpsProbeArgs, buildVpsIdentityCandidates, shouldRetryVpsIdentity, connectVps } from "./ssh.js";
 import { parseCoordinatorStatus } from "./status.js";
 
 test("native OpenSSH executable is selected by platform",()=>{
@@ -17,6 +17,29 @@ test("status parser returns only whitelisted fields",()=>{
 });
 test("missing remote permissions remain unknown, not a healthy deployment",()=>{
   assert.deepEqual(parseCoordinatorStatus(JSON.stringify({image_revision:null,deployment_lock:"unknown",deployment_target_revision:null,maintenance:null,health:"unavailable",readiness:"unavailable"})).maintenance,null);
+  assert.throws(()=>parseCoordinatorStatus(JSON.stringify({...status,health:"healthy"})),/VPS_SSH_STATUS_INVALID/);
+  assert.throws(()=>parseCoordinatorStatus(JSON.stringify({...status,deployment_lock:"unlocked"})),/VPS_SSH_STATUS_INVALID/);
+});
+
+test("managed identity is tried before ambient OpenSSH identities unless one is explicitly selected",()=>{
+  const managed="C:\\Users\\Test User\\.ssh\\codepilot-vps\\managed";
+  const explicit="C:\\Users\\Test User\\.ssh\\vps-key";
+  assert.deepEqual(buildVpsIdentityCandidates(undefined,managed,true),[managed,undefined]);
+  assert.deepEqual(buildVpsIdentityCandidates(undefined,managed,false),[undefined]);
+  assert.deepEqual(buildVpsIdentityCandidates(explicit,managed,true),[explicit]);
+});
+
+test("identity fallback is limited to authentication failures and never overrides host-key failures",()=>{
+  assert.equal(shouldRetryVpsIdentity("Permission denied (publickey)."),true);
+  assert.equal(shouldRetryVpsIdentity("Connection timed out"),false);
+  assert.equal(shouldRetryVpsIdentity("Host key verification failed"),false);
+  assert.equal(shouldRetryVpsIdentity("REMOTE HOST IDENTIFICATION HAS CHANGED! Permission denied"),false);
+});
+
+test("an aborted VPS connection does not start a probe",{skip: !["win32","darwin"].includes(process.platform)},async()=>{
+  const controller=new AbortController();
+  controller.abort(new Error("test-cancelled"));
+  await assert.rejects(connectVps({host:"vps.example.test"},controller.signal),/test-cancelled/);
 });
 
 

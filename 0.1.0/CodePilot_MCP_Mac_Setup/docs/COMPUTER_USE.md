@@ -187,6 +187,13 @@ helper. CodePilot installs a dedicated public key for the VPS account and checks
 that the new key works. The private key stays in a private subdirectory of
 `~/.ssh/codepilot-vps`.
 
+Identity selection is consistent across `vps_connect` and
+`vps_coordinator_status`: an explicitly supplied `identity_file` is used by
+itself; otherwise CodePilot tries its host-scoped managed identity before the
+native OpenSSH config, agent, and default identities. It falls back only after
+an authentication denial. Network errors and unknown or changed host keys do
+not trigger identity fallback, and strict host-key verification remains on.
+
 A successful response includes the target and, when needed, an
 `identity_file` to pass with `ssh -i` in `computer_shell`. Commands run with
 the VPS user's permissions. Administrative actions follow the VPS's sudo rules.
@@ -203,3 +210,17 @@ The optional vps_coordinator_status tool uses the same trust boundary and a fixe
 owner-installed /usr/local/bin/codepilot-coordinator-status helper. See
 BBC_COORDINATOR_PRODUCTION_DEPLOYMENT.md. Refresh the connection after updating
 the Gateway to expose the new tool. No secret values are returned.
+
+For routine production work, use `vps_coordinator_status` for the fixed
+read-only health/readiness, image revision, deployment-lock, and Maintenance
+snapshot; unavailable or unauthorized observations remain unknown/unavailable,
+not a pass. Deploy only through the reviewed
+`node scripts/deploy-coordinator-production.mjs` entrypoint and its existing
+Safe Drain, backup, lock, verification, and rollback flow; use its documented
+readback to accept the deployed revision. Do not register arbitrary remote
+commands or use a status snapshot as deployment authorization. CodePilot Full
+Trust authorizes CodePilot's own scoped operations only; it cannot change
+ChatGPT/OpenAI tool safety decisions or guarantee that an upstream call is
+allowed. When the upstream platform blocks a call, use a supported, owner-run
+procedure rather than weakening CodePilot's host verification or adding a
+general-purpose remote shell tool.
