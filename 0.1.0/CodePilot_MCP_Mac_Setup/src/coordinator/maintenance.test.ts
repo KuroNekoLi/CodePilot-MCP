@@ -262,9 +262,9 @@ test("CANARY to ON rollback restores CANARY and CANCEL_UNSTARTED preserves the p
   const interrupt={config_sha256:commitment.target_sha256,material_id:commitment.material_id,publisher_image_id:publisher,coordinator_mode:"ON" as const,publisher_mode:"ENABLED" as const};
   s=takeoverMaintenance(f.db,ADMIN,s.session_id,{generation:s.generation,expected_state_version:s.state_version,reason:"promotion failed; restore verified previous mode",evidence:{...recovery("ROLLBACK"),projection_interrupted:interrupt}},N+4);
   s=transitionMaintenance(f.db,ADMIN,s.session_id,{generation:s.generation,expected_state_version:s.state_version,action:"begin-rollback",evidence:{...recovery("ROLLBACK"),generation:s.generation,projection_interrupted:interrupt}},N+5);
-  const wrongRollback={...receipt,receipt_id:"promotion-rollback-wrong-mode",phase:"ROLLBACK_VERIFIED" as const,projection_config:target};
+  const wrongRollback={...receipt,generation:s.generation,observed_at_ms:N+6,receipt_id:"promotion-rollback-wrong-mode",phase:"ROLLBACK_VERIFIED" as const,projection_config:target};
   assert.throws(()=>transitionMaintenance(f.db,ADMIN,s.session_id,{generation:s.generation,expected_state_version:s.state_version,action:"verify-deploy",evidence:wrongRollback},N+6),/PROJECTION_EVIDENCE_MISMATCH/);
-  const rollback={...receipt,receipt_id:"promotion-rollback-verified",phase:"ROLLBACK_VERIFIED" as const,projection_config:previous};
+  const rollback={...receipt,generation:s.generation,observed_at_ms:N+6,receipt_id:"promotion-rollback-verified",phase:"ROLLBACK_VERIFIED" as const,projection_config:previous};
   s=transitionMaintenance(f.db,ADMIN,s.session_id,{generation:s.generation,expected_state_version:s.state_version,action:"verify-deploy",evidence:rollback},N+6);
   assert.equal(transitionMaintenance(f.db,ADMIN,s.session_id,{generation:s.generation,expected_state_version:s.state_version,action:"complete"},N+7).state,"ROLLED_BACK");
 
