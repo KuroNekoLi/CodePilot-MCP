@@ -1,1 +1,4 @@
 0.1.0/CodePilot_MCP_Mac_Setup/skills/learning-content/chatgpt-learning-kit/** -text
+# Stable supervisor entrypoints are verified against exact Git blobs.
+0.1.0/CodePilot_MCP_Mac_Setup/scripts/runtime-auto-update.mjs -text
+0.1.0/CodePilot_MCP_Mac_Setup/scripts/runtime-supervisor-bootstrap.mjs -text

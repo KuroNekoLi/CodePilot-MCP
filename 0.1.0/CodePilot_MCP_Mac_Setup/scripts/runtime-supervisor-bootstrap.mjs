@@ -43,7 +43,9 @@ export function resolveVersionedSupervisor({platform=process.platform,paths=boot
  if(git(root,['rev-parse','HEAD'])!==pin.commit||git(root,['status','--porcelain','--untracked-files=no']))throw Error('BOOTSTRAP_RELEASE_UNVERIFIED');
  if(git(root,['ls-files','--error-unmatch',ENTRY])!==ENTRY)throw Error('BOOTSTRAP_ENTRY_UNTRACKED');
  const expected=git(root,['rev-parse','HEAD:'+APP+'/'+ENTRY]);
- if(!/^[a-f0-9]{40,64}$/.test(expected)||git(root,['hash-object','--path='+APP+'/'+ENTRY,ENTRY])!==expected)throw Error('BOOTSTRAP_ENTRY_CHANGED');
+ // A byte-exact committed blob is authoritative even when Windows filters would normalize its line endings.
+ if(!/^[a-f0-9]{40,64}$/.test(expected))throw Error('BOOTSTRAP_ENTRY_CHANGED');
+ if(git(root,['hash-object','--no-filters',ENTRY])!==expected&&git(root,['hash-object','--path='+APP+'/'+ENTRY,ENTRY])!==expected)throw Error('BOOTSTRAP_ENTRY_CHANGED');
  return {root,entry,revision:pin.commit};
 }
 export function runVersionedSupervisor({resolveSupervisor=()=>resolveVersionedSupervisor(),execute=spawnSync,control}={}){
