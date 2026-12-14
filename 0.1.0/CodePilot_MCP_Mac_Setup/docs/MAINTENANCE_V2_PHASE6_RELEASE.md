@@ -42,3 +42,8 @@ node scripts/runtime-auto-update-install.mjs --repair-windows --recover-legacy-l
 ```
 
 Repair reuses the existing SSH configuration, verifies current pin, gateway target, approved ref and central OPEN, checks the exact legacy task identity/action/interval, disables the task only when quiescent, backs up the prior script/XML and optionally archives the explicitly reviewed legacy lock, replaces the stable updater, and switches the task action. If any step fails after disable, review the backup and state before enabling it. Do not run repair on an unapproved main checkout. Verify two consecutive scheduled observations and no terminal flash; check the local Owner UI's last recorded status. WSH/VBScript availability is a prerequisite on Windows; the actual launcher test exercises it.
+
+
+## Owner-only Windows bootstrap recovery
+
+If the stable bootstrap is older than the verified pinned runtime and blocks dispatch, the owner may recover it from an immutable checkout of the exact current runtime approval ref. The new checkout must be a descendant of the active pin. Use an independent Owner Terminal in that approved checkout and run node scripts/runtime-auto-update-install.mjs --recover-windows-bootstrap. The recovery verifies both releases, the active tunnel target, the original V3 task identity/action/triggers, central drain, recovery journals, and exact tracked bootstrap bytes. The existing backup and rollback path remains in effect. It does not advance either local pin; the existing automatic updater performs the subsequent version cutover under its normal guards. If any condition fails, retain the old service and stop for owner review. No new credentials or authorization bypass are introduced.
