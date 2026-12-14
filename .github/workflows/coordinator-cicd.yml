@@ -49,7 +49,7 @@ jobs:
           set -euo pipefail
           npm ci
           command -v ffmpeg >/dev/null || { sudo apt-get update && sudo apt-get install -y ffmpeg; }
-          node --test scripts/coordinator-build-fingerprint.test.mjs scripts/coordinator-deployment-plan.test.mjs scripts/elp-owner-provisioning-contract.test.mjs scripts/verify-elp-projection-bundle.test.mjs scripts/runtime-base-contract.test.mjs scripts/runtime-layer-delta.test.mjs
+          node --test scripts/coordinator-build-fingerprint.test.mjs scripts/coordinator-deployment-plan.test.mjs scripts/elp-owner-provisioning-contract.test.mjs scripts/verify-elp-projection-bundle.test.mjs scripts/runtime-base-contract.test.mjs scripts/runtime-layer-delta.test.mjs scripts/github-workflow-simplification.test.mjs
           node scripts/coordinator-build-fingerprint.mjs HEAD
           bash scripts/coordinator-image-release.test.sh
           python3 -B scripts/backup-coordinator-incremental-test.py
@@ -80,6 +80,7 @@ jobs:
           if-no-files-found: error
 
   plan-runtime:
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -104,7 +105,7 @@ jobs:
 
   verify-runtime:
     needs: plan-runtime
-    if: needs.plan-runtime.outputs.required_count != '0'
+    if: github.event_name != 'pull_request' && needs.plan-runtime.outputs.required_count != '0'
     strategy:
       fail-fast: false
       matrix:
@@ -156,7 +157,7 @@ jobs:
           node --test --test-concurrency=1 dist/git/governance.test.js dist/git/authentication.test.js scripts/secret-review-precision.test.mjs dist/trust/local-ui.test.js
 
   runtime-verification-gate:
-    if: always()
+    if: always() && github.event_name != 'pull_request'
     needs: [plan-runtime, verify-runtime]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -178,6 +179,16 @@ jobs:
           name: runtime-verification-evidence-${{ github.run_attempt }}
           path: ${{ runner.temp }}/runtime-verification-evidence.json
           if-no-files-found: error
+
+  publisher:
+    needs: [verify, runtime-verification-gate]
+    if: ${{ !cancelled() && needs.verify.result == 'success' && ((github.event_name == 'pull_request' && needs.runtime-verification-gate.result == 'skipped') || (github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/fix/elp-content-vnext') && needs.runtime-verification-gate.result == 'success')) }}
+    uses: ./.github/workflows/publisher-cicd.yml
+    with:
+      skip_shared_verification: true
+    permissions:
+      contents: read
+      packages: write
 
   publish:
     needs: [verify, runtime-verification-gate]

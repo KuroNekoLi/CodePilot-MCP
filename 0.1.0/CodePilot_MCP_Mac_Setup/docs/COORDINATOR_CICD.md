@@ -5,16 +5,23 @@
 GitHub Actions workflow: `.github/workflows/coordinator-cicd.yml`。
 Firebase Publisher candidate workflow: `.github/workflows/publisher-cicd.yml`.
 
-- Pull request：執行 Coordinator 編譯、Fingerprint／Registry 模擬測試及 Coordinator 回歸測試，不發布 Image，不使用正式部署憑證。
+- Pull request：執行 Coordinator 與 Publisher 專屬編譯及回歸測試，但略過耗時的 macOS／Windows Runtime 規劃與矩陣；不發布 Image、不進入正式環境。Runtime 相容性問題可能在合併後才被發現。
 - Push main：完整驗證成功後，計算 SHA-256 Build Fingerprint；若上一個 main workflow 已有成功部署收據且指紋相同，直接跳過 publish 與 deploy。其餘情況查詢 GHCR 的 `fp-<fingerprint>`。命中時不 Docker Build、不重複 Push；缺少 Manifest 才建置、Smoke Test、Push，再以 Digest 拉取並檢查標籤。授權、網路或 Metadata 錯誤直接失敗。
+- Push、手動及每週排程仍走既有 Runtime 規劃與 gate（依既有政策重用有效平台證據或執行矩陣）；push 的 Publisher／Coordinator 發布與部署必須等候 gate 成功，PR 的略過不會放寬發布門檻。
 - Deployment：預設停用。完成 owner provisioning 後，可由 workflow_dispatch 勾選 deploy，或以 repository variable 開啟自動部署。部署 job 使用既有 VPS 部署入口，不在 VPS Build，不傳送整包原始碼；只傳送已提交的部署腳本。部署前再次檢查 main 是否仍為目前執行版本。
 - Gateway：既有 Runtime 建置與更新流程不變。本次 CI/CD 範圍僅為 Coordinator；Gateway-only 修改不應導致 Coordinator Image 重建。
 
-## Publisher 獨立發布
+## Publisher 驗證與獨立發布
 
 `publisher-cicd.yml` 使用 Publisher 自己的測試、Fingerprint、GHCR image
 與 Registry BuildKit cache，發布後產生 immutable candidate receipt。單純
 Publisher 修改不會改變 Coordinator dependency fingerprint。
+
+PR 與 `main`／`fix/elp-content-vnext` push 不再各自啟動重複的 Publisher
+workflow；PR 在 Coordinator 驗證成功後執行 Publisher 專屬檢查，push 則還
+必須等 Coordinator Runtime gate 成功。已由 Coordinator 成功執行的共用
+contract suites 只跑一次。Publisher 的 `workflow_dispatch` 仍保留完整驗證，
+且 Publisher 發布與正式部署仍各自受原有成功依賴、分支、環境及部署開關保護。
 
 目前 Publisher workflow 僅發布候選 Image，未連接 Production SSH。正式
 部署前必須先安裝並驗證 owner-approved Publisher supervisor、PUBLISHER

@@ -1,0 +1,109 @@
+import assert from "node:assert/strict";
+import {test} from "node:test";
+import {readFileSync} from "node:fs";
+
+const coordinator=readFileSync(new URL("../../../.github/workflows/coordinator-cicd.yml",import.meta.url),"utf8");
+const publisher=readFileSync(new URL("../../../.github/workflows/publisher-cicd.yml",import.meta.url),"utf8");
+
+function job(source,name){
+  const lines=source.split(/\r?\n/),start=lines.findIndex(line=>line===`  ${name}:`);
+  assert.notEqual(start,-1,`missing ${name} job`);
+  const end=lines.findIndex((line,index)=>index>start&&/^  [a-z0-9-]+:\s*$/.test(line));
+  return lines.slice(start,end<0?undefined:end).join("\n");
+}
+
+const sharedChecks=[
+  "scripts/verify-elp-projection-bundle.test.mjs",
+  "scripts/coordinator-build-fingerprint.test.mjs",
+  "scripts/runtime-base-contract.test.mjs",
+  "scripts/runtime-layer-delta.test.mjs",
+  "scripts/github-workflow-simplification.test.mjs",
+];
+
+test("Publisher automatic runs are delegated to successful Coordinator verification",()=>{
+  const publisherTriggers=publisher.slice(publisher.indexOf("on:"),publisher.indexOf("permissions:"));
+  assert.match(publisherTriggers,/^  workflow_call:/m);
+  assert.match(publisherTriggers,/^  workflow_dispatch:/m);
+  assert.doesNotMatch(publisherTriggers,/^  (?:pull_request|push):/m);
+  assert.match(publisherTriggers,/skip_shared_verification:[\s\S]*?type: boolean[\s\S]*?default: false/);
+
+  const caller=job(coordinator,"publisher");
+  assert.match(caller,/needs: \[verify, runtime-verification-gate\]/);
+  assert.match(caller,/uses: \.\/\.github\/workflows\/publisher-cicd\.yml/);
+  assert.match(caller,/skip_shared_verification: true/);
+  assert.match(caller,/packages: write/);
+  assert.match(caller,/github\.event_name == 'pull_request'/);
+  assert.match(caller,/github\.event_name == 'push'/);
+  assert.match(caller,/refs\/heads\/main/);
+  assert.match(caller,/refs\/heads\/fix\/elp-content-vnext/);
+  assert.doesNotMatch(caller,/workflow_dispatch|schedule/);
+});
+
+test("only Coordinator-covered contract tests are skipped by the delegated Publisher run",()=>{
+  const coordinatorVerify=job(coordinator,"verify");
+  const publisherVerify=job(publisher,"verify");
+  const sharedStep=publisherVerify.match(/- name: Verify shared Coordinator contract\n([\s\S]*?)(?=\n      - name:|$)/)?.[0]??"";
+  const publisherStep=publisherVerify.match(/- name: Verify Publisher-specific contract\n([\s\S]*?)(?=\n      - name:|$)/)?.[0]??"";
+  assert.ok(sharedStep,"missing conditional shared-contract step");
+  assert.match(sharedStep,/if: \$\{\{ inputs\.skip_shared_verification != true \}\}/);
+  assert.ok(publisherStep,"missing Publisher-specific verification step");
+  assert.doesNotMatch(publisherStep,/skip_shared_verification/);
+  assert.match(publisherStep,/npm run build/);
+  assert.match(publisherStep,/tsc -p tsconfig\.publisher\.json/);
+  assert.match(publisherStep,/scripts\/publisher-build-fingerprint\.test\.mjs/);
+  for(const check of sharedChecks){
+    assert.ok(coordinatorVerify.includes(check),`Coordinator does not run ${check}`);
+    assert.ok(sharedStep.includes(check),`Publisher shared step does not run ${check}`);
+    assert.ok(!publisherStep.includes(check),`Publisher-specific step duplicates ${check}`);
+  }
+});
+
+test("Publisher manual validation and deployment protections remain intact",()=>{
+  const manualTrigger=publisher.split("  workflow_dispatch:")[1]?.split("\n\npermissions:")[0]??"";
+  const publisherVerify=job(publisher,"verify");
+  const publish=job(publisher,"publish");
+  const deploy=job(publisher,"deploy");
+  assert.match(manualTrigger,/inputs:/);
+  assert.match(manualTrigger,/deploy:/);
+  assert.doesNotMatch(manualTrigger,/skip_shared_verification/);
+  assert.match(publisherVerify,/Install Node dependencies/);
+  assert.match(publisherVerify,/if: \$\{\{ inputs\.skip_shared_verification != true \}\}/);
+  assert.match(publish,/needs: verify/);
+  assert.match(publish,/github\.ref == 'refs\/heads\/main'/);
+  assert.match(publish,/github\.ref == 'refs\/heads\/fix\/elp-content-vnext'/);
+  assert.match(deploy,/needs: \[verify, publish\]/);
+  assert.match(deploy,/environment: coordinator-production/);
+  assert.match(deploy,/needs\.publish\.result == 'success'/);
+  assert.match(deploy,/vars\.PUBLISHER_AUTO_DEPLOY == 'true'/);
+  assert.match(deploy,/inputs\.deploy/);
+});
+
+test("Coordinator release and deployment continue to require their existing verification gates",()=>{
+  const publisher=job(coordinator,"publisher");
+  const publish=job(coordinator,"publish");
+  const deploy=job(coordinator,"deploy");
+  assert.match(publisher,/needs\.verify\.result == 'success'/);
+  assert.match(publisher,/needs\.runtime-verification-gate\.result == 'success'/);
+  assert.match(publish,/needs: \[verify, runtime-verification-gate\]/);
+  assert.match(deploy,/needs: \[verify, publish\]/);
+  assert.match(deploy,/needs\.publish\.result == 'success'/);
+  assert.match(deploy,/vars\.COORDINATOR_MAINTENANCE_V2_CUTOVER_COMPLETE == 'true'/);
+  assert.match(deploy,/vars\.COORDINATOR_AUTO_DEPLOY == 'true'/);
+});
+
+test("pull requests skip native runtime verification but release-capable pushes still require it",()=>{
+  const plan=job(coordinator,"plan-runtime");
+  const matrix=job(coordinator,"verify-runtime");
+  const gate=job(coordinator,"runtime-verification-gate");
+  const publisher=job(coordinator,"publisher");
+  const publish=job(coordinator,"publish");
+
+  assert.match(plan,/if: github\.event_name != 'pull_request'/);
+  assert.match(matrix,/if: github\.event_name != 'pull_request'/);
+  assert.match(gate,/if: always\(\) && github\.event_name != 'pull_request'/);
+  assert.match(publisher,/github\.event_name == 'pull_request' && needs\.runtime-verification-gate\.result == 'skipped'/);
+  assert.match(publisher,/github\.event_name == 'push'[\s\S]*needs\.runtime-verification-gate\.result == 'success'/);
+  assert.match(publish,/needs\.runtime-verification-gate\.result == 'success'/);
+  assert.match(coordinator,/^  schedule:/m);
+  assert.match(coordinator,/^  workflow_dispatch:/m);
+});

@@ -1,8 +1,12 @@
 name: Firebase Publisher CI/CD
 on:
-  pull_request:
-  push:
-    branches: [main, fix/elp-content-vnext]
+  workflow_call:
+    inputs:
+      skip_shared_verification:
+        description: Skip contract suites already passed by the Coordinator workflow
+        required: false
+        type: boolean
+        default: false
   workflow_dispatch:
     inputs:
       deploy:
@@ -49,13 +53,17 @@ jobs:
           node-version: '22'
           cache: npm
           cache-dependency-path: 0.1.0/CodePilot_MCP_Mac_Setup/package-lock.json
-      - name: Verify Publisher and Coordinator contract
+      - name: Install Node dependencies
+        run: npm ci
+      - name: Verify shared Coordinator contract
+        if: ${{ inputs.skip_shared_verification != true }}
+        run: node --test scripts/verify-elp-projection-bundle.test.mjs scripts/coordinator-build-fingerprint.test.mjs scripts/runtime-base-contract.test.mjs scripts/runtime-layer-delta.test.mjs scripts/github-workflow-simplification.test.mjs
+      - name: Verify Publisher-specific contract
         run: |
           set -euo pipefail
-          npm ci
           npm run build
           npx --no-install tsc -p tsconfig.publisher.json
-          node --test scripts/publisher-build-fingerprint.test.mjs scripts/verify-elp-projection-bundle.test.mjs scripts/coordinator-build-fingerprint.test.mjs scripts/runtime-base-contract.test.mjs scripts/runtime-layer-delta.test.mjs
+          node --test scripts/publisher-build-fingerprint.test.mjs
           bash -n scripts/deploy-publisher-production.sh scripts/codepilot-coordinator-ci-command.sh scripts/install-coordinator-ci-deployment-identity.sh
           bash scripts/deploy-coordinator-ci-command.test.sh
           python3 -B scripts/publisher-deployment-v2-test.py
