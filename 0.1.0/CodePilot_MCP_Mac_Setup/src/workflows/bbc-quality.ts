@@ -152,6 +152,43 @@ export async function validateBbcLearningSidecar(srtPath: string, documentPath: 
 }
 
 export const BBC_QUALITY_POLICY_V2 = "bbc-quality-policy-v2";
+export const BBC_AGENT_CONTRACT_VERSION = "bbc-agent-contract-v1";
+export function subtitleCoverageFields(publisher:boolean){
+  return [publisher?"complete_source_caption_with_sampled_audio":"full_audio_comparison","boundaries_and_gaps_reviewed","english_context_reviewed","traditional_chinese_context_reviewed"] as const;
+}
+/** A draft only. Evidence identities are supplied by the verified comparison path;
+ * semantic coverage and issues still require actual review. */
+export function subtitleDecisionTemplate(input:{publisher:boolean;media:string;subtitle:string;comparison:string;publisherReview?:string}){
+  const ids=[input.media,input.subtitle,input.comparison,...(input.publisher?[input.publisherReview]:[])];
+  if(ids.some(x=>typeof x!=="string"||!/^[a-f0-9]{64}$/.test(x)))throw Error("BBC_V3_DECISION_TEMPLATE_DEPENDENCY_INVALID");
+  return {
+    policy_version:BBC_QUALITY_POLICY_V2,
+    hashes:{media:input.media,subtitle:input.subtitle},
+    coverage:{...Object.fromEntries(subtitleCoverageFields(input.publisher).map(key=>[key,false])),evidence:[input.comparison,...(input.publisher?[input.publisherReview!]:[])]},
+    issues:[] as unknown[]
+  };
+}
+export const SUBTITLE_DECISION_GUIDANCE="Copy decision_template; review the referenced comparison and actual content before setting coverage true or adding issues. P2/P3 without material learning impact may be accepted_non_material with a reason and evidence; unresolved P0/P1 must be corrected or held. Do not claim full audio comparison on the publisher path. Missing coverage or malformed fields require review/contract repair, not automatic full ASR.";
+
+
+/** Advisory recovery contract: deterministic classification, never a publication authorization.
+ * Preserve the original issues and reviewed evidence when repairing a draft. */
+export function subtitleRecoveryPlan(blockers:readonly string[]){
+  const contract:string[]=[],material:string[]=[],review:string[]=[],unknown:string[]=[];
+  const contractCodes=new Set(["POLICY_VERSION_REQUIRED","REVIEW_HASH_REQUIRED","DECISION_DEPENDENCY_MISMATCH","ISSUE_LIST_REQUIRED","ISSUE_ID_INVALID","UNKNOWN_SEVERITY","UNKNOWN_PREVIOUS_SEVERITY"]);
+  const reviewCodes=new Set(["COVERAGE_INCOMPLETE","COVERAGE_EVIDENCE_REQUIRED","EVIDENCE_OR_RATIONALE_MISSING","RECLASSIFICATION_REASON_REQUIRED","NON_MATERIAL_ACCEPTANCE_NOT_JUSTIFIED"]);
+  for(const blocker of blockers){
+    const parts=blocker.split(":");
+    if(parts.at(-1)==="MATERIAL_ISSUE_UNRESOLVED")material.push(blocker);
+    else if(contractCodes.has(parts[0]!)||contractCodes.has(parts.at(-1)!))contract.push(blocker);
+    else if(reviewCodes.has(parts[0]!)||reviewCodes.has(parts.at(-1)!))review.push(blocker);
+    else unknown.push(blocker);
+  }
+  const next_action=unknown.length?"HOLD_AND_RECONCILE":material.length?"REVIEW_MATERIAL_ISSUES":contract.length?"REPAIR_DECISION_CONTRACT":review.length?"COMPLETE_EVIDENCE_REVIEW":"CONTINUE";
+  return {schema:"bbc-quality-recovery-v1",next_action,contract_blockers:contract,review_blockers:review,material_blockers:material,unknown_blockers:unknown,
+    automatic_full_asr:false,contract_repair_attempt_budget:2,targeted_asr_attempt_budget:3,
+    guidance:next_action==="REVIEW_MATERIAL_ISSUES"?"Correct material errors or verify a bounded disputed span using targeted ASR. If unresolved after the existing budget, hold or select another video. Publisher fallback requires an actual source/audio discrepancy, not a decision-format error.":next_action==="REPAIR_DECISION_CONTRACT"||next_action==="COMPLETE_EVIDENCE_REVIEW"?"Reuse the current comparison and repair the decision from the server draft. Preserve actual issues, do not invent coverage or discard adverse evidence. Submit a new registered decision and request ID. After two unsuccessful repairs, hold and select another video.":next_action==="HOLD_AND_RECONCILE"?"Unknown blocker: reconcile current state; hold rather than retry blindly.":"Proceed only through the normal validated stage transition."};
+}
 
 type QualityObject = Record<string, unknown>;
 function qualityObject(value: unknown): QualityObject {
@@ -177,7 +214,7 @@ export function assessBbcQualityPolicyV2(input: unknown, verifiedPublisherPath=f
     if (typeof hashes[key] !== "string" || !SHA256_PATTERN.test(hashes[key] as string)) blockers.push("REVIEW_HASH_REQUIRED:" + key);
   }
   const coverage = qualityObject(r.coverage);
-  for (const key of [verifiedPublisherPath?"complete_source_caption_with_sampled_audio":"full_audio_comparison", "boundaries_and_gaps_reviewed", "english_context_reviewed", "traditional_chinese_context_reviewed"]) {
+  for (const key of subtitleCoverageFields(verifiedPublisherPath)) {
     if (coverage[key] !== true) blockers.push("COVERAGE_INCOMPLETE:" + key);
   }
   if (!qualityEvidence(coverage.evidence)) blockers.push("COVERAGE_EVIDENCE_REQUIRED");

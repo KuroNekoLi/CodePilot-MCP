@@ -61,6 +61,15 @@ export async function advanceVerified(config:RemoteConfig,a:Lease){
   return checkpointRemote(config,a.job_id,a.fencing_token,{stage,status:"PENDING"});
 }
 
+export function executionRecovery(code:string){
+  if(["BBC_COORDINATOR_UNAVAILABLE","MUSE_EXECUTION_BUSY","MUSE_EXECUTION_NOT_FOUND_RECONCILE","MUSE_EXECUTION_FAILED_RECONCILE","COORDINATOR_LEASE_LOST","BBC_COORDINATOR_COORDINATOR_LEASE_LOST","MUSE_LEASE_EXPIRED"].includes(code))
+    return {next_action:"RECONCILE_BEFORE_RETRY",retry_budget:2,automatic_full_asr:false,guidance:"Read central checkpoint, lease and original request/publication status first. If still incomplete and eligible, use bounded backoff and a fresh claim/request only as appropriate; never repeat a completed publication."};
+  if(code.startsWith("MUSE_SEMANTIC_REVIEW_INCOMPLETE_")||code.startsWith("MUSE_SEMANTIC_REVIEW_DEPENDENCY_MISMATCH_")||code==="MUSE_SEMANTIC_REVIEW_BLOCKED")
+    return {next_action:"REFRESH_REVIEW_TEMPLATE",retry_budget:2,automatic_full_asr:false,guidance:"Refresh the exact current candidate template, review the actual rows and repair the submission without inventing acceptance. Hold if material issues remain."};
+  if(code==="MUSE_COORDINATOR_UPGRADE_REQUIRED")
+    return {next_action:"CHECK_APPROVED_RUNTIME",retry_budget:0,automatic_full_asr:false,guidance:"Check actual service compatibility and use the approved update path; do not retry writes until compatible."};
+  return {next_action:"HOLD_AND_RECONCILE",retry_budget:0,automatic_full_asr:false,guidance:"Unknown or non-transient failure: preserve evidence and reconcile state before further writes."};
+}
 type Run={fingerprint:string;state:"RUNNING"|"FINISHED"|"FAILED";result?:unknown;error_code?:string;finishedAt?:number};
 export class ExecutionRegistry{
   private runs=new Map<string,Run>();
@@ -76,5 +85,5 @@ export class ExecutionRegistry{
     return this.view(run);
   }
   status(key:string){const run=this.runs.get(key);if(!run)throw Error("MUSE_EXECUTION_NOT_FOUND_RECONCILE");return this.view(run);}
-  private view(r:Run){return {state:r.state,...(r.result!==undefined?{result:r.result}:{}),...(r.error_code?{error_code:r.error_code}:{})};}
+  private view(r:Run){return {state:r.state,...(r.result!==undefined?{result:r.result}:{}),...(r.error_code?{error_code:r.error_code,recovery:executionRecovery(r.error_code)}:{})};}
 }

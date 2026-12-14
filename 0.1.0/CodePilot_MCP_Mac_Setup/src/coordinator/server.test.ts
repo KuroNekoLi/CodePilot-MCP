@@ -596,7 +596,7 @@ test("V3 prepare HTTP assembles quality receipt from stored evidence and exposes
     const claim=await publisherRequest(claimRoute,{owner:"publisher-contract-test",content_projection_protocol:1});
     assert.equal(claim.response.status,200);assert.equal(claim.body.publication.publication.publication_id,prepared.body.publication_id);
     const secondClaim=await publisherRequest(claimRoute,{owner:"publisher-contract-test-2",content_projection_protocol:1});assert.equal(secondClaim.body.publication,null,"the active publication lease cannot be claimed twice");
-    const afterClaim=(await json(base,statusPath,worker(token,"GET"))).body;assert.equal(afterClaim.state,"PUBLISHING");
+    const afterClaim=(await json(base,statusPath,worker(token,"GET"))).body;assert.equal(afterClaim.state,"PUBLISHING");assert.equal(afterClaim.publisher_revision,null);
     const renewPath=`/api/v1/publisher/publications/${prepared.body.publication_id}/renew`;
     assert.equal((await publisherRequest(renewPath,{owner:"publisher-contract-test"})).response.status,200);
     const invalidComplete=await publisherRequest(`/api/v1/publisher/publications/${prepared.body.publication_id}/complete`,{owner:"publisher-contract-test",receipt:{schema_version:1}});
@@ -628,8 +628,9 @@ test("V3 prepare HTTP assembles quality receipt from stored evidence and exposes
     assert.equal(live.executionAttempt,2);
     const projection={schema_version:1,scope:"private",materialId:live.materialId,releaseId:"release-fixture",generation:1,manifestSha256:"a".repeat(64),pageCount:1,publicationId:live.publicationId,publicationGeneration:live.publicationGeneration,executionAttempt:live.executionAttempt};
     assert.equal((await publisherRequest(completePath,{owner:"publisher-contract-retry",receipt:{...validReceipt,content_projection:{...projection,executionAttempt:1}}})).response.status,400);
-    const completed=await publisherRequest(completePath,{owner:"publisher-contract-retry",receipt:{...validReceipt,content_projection:projection}});
+    const completed=await publisherRequest(completePath,{owner:"publisher-contract-retry",receipt:{...validReceipt,publisher_revision:"a".repeat(40),content_projection:projection}});
     assert.equal(completed.response.status,200);
+    const observed=(await json(base,statusPath,worker(token,"GET"))).body;assert.equal(observed.publisher_revision,"a".repeat(40));assert.equal(observed.completed,true);
     const receiptDb=openCoordinatorDatabase(databasePath);
     try{
       const row=receiptDb.prepare("SELECT state,receipt_json FROM coordinator_publications WHERE publication_id=?").get(prepared.body.publication_id) as {state:string;receipt_json:string};

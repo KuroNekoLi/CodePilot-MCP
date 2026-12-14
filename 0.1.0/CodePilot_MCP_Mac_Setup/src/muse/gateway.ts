@@ -1,7 +1,9 @@
 import { completeStage, reviewTemplate } from "./completion.js";
+import { subtitleCoverageFields, SUBTITLE_DECISION_GUIDANCE, BBC_AGENT_CONTRACT_VERSION, BBC_QUALITY_POLICY_V2 } from "../workflows/bbc-quality.js";
 import { assertLocalJob, runLocalDownload, completeLocalAsr, runLocalNative, runLocalFinal } from "./local-runtime.js";
 import { listCategoriesRemote, hashCanonical } from "../coordinator/bbc-client.js";
 import { createHash, timingSafeEqual } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { McpServer, WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/server";
 import { z } from "zod";
@@ -45,8 +47,22 @@ export type MuseGatewayOptions = {
   enableCompletion?: boolean;
   semanticOnly?: boolean;
   localRuntime?: boolean;
+  runtimeIdentity?: ReturnType<typeof loadRuntimeIdentity>;
 };
 
+const RUNTIME_FILES=["muse/gateway.js","muse/main.js","muse/transfer.js","muse/execution.js","muse/completion.js","muse/local-runtime.js","coordinator/bbc-client.js","coordinator/bbc-retention.js","coordinator/job-key.js","coordinator/worker-pool.js","workflows/bbc-quality.js","workflows/bbc-quality-v3.js","workflows/bbc-transcript-correction.js"];
+export function runtimeRevision(value:unknown){return typeof value==="string"&&/^[a-f0-9]{40}$/.test(value)?value:null;}
+export function loadRuntimeIdentity(read:(name:string)=>Buffer=name=>readFileSync(new URL("../"+name,import.meta.url))){
+  let fingerprint:string|null=null;
+  try{const entries=RUNTIME_FILES.map(name=>[name,createHash("sha256").update(read(name)).digest("hex")]);fingerprint=createHash("sha256").update(JSON.stringify(entries)).digest("hex");}catch{}
+  let revision:string|null=null;
+  try{const metadata=JSON.parse(read("muse-build-metadata.json").toString("utf8"));if(metadata.schema_version===1&&fingerprint&&metadata.runtime_sha256===fingerprint)revision=runtimeRevision(metadata.revision);}catch{}
+  return {revision,runtime_sha256:fingerprint,revision_source:revision?"build_metadata":"unknown"};
+}
+export function runtimeCompatibility(data:RecordData,o:Pick<MuseGatewayOptions,"localRuntime"|"semanticOnly">){
+  const compatible=data.muse_today_claim_policy===2&&(!(o.localRuntime||o.semanticOnly)||data.muse_semantic_claim_policy===1)&&(!o.semanticOnly||data.muse_durable_recovery_policy===1);
+  return {status:compatible?"COMPATIBLE":"INCOMPATIBLE",scope:"worker_claim_contract",update_required:!compatible};
+}
 function sha256(value:string) {return createHash("sha256").update(value).digest();}
 function validateOptions(o:MuseGatewayOptions) {
   if(o.semanticOnly&&(!o.enableLeaseWrites||!o.enablePipelineTools||!o.enableCompletion||o.enableExecution||o.enableNativeValidation||o.enablePublication))throw Error("MUSE_SEMANTIC_PROFILE_INVALID");
@@ -105,7 +121,7 @@ export function subtitleDecisionContract(job:RecordData){
   const cp=job.checkpoint as RecordData|undefined;
   if(job.stage!=="SUBTITLE_REVIEW"||!["ASR","PUBLISHER"].includes(String(cp?.v3_transcript_path)))return undefined;
   const publisher=cp?.v3_transcript_path==="PUBLISHER";
-  return {transcript_path:cp?.v3_transcript_path,required_coverage_fields:[publisher?"complete_source_caption_with_sampled_audio":"full_audio_comparison","boundaries_and_gaps_reviewed","english_context_reviewed","traditional_chinese_context_reviewed"],comparison_artifact_type:publisher?"v3_publisher_comparison":"v3_full_comparison",instructions:"Set a required coverage field true only after reviewing actual matching evidence. Publisher sampled audio is not full audio comparison."};
+  return {transcript_path:cp?.v3_transcript_path,required_coverage_fields:subtitleCoverageFields(publisher),comparison_artifact_type:publisher?"v3_publisher_comparison":"v3_full_comparison",instructions:SUBTITLE_DECISION_GUIDANCE};
 }
 function leaseResult(data:RecordData,workerId:string){
   if(data.job===null)return {job:null};
@@ -145,7 +161,7 @@ function createMcp(o:MuseGatewayOptions,bundle:SkillBundle|undefined,execution:E
   const jobPath=(jobId:string)=>"/jobs/"+encodeURIComponent(jobId);
   server.registerTool("yt_worker_status",{description:"Read the dedicated worker identity and granted capabilities. No secrets.",inputSchema:z.strictObject({}),annotations:{readOnlyHint:true}},()=>safe(async()=>{
     const data=await verifyWorker(o);
-    return {worker_id:data.worker_id,capabilities:data.capabilities,tool_capabilities:data.tool_capabilities,today_claim_policy:data.muse_today_claim_policy??null,lease_writes_enabled:o.enableLeaseWrites===true&&data.muse_today_claim_policy===2,...(o.semanticOnly?{execution_profile:"semantic-only",allowed_stages:[...SEMANTIC_STAGES]}:o.localRuntime?{execution_profile:"local-runtime",platform:process.platform,allowed_stages:[...LOCAL_STAGES]}:{})};
+    return {worker_id:data.worker_id,capabilities:data.capabilities,tool_capabilities:data.tool_capabilities,runtime_revision:o.runtimeIdentity?.revision??null,gateway_revision:o.runtimeIdentity?.revision??null,runtime_sha256:o.runtimeIdentity?.runtime_sha256??null,revision_source:o.runtimeIdentity?.revision_source??"unknown",coordinator_revision:runtimeRevision(data.coordinator_revision),publisher_revision:null,publisher_revision_source:"publication_receipt",contract_version:BBC_AGENT_CONTRACT_VERSION,quality_policy_version:BBC_QUALITY_POLICY_V2,skill_manifest_sha256:bundle?.version??null,compatibility:runtimeCompatibility(data,o),today_claim_policy:data.muse_today_claim_policy??null,lease_writes_enabled:o.enableLeaseWrites===true&&data.muse_today_claim_policy===2,...(o.semanticOnly?{execution_profile:"semantic-only",allowed_stages:[...SEMANTIC_STAGES]}:o.localRuntime?{execution_profile:"local-runtime",platform:process.platform,allowed_stages:[...LOCAL_STAGES]}:{})};
   }));
   server.registerTool("yt_task_list",{description:"List a bounded page of today's jobs in Asia/Taipei. Empty filtered pages may have next_offset.",inputSchema:z.strictObject({limit:z.number().int().min(1).max(50).default(20),offset:z.number().int().min(0).max(1000000).default(0),status:statuses.optional()}),annotations:{readOnlyHint:true}},a=>safe(async()=>{
     await verifyWorker(o,true);
@@ -160,7 +176,7 @@ function createMcp(o:MuseGatewayOptions,bundle:SkillBundle|undefined,execution:E
   if(bundle)server.registerTool("yt_skill_manifest",{description:"Get pinned Pipeline and ELP Kit files, SHA-256 and short-lived HTTPS download URLs. Verify each hash before use.",inputSchema:z.strictObject({}),annotations:{readOnlyHint:true}},()=>safe(async()=>{
     await verifyWorker(o);
     const exp=Date.now()+5*60_000;
-    return {version:bundle.version,kit_version:bundle.kit_version,distribution_version:bundle.distribution_version,expires_at_ms:exp,files:bundle.entries.map(entry=>({...entry,url:ticketUrl(o,{kind:"skill",name:entry.name,sha256:entry.sha256,exp})}))};
+    return {version:bundle.version,contract_version:BBC_AGENT_CONTRACT_VERSION,quality_policy_version:BBC_QUALITY_POLICY_V2,kit_version:bundle.kit_version,distribution_version:bundle.distribution_version,expires_at_ms:exp,files:bundle.entries.map(entry=>({...entry,url:ticketUrl(o,{kind:"skill",name:entry.name,sha256:entry.sha256,exp})}))};
   }));
   if(o.enableLeaseWrites){
     server.registerTool("yt_task_claim",{description:"Claim one exact video ID published today in Asia/Taipei. Reuse request_id after an uncertain result; reconcile before retries.",inputSchema:z.strictObject({video_id:jobKey,agent_slot:slot,request_id:id,lease_ms:lease.default(300000),expected_stage:z.enum(LOCAL_STAGES).optional()}),annotations:{readOnlyHint:false,idempotentHint:true}},a=>safe(async()=>{const policy=await verifyWorker(o,true);if(o.localRuntime&&!a.expected_stage||!o.localRuntime&&a.expected_stage)throw new CoordinatorError("MUSE_LOCAL_EXPECTED_STAGE_REQUIRED");return leaseResult(await upstream(o,"POST",workflowPath+"/claim",{slot:a.agent_slot,key:a.request_id,body:{job_key:a.video_id,agent_slot:a.agent_slot,lease_ms:a.lease_ms,today_only:true,allowed_stages:o.localRuntime?[a.expected_stage!]:stages(o,policy),...(o.semanticOnly||o.localRuntime&&!["DISCOVERY","DOWNLOAD"].includes(a.expected_stage!)?{v3_only:true}:{}),...(o.semanticOnly?{semantic_only:true}:{}),...(o.enableExecution&&!o.localRuntime&&policy.muse_publisher_routing===1?{publisher_only:true}:{})}}),o.workerId);}));
@@ -226,7 +242,7 @@ function createMcp(o:MuseGatewayOptions,bundle:SkillBundle|undefined,execution:E
   }
   if(o.enableLeaseWrites&&o.enablePipelineTools&&(o.enableExecution||o.semanticOnly)){
     const config=(agentSlot:number)=>({baseUrl:validateOptions(o).base,workerId:o.workerId,token:o.workerCredential,timeoutMs:12000,agentSlot});
-    if(o.enableCompletion)server.registerTool("yt_semantic_review_template",{description:"Return exact server-derived hashes and paginated row IDs/SHA for the registered translation or learning candidate. Read the candidate and add your actual semantic review; this is not a quality receipt.",inputSchema:z.strictObject({...leaseArgs,candidate_sha256:digest,offset:z.number().int().min(0).max(100000).default(0),limit:z.number().int().min(1).max(100).default(50)}),annotations:{readOnlyHint:true}},a=>safe(async()=>{
+    if(o.enableCompletion)server.registerTool("yt_semantic_review_template",{description:"Return exact server-derived hashes, paginated row IDs/SHA and an unapproved review_draft for the current registered ASR, translation or learning candidate. Fill disposition and rationale after actual semantic review; not a quality receipt.",inputSchema:z.strictObject({...leaseArgs,candidate_sha256:digest,offset:z.number().int().min(0).max(100000).default(0),limit:z.number().int().min(1).max(100).default(50)}),annotations:{readOnlyHint:true}},a=>safe(async()=>{
       await verifyWorker(o,true);await activeJob(o,a);return reviewTemplate(config(a.agent_slot),a);
     }));
     const runKey=(kind:string,requestId:string,jobId?:string,fenceValue?:number,agentSlot?:number)=>JSON.stringify([kind,requestId,jobId??null,fenceValue??null,agentSlot??null]);
@@ -353,6 +369,7 @@ async function transfer(o:MuseGatewayOptions,bundle:SkillBundle|undefined,req:In
 }
 export function createMuseGateway(o:MuseGatewayOptions){
   validateOptions(o);
+  o={...o,runtimeIdentity:loadRuntimeIdentity()};
   const bundle=o.skillRoot?loadSkillBundle(o.skillRoot):undefined;
   const execution=new ExecutionRegistry();
   const expected=Buffer.from(o.clientKeySha256,"hex");let active=0,paused=false;

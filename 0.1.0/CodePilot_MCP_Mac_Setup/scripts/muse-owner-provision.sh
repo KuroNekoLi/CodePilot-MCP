@@ -119,7 +119,7 @@ image_for() {
   if [[ $actual != "$expected" ]]; then
     # Build one image at a time; check fresh host headroom before each uncached build.
     memory_preflight build
-    docker_local build --label "io.codepilot.muse.release=$revision" --label "io.codepilot.muse.archive=$digest" -f "$dockerfile" -t "$tag" . >&2 || return 1
+    docker_local build --build-arg "VCS_REF=$revision" --label "io.codepilot.muse.release=$revision" --label "io.codepilot.muse.archive=$digest" -f "$dockerfile" -t "$tag" . >&2 || return 1
   fi
   [[ $(docker_local image inspect --format '{{index .Config.Labels "io.codepilot.muse.release"}} {{index .Config.Labels "io.codepilot.muse.archive"}}' "$tag") == "$expected" ]] || return 1
   docker_local image inspect --format '{{.Id}}' "$tag"

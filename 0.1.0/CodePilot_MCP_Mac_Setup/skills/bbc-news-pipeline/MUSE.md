@@ -1,4 +1,4 @@
-# Muse adapter — development workflow (not production-ready)
+# Muse adapter — production worker workflow
 
 Use yt_worker_status to verify the dedicated worker and policy; use
 yt_skill_manifest to obtain and hash-check the exact original Pipeline and Kit files.
@@ -208,3 +208,17 @@ at LEARNING_CONTENT_GENERATION. It provides summary, sentence:<sentenceId>,
 item:<itemId> row IDs and exact SHA values; it never assigns acceptance.
 ASR correction artifact_type is transcript_correction; correction row ID field
 is segment_id (e.g. "segment:35"), not id. Never mutate the original candidate.
+
+<!-- BEGIN GENERATED AGENT CONTRACT -->
+## Generated Agent Contract
+
+Contract: `bbc-agent-contract-v1`; quality policy: `bbc-quality-policy-v2`.
+- ASR coverage: `full_audio_comparison`, `boundaries_and_gaps_reviewed`, `english_context_reviewed`, `traditional_chinese_context_reviewed`.
+- Publisher coverage: `complete_source_caption_with_sampled_audio`, `boundaries_and_gaps_reviewed`, `english_context_reviewed`, `traditional_chinese_context_reviewed`.
+- Copy decision_template; review the referenced comparison and actual content before setting coverage true or adding issues. P2/P3 without material learning impact may be accepted_non_material with a reason and evidence; unresolved P0/P1 must be corrected or held. Do not claim full audio comparison on the publisher path. Missing coverage or malformed fields require review/contract repair, not automatic full ASR.
+- For ASR, translation and learning, obtain yt_semantic_review_template for the exact current registered candidate. Combine all review_draft pages with matching hashes. Schema: `muse-semantic-review-v1`. Fill context_review, row disposition (`accepted` only after actual review) and rationale. Never use decision as a row field; never submit unreviewed drafts.
+- Decision repair budget: 2; targeted ASR budget: 3; transient retry budget: 2. These are agent instructions except existing server-enforced targeted limits. Reuse the current comparison and repair the decision from the server draft. Preserve actual issues, do not invent coverage or discard adverse evidence. Submit a new registered decision and request ID. After two unsuccessful repairs, hold and select another video.
+- Read central checkpoint, lease and original request/publication status first. If still incomplete and eligible, use bounded backoff and a fresh claim/request only as appropriate; never repeat a completed publication.
+- Before each run, read yt_worker_status and yt_skill_manifest. Compare contract_version and skill_manifest_sha256 with cached values, download and verify every changed file before using it. Do not assume latest main is the running revision. Null revisions are unknown; publisher_revision is reported by the publication receipt, not guessed from the Coordinator. Compatibility is scoped to the worker claim contract; it does not attest all publication tools.
+- A correction is allowed once per job; complete the reviewed correction set before registering it. Classification completion requires reason. Publisher translation review uses the publisher gate review SHA as transcript hash. Hold unresolved major or accumulated material errors; minor residual errors need evidence and no material learning impact.
+<!-- END GENERATED AGENT CONTRACT -->

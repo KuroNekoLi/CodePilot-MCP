@@ -88,7 +88,7 @@ async function execute(work:WorkPackage){
    if(lost)throw Error("COORDINATOR_PUBLISHER_OWNERSHIP_LOST");
   }
   const receipt={schema_version:1,source:"coordinator-external-publisher",publication_id:publication.publication_id,publication_generation:publication.publication_generation,manifest_hash:publication.manifest_hash,
-   quality_receipt_id:work.quality_receipt.receipt_id,verified_at:new Date().toISOString(),result,...(projected?{content_projection:projected}:{})};
+   quality_receipt_id:work.quality_receipt.receipt_id,verified_at:new Date().toISOString(),publisher_revision:/^[a-f0-9]{40}$/.test(process.env.CODEPILOT_IMAGE_REVISION??"")?process.env.CODEPILOT_IMAGE_REVISION:null,result,...(projected?{content_projection:projected}:{})};
   await jsonRequest(`/api/v1/publisher/publications/${encodeURIComponent(publication.publication_id)}/complete`,{method:"POST",body:JSON.stringify({owner,receipt})});
   console.log(JSON.stringify({event:"firebase_publication_completed",publication_id:publication.publication_id,publication_generation:publication.publication_generation,manifest_hash:publication.manifest_hash,readback:result.readback}));
  }catch(error){
@@ -110,7 +110,7 @@ async function checkCoordinator(){try{if(!credentialReady()){coordinatorReady=fa
 const server=createServer(async(req,res)=>{
  const path=new URL(req.url??"/","http://publisher.local").pathname;
  if(req.method==="GET"&&path==="/healthz"){res.writeHead(200,{"content-type":"application/json"}).end(JSON.stringify({status:"ok"}));return;}
- if(req.method==="GET"&&path==="/readyz"){const ready=!stopping&&await checkCoordinator();res.writeHead(ready?200:503,{"content-type":"application/json","cache-control":"no-store"}).end(JSON.stringify({status:ready?"ready":"not_ready",coordinator_ready:ready,content_projection_mode:projectionMode}));return;}
+ if(req.method==="GET"&&path==="/readyz"){const ready=!stopping&&await checkCoordinator();res.writeHead(ready?200:503,{"content-type":"application/json","cache-control":"no-store"}).end(JSON.stringify({status:ready?"ready":"not_ready",coordinator_ready:ready,publisher_revision:/^[a-f0-9]{40}$/.test(process.env.CODEPILOT_IMAGE_REVISION??"")?process.env.CODEPILOT_IMAGE_REVISION:null,content_projection_mode:projectionMode}));return;}
  if(req.method==="GET"&&path==="/api/v1/categories"){
   const received=req.headers["x-coordinator-publisher-token"];
   if(typeof received!=="string"||received.length!==publisherToken.length||!timingSafeEqual(Buffer.from(received),Buffer.from(publisherToken))){res.writeHead(401).end();return;}

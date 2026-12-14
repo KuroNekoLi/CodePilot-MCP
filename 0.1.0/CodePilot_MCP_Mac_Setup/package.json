@@ -8,7 +8,7 @@
     "node": ">=22"
   },
   "scripts": {
-    "build": "tsc -p tsconfig.json && esbuild src/project-approval-ui.ts --bundle --format=iife --target=es2022 --outfile=dist/project-approval-ui.js && esbuild src/change-approval-ui.ts --bundle --format=iife --target=es2022 --outfile=dist/change-approval-ui.js && esbuild src/postman-approval-ui.ts --bundle --format=iife --target=es2022 --outfile=dist/postman-approval-ui.js && esbuild src/git-approval-ui.ts --bundle --format=iife --target=es2022 --outfile=dist/git-approval-ui.js && node scripts/build-approval-ui.mjs && node scripts/build-trust-auth.mjs && node scripts/build-windows-desktop.mjs",
+    "build": "tsc -p tsconfig.json && node scripts/muse-build-metadata.mjs && esbuild src/project-approval-ui.ts --bundle --format=iife --target=es2022 --outfile=dist/project-approval-ui.js && esbuild src/change-approval-ui.ts --bundle --format=iife --target=es2022 --outfile=dist/change-approval-ui.js && esbuild src/postman-approval-ui.ts --bundle --format=iife --target=es2022 --outfile=dist/postman-approval-ui.js && esbuild src/git-approval-ui.ts --bundle --format=iife --target=es2022 --outfile=dist/git-approval-ui.js && node scripts/build-approval-ui.mjs && node scripts/build-trust-auth.mjs && node scripts/build-windows-desktop.mjs",
     "start": "node scripts/codepilot.mjs start",
     "cli": "node scripts/codepilot.mjs cli",
     "doctor": "node scripts/codepilot.mjs cli doctor",

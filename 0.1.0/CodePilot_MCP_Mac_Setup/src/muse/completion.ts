@@ -14,21 +14,29 @@ export type CompletionInput=Lease&{candidate_sha256?:string|undefined;review_sha
 const obj=(v:unknown):Data=>v&&typeof v==="object"&&!Array.isArray(v)?v as Data:{};
 const sha=(v:unknown)=>typeof v==="string"&&/^[a-f0-9]{64}$/.test(v)?v:(()=>{throw Error("MUSE_COMPLETION_HASH_REQUIRED");})();
 const text=(v:unknown)=>typeof v==="string"&&v.trim().length>=12&&v.length<=2000;
+export const SEMANTIC_REVIEW_SCHEMA="muse-semantic-review-v1";
+export const SEMANTIC_REVIEW_DISPOSITION="accepted";
 
 
 /** Evidence contract, not a semantic oracle. The agent actually reviews the content and supplies
  * a complete, item-bound review artifact. The server validates its identity and coverage only. */
 export function checkReview(value:unknown,kind:"translation"|"learning"|"asr",hashes:Data,expected:Data[]){
   const r=obj(value);
-  if(r.schema!=="muse-semantic-review-v1")throw Error("MUSE_SEMANTIC_REVIEW_INCOMPLETE_SCHEMA");
+  if(r.schema!==SEMANTIC_REVIEW_SCHEMA)throw Error("MUSE_SEMANTIC_REVIEW_INCOMPLETE_SCHEMA");
   if(r.kind!==kind)throw Error("MUSE_SEMANTIC_REVIEW_INCOMPLETE_KIND");
   if(hashCanonical(obj(r.hashes))!==hashCanonical(hashes))throw Error("MUSE_SEMANTIC_REVIEW_INCOMPLETE_HASHES");
   if(!text(r.context_review))throw Error("MUSE_SEMANTIC_REVIEW_INCOMPLETE_CONTEXT");
   if(!Array.isArray(r.rows)||r.rows.length!==expected.length||!expected.length)throw Error("MUSE_SEMANTIC_REVIEW_INCOMPLETE_ROW_COUNT");
   const rows=new Map<string,Data>();
-  for(const raw of r.rows){const row=obj(raw);if(typeof row.id!=="string"||rows.has(row.id)||row.disposition!=="accepted"||!text(row.rationale))throw Error("MUSE_SEMANTIC_REVIEW_BLOCKED");rows.set(row.id,row);}
+  for(const raw of r.rows){const row=obj(raw);if(typeof row.id!=="string"||rows.has(row.id)||row.disposition!==SEMANTIC_REVIEW_DISPOSITION||!text(row.rationale))throw Error("MUSE_SEMANTIC_REVIEW_BLOCKED");rows.set(row.id,row);}
   for(const item of expected){const row=rows.get(String(item.id));if(!row)throw Error("MUSE_SEMANTIC_REVIEW_DEPENDENCY_MISMATCH_ROW_ID");if(row.sha256!==item.sha256)throw Error("MUSE_SEMANTIC_REVIEW_DEPENDENCY_MISMATCH_ROW_SHA");}
   return {reviewed_count:expected.length,review_scope:"agent_semantic_attestation",context_review:r.context_review};
+}
+
+export function asrReviewContract(cp:Data,transcript:string,value:unknown){
+  const media=sha(obj(cp.hashes).media),full=obj(cp.v3_full_asr),d=obj(value);
+  if(cp.v3_transcript_path!=="ASR"||full.sha256!==transcript||full.media_sha256!==media||full.decoded_coverage!=="full"||d.media_sha256!==media||d.decoded_coverage!=="full"||!Array.isArray(d.segments)||!d.segments.length)throw Error("MUSE_LOCAL_ASR_CANDIDATE_INVALID");
+  return {kind:"asr" as const,hashes:{media,transcript},rows:d.segments.map((x,i)=>({id:"segment:"+i,sha256:hashCanonical(x)}))};
 }
 
 export function translationReviewContract(cp:Data,subtitle:string,srt:string){
@@ -50,14 +58,14 @@ export function learningReviewContract(cp:Data,learning:string,value:unknown){
 export async function reviewTemplate(config:RemoteConfig,a:Lease&{candidate_sha256:string;offset:number;limit:number}){
   const job=(await getRemoteJob(config,a.job_id,a.fencing_token)).job,cp=obj(job.checkpoint),h=obj(cp.hashes),stage=String(job.stage);
   if(job.workflow_id!=="bbc-pipeline-v1"||job.status!=="RUNNING"||job.lease_owner!==config.workerId||cp.quality_pipeline_version!==3)throw Error("MUSE_COMPLETION_ACTIVE_V3_REQUIRED");
-  if(!["SUBTITLE_GENERATION","LEARNING_CONTENT_GENERATION"].includes(stage))throw Error("MUSE_REVIEW_TEMPLATE_STAGE_INVALID");
-  const candidate=sha(a.candidate_sha256),translation=stage==="SUBTITLE_GENERATION";
+  if(!["TRANSCRIPTION","SUBTITLE_GENERATION","LEARNING_CONTENT_GENERATION"].includes(stage))throw Error("MUSE_REVIEW_TEMPLATE_STAGE_INVALID");
+  const candidate=sha(a.candidate_sha256),translation=stage==="SUBTITLE_GENERATION",asr=stage==="TRANSCRIPTION";
   const refs=(await listArtifactsRemote(config,a.job_id,a.fencing_token)).artifacts;
-  if(!refs.some(r=>r.sha256===candidate&&r.artifact_type===(translation?"bilingual_srt_candidate":"learning_content_candidate")&&r.stage===stage&&r.dependency_hash===(translation?h.media:h.subtitle)&&Number(r.size_bytes)>0&&Number(r.size_bytes)<=(translation?8:2)*1024*1024))throw Error("MUSE_COMPLETION_ARTIFACT_REQUIRED");
+  if(!refs.some(r=>r.sha256===candidate&&r.artifact_type===(asr?"asr_candidate":translation?"bilingual_srt_candidate":"learning_content_candidate")&&r.stage===stage&&r.dependency_hash===(asr||translation?h.media:h.subtitle)&&Number(r.size_bytes)>0&&Number(r.size_bytes)<=(asr?16:translation?8:2)*1024*1024))throw Error("MUSE_COMPLETION_ARTIFACT_REQUIRED");
   const path=(await downloadArtifactRemote(config,a.job_id,a.fencing_token,candidate)).local_cache_path;
-  const raw=await readFile(path,"utf8"),contract=translation?translationReviewContract(cp,candidate,raw):learningReviewContract(cp,candidate,JSON.parse(raw));
+  const raw=await readFile(path,"utf8"),contract=asr?asrReviewContract(cp,candidate,JSON.parse(raw)):translation?translationReviewContract(cp,candidate,raw):learningReviewContract(cp,candidate,JSON.parse(raw));
   const end=Math.min(a.offset+a.limit,contract.rows.length);
-  return {schema:"muse-semantic-review-v1",kind:contract.kind,hashes:contract.hashes,candidate_sha256:candidate,total_rows:contract.rows.length,offset:a.offset,next_offset:end<contract.rows.length?end:null,rows:contract.rows.slice(a.offset,end),instructions:"Read and review the exact candidate. Add substantive context_review, disposition and rationale only after semantic review. Never invent acceptance. Combine all pages from the same candidate and hashes."};
+  return {schema:SEMANTIC_REVIEW_SCHEMA,kind:contract.kind,hashes:contract.hashes,candidate_sha256:candidate,total_rows:contract.rows.length,offset:a.offset,next_offset:end<contract.rows.length?end:null,rows:contract.rows.slice(a.offset,end),review_draft:{schema:SEMANTIC_REVIEW_SCHEMA,kind:contract.kind,hashes:contract.hashes,context_review:"",rows:contract.rows.slice(a.offset,end).map(row=>({...row,disposition:null,rationale:""}))},instructions:"Copy review_draft and combine its rows across all pages of the same candidate and hashes. Fill substantive context_review and each row disposition (accepted only after actual review) and rationale. Do not use decision as a row field. Minor non-material issues may be accepted with rationale; correct material learning errors. Never invent acceptance."};
 }
 
 export async function completeStage(config:RemoteConfig,a:CompletionInput){

@@ -7,14 +7,14 @@ import { setTimeout as delay } from "node:timers/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createServer, request, type Server } from "node:http";
-import { createMuseGateway, correctionRegistrationDependency, subtitleDecisionContract } from "./gateway.js";
+import { createMuseGateway, correctionRegistrationDependency, subtitleDecisionContract, loadRuntimeIdentity, runtimeCompatibility } from "./gateway.js";
 import { assertLocalJob, downloadInvocation, localChildEnvironment } from "./local-runtime.js";
 import { createCoordinatorServer } from "../coordinator/server.js";
 import { openCoordinatorDatabase, registerWorkflow, issueWorker, createJobs, revokeWorker, claimNextJob, registerArtifact, hashCanonical, submitQualityReceipt, reportCheckpoint } from "../coordinator/store.js";
-import { checkReview, translationReviewContract, learningReviewContract } from "./completion.js";
+import { checkReview, translationReviewContract, learningReviewContract, asrReviewContract } from "./completion.js";
 import { validateBbcSrt } from "../workflows/bbc-quality.js";
 import { BBC_COORDINATOR_WORKFLOW } from "../coordinator/bbc-client.js";
-import { ExecutionRegistry } from "./execution.js";
+import { ExecutionRegistry, executionRecovery } from "./execution.js";
 import { loadSkillBundle, signTicket, verifyTicket } from "./transfer.js";
 import { BBC_CHANNEL_ID } from "../coordinator/bbc-retention.js";
 const hash=(v:string)=>createHash("sha256").update(v).digest("hex");
@@ -149,6 +149,8 @@ test("skill bundle verifies the pinned Kit and signs short-lived file capabiliti
     assert.equal(reply.body.result.isError??false,false);
     const manifest=reply.body.result.structuredContent;
     assert.equal(manifest.version,bundle.version);
+    const status=(await rpc("tools/call",{name:"yt_worker_status",arguments:{}})).body.result.structuredContent;
+    assert.equal(status.skill_manifest_sha256,manifest.version);assert.equal(status.contract_version,manifest.contract_version);assert.equal(status.compatibility.status,"COMPATIBLE");assert.equal(status.publisher_revision,null);
     const entry=manifest.files.find((f:any)=>f.name.endsWith("learning-v1.schema.json"));
     const file=await transferRequest(base,entry.url);
     assert.equal(file.status,200);assert.equal(createHash("sha256").update(file.body).digest("hex"),entry.sha256);
@@ -576,7 +578,7 @@ test("V5 recovery receipt and review template use the current fenced registered 
       registerArtifact(d,j.job_id,{worker_id:workerId,fencing_token:j.fencing_token},{sha256:sub,size_bytes:Buffer.byteLength(raw),artifact_type:"bilingual_srt_candidate",dependency_hash:media,storage_key:sub.slice(0,2)+"/"+sub});
     }finally{d.close();}
     const t=await value("yt_semantic_review_template",{...lease,candidate_sha256:sub,limit:1});
-    assert.equal(t.hashes.transcript,corrected);assert.equal(t.total_rows,2);assert.equal(t.rows[0].id,"1");assert.equal(t.next_offset,1);
+    assert.equal(t.hashes.transcript,corrected);assert.equal(t.review_draft.rows[0].disposition,null);assert.equal(t.review_draft.rows[0].rationale,"");assert.equal(t.review_draft.context_review,"");assert.equal(t.total_rows,2);assert.equal(t.rows[0].id,"1");assert.equal(t.next_offset,1);
     const t2=await value("yt_semantic_review_template",{...lease,candidate_sha256:sub,offset:1,limit:1});assert.equal(t2.rows[0].id,"2");assert.equal(t2.next_offset,null);
     const c=translationReviewContract(cp,sub,raw);
     assert.deepEqual([...t.rows,...t2.rows],c.rows);
@@ -649,4 +651,38 @@ test("P0.2 gateway derives correction dependencies and rejects conflicts; freeze
     assert.equal(contract.required_coverage_fields.length,4);
   }
   assert.equal(subtitleDecisionContract(job),undefined);
+});
+
+test("ASR review template shares the completion contract and rejects stale or partial candidates",()=>{
+  const media=hash("media"),transcript=hash("asr");
+  const cp={hashes:{media},v3_transcript_path:"ASR",v3_full_asr:{sha256:transcript,media_sha256:media,decoded_coverage:"full"}};
+  const value={media_sha256:media,decoded_coverage:"full",segments:[{start_ms:0,end_ms:1000,text:"One"}]};
+  const c=asrReviewContract(cp,transcript,value);
+  assert.deepEqual(c.hashes,{media,transcript});
+  assert.deepEqual(c.rows,[{id:"segment:0",sha256:hashCanonical(value.segments[0])}]);
+  assert.throws(()=>asrReviewContract(cp,hash("stale"),value),/ASR_CANDIDATE_INVALID/);
+  assert.throws(()=>asrReviewContract(cp,transcript,{...value,decoded_coverage:"partial"}),/ASR_CANDIDATE_INVALID/);
+});
+
+test("execution recovery guidance is bounded and never auto-selects full ASR",async()=>{
+ for(const code of ["BBC_COORDINATOR_UNAVAILABLE","COORDINATOR_LEASE_LOST"])assert.equal(executionRecovery(code).next_action,"RECONCILE_BEFORE_RETRY");
+ assert.equal(executionRecovery("MUSE_SEMANTIC_REVIEW_BLOCKED").next_action,"REFRESH_REVIEW_TEMPLATE");
+ assert.equal(executionRecovery("MUSE_COORDINATOR_UPGRADE_REQUIRED").next_action,"CHECK_APPROVED_RUNTIME");
+ assert.equal(executionRecovery("UNRECOGNIZED").retry_budget,0);
+ const registry=new ExecutionRegistry();
+ registry.start("failed","job",{},async()=>{throw Error("BBC_COORDINATOR_UNAVAILABLE");});
+ await delay(10);
+ const failed=registry.status("failed");
+ assert.equal(failed.state,"FAILED");assert.equal(failed.recovery?.next_action,"RECONCILE_BEFORE_RETRY");assert.equal(failed.recovery?.automatic_full_asr,false);
+});
+
+test("runtime identity binds revision metadata to actual compiled bytes and reports unknown when stale",()=>{
+  const read=(name:string)=>Buffer.from(name);
+  const first=loadRuntimeIdentity(read);
+  assert.equal(first.revision,null);assert.ok(first.runtime_sha256);
+  const stamp=Buffer.from(JSON.stringify({schema_version:1,revision:"a".repeat(40),runtime_sha256:first.runtime_sha256}));
+  assert.equal(loadRuntimeIdentity(name=>name==="muse-build-metadata.json"?stamp:read(name)).revision,"a".repeat(40));
+  assert.equal(loadRuntimeIdentity(name=>name==="muse-build-metadata.json"?stamp:name==="muse/gateway.js"?Buffer.from("changed"):read(name)).revision,null);
+  assert.equal(runtimeCompatibility({muse_today_claim_policy:2},{localRuntime:true}).status,"INCOMPATIBLE");
+  assert.equal(runtimeCompatibility({muse_today_claim_policy:2,muse_semantic_claim_policy:1},{localRuntime:true}).status,"COMPATIBLE");
 });
