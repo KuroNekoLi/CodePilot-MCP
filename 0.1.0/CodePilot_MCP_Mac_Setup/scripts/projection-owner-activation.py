@@ -7,6 +7,7 @@ takes over a foreign/ambiguous maintenance session.
 """
 import argparse
 import fcntl
+import hashlib
 import importlib.util
 import json
 import os
@@ -19,9 +20,44 @@ import time
 import uuid
 
 HERE = pathlib.Path(__file__).resolve().parent
+ACTIVATION_FILES = (
+    "projection-owner-activation.py",
+    "projection-native-host.py",
+    "projection_native_config.py",
+    "projection_config_delta.py",
+    "projection_cutover_evidence.py",
+    "publisher-first-activation.py",
+    "publisher-activation-preflight.py",
+    "coordinator-deployment-v2.py",
+)
+FILES_MANIFEST = "projection-owner-activation.files"
+RELEASE_MANIFEST = "projection-owner-activation.release.json"
+
+
 def require(ok, code):
     if not ok:
         raise RuntimeError(code)
+
+
+def verify_release_bundle(root, release):
+    require(isinstance(release, dict) and set(release) == {"schemaVersion", "sourceCommit", "files"},
+            "PROJECTION_RELEASE_MANIFEST_INVALID")
+    require(release["schemaVersion"] == 1 and isinstance(release["sourceCommit"], str) and
+            re.fullmatch(r"[a-f0-9]{40}", release["sourceCommit"]), "PROJECTION_RELEASE_MANIFEST_INVALID")
+    manifest_path = pathlib.Path(root) / FILES_MANIFEST
+    require(manifest_path.is_file() and not manifest_path.is_symlink() and
+            manifest_path.read_text(encoding="utf-8").splitlines() == list(ACTIVATION_FILES),
+            "PROJECTION_RELEASE_FILE_LIST_INVALID")
+    expected = []
+    for name in ACTIVATION_FILES:
+        path = pathlib.Path(root) / name
+        try:
+            st = path.lstat()
+        except OSError:
+            require(False, "PROJECTION_RELEASE_DEPENDENCY_MISSING")
+        require(stat.S_ISREG(st.st_mode) and not path.is_symlink(), "PROJECTION_RELEASE_DEPENDENCY_INVALID")
+        expected.append({"file": name, "sha256": hashlib.sha256(path.read_bytes()).hexdigest()})
+    require(release["files"] == expected, "PROJECTION_RELEASE_VERSION_MISMATCH")
 
 
 LOCK = pathlib.Path("/run/lock/codepilot-coordinator-production-deploy.lock")
@@ -33,11 +69,14 @@ def trusted_release():
     for path in (HERE, *HERE.parents):
         st = path.stat()
         require(st.st_uid == 0 and not st.st_mode & 0o022, "PROJECTION_RELEASE_NOT_PROTECTED")
-    for name in ("projection-owner-activation.py", "projection-native-host.py", "projection_native_config.py",
-                 "projection_config_delta.py", "projection_cutover_evidence.py", "publisher-first-activation.py",
-                 "publisher-activation-preflight.py", "coordinator-deployment-v2.py"):
+    for name in (*ACTIVATION_FILES, FILES_MANIFEST, RELEASE_MANIFEST):
         st = (HERE / name).lstat()
         require(stat.S_ISREG(st.st_mode) and st.st_uid == 0 and not st.st_mode & 0o022, "PROJECTION_RELEASE_NOT_PROTECTED")
+    try:
+        release = json.loads((HERE / RELEASE_MANIFEST).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        require(False, "PROJECTION_RELEASE_MANIFEST_INVALID")
+    verify_release_bundle(HERE, release)
 
 
 if __name__ == "__main__":

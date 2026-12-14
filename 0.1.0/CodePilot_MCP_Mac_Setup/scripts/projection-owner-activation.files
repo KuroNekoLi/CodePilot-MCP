@@ -1,0 +1,8 @@
+projection-owner-activation.py
+projection-native-host.py
+projection_native_config.py
+projection_config_delta.py
+projection_cutover_evidence.py
+publisher-first-activation.py
+publisher-activation-preflight.py
+coordinator-deployment-v2.py

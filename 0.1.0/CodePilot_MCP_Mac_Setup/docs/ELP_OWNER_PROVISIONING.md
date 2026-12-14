@@ -18,6 +18,7 @@ Target: ELP private content projection only. Project english-learning-player-aut
 
 - VPS connection: src/vps/tools.ts and src/vps/ssh.ts; strict known-host verification and existing authorized SSH identity. SCP only transports non-sensitive candidate artifacts and metadata. Check archive SHA-256 before extraction. Never send credentials through MCP stdin, args, output, SCP through an agent session, or CI artifacts.
 - Owner interaction: scripts/muse-owner-provision.sh is a precedent for native owner authorization and isolation. It is Muse-specific and must not be executed for ELP. Owner authorizes the ELP target and approved provider-native provisioning process in an interactive VPS terminal. The existing MCP security denial is not an instruction to change transport or retry via another execution path.
+- Owner-local Activation delivery: `scripts/install-projection-owner-activation.sh` is separate from the CI forced-command installer. Prepare its source scripts directory from one independently reviewed, SHA-256-verified archive of a single main commit, then run it as root with that directory, the versioned `/usr/local/libexec/codepilot-r2-*` destination, and the full source commit SHA. It installs the eight-file `projection-owner-activation.files` set together, records per-file hashes and the source commit, and checks Python imports before replacing the release marker. The Activation entrypoint rejects missing, altered or mixed-version modules. This installs the owner tool only; it does not activate Projection, take Maintenance, provision credentials or change IAM.
 - CI: scripts/install-coordinator-ci-deployment-identity.sh and docs/COORDINATOR_CICD.md. Preserve codepilot-deploy forced-command restrictions, existing GitHub Environment and required approval; do not change deploy identity permissions. Deploy only reviewed main builds and immutable digests with verified revision/fingerprint.
 - Docker: existing Coordinator runtime deployment entrypoint scripts/deploy-coordinator-production.mjs, scripts/deploy-coordinator-production.sh and scripts/coordinator-deployment-v2.py. Candidate must contain the approved ELP runtime bundle, pinned dependency lock, source revisions and bundle hash. The previous locally overlaid verification image is not by itself a CI-approved production image. Integrate the bundle into the tracked reproducible image and fingerprint before production deployment. Do not replace existing data volumes or Publisher service.
 - Maintenance/rollback: existing GLOBAL maintenance ownership, Safe Drain, verified backup, lock, previous immutable image and exact configuration rollback; use only the existing deployment supervisor. Do not manually unlock or bypass drain. Roll back if health, readiness, identity readiness or runtime mode differs; release only the owned maintenance session after successful verification of either target or rollback.
@@ -36,7 +37,17 @@ Target: ELP private content projection only. Project english-learning-player-aut
 
 scripts/elp-owner-provisioning-contract.mjs is a pure metadata validator. It is deliberately not a deployment command, IAM writer, credential bootstrapper, signature verifier or approval mechanism. It accepts only non-sensitive fields. All receipts must be generated from trusted observations, not hand-authored PASS flags. The caller must authenticate their provenance and independently verify actual runtime status; schema validation alone is never permission to deploy. No fabricated Owner receipt is acceptable. The CLI does not read or print credential material.
 
-Run from CodePilot setup root:
+Owner-local Activation bundle installation (run the verified source archive on the VPS; replace `<commit>` with its full 40-character SHA):
+```sh
+sudo bash scripts/install-projection-owner-activation.sh \
+  /path/to/verified-release/0.1.0/CodePilot_MCP_Mac_Setup/scripts \
+  /usr/local/libexec/codepilot-r2-3d6484d \
+  <commit>
+```
+
+Do not install only the missing `publisher-first-activation.py` into an older bundle. The archive digest and recorded source commit must refer to the same reviewed main release. The installer does not use or broaden the CI deployment identity.
+
+Run the metadata contract from CodePilot setup root:
 ```sh
 node --test scripts/elp-owner-provisioning-contract.test.mjs
 node scripts/elp-owner-provisioning-contract.mjs PLAN.json EVIDENCE.json

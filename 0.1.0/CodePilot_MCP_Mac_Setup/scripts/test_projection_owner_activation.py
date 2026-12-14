@@ -1,8 +1,11 @@
 """Host-free verification of the owner-local runner's recovery boundary."""
 import copy
+import hashlib
 import importlib.util
 import json
 import pathlib
+import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -13,6 +16,44 @@ spec.loader.exec_module(r)
 
 
 class OwnerRunnerTest(unittest.TestCase):
+    def test_owner_activation_bundle_is_complete_pinned_and_importable(self):
+        scripts = pathlib.Path(__file__).parent
+        expected = list(r.ACTIVATION_FILES)
+        self.assertEqual((scripts / r.FILES_MANIFEST).read_text(encoding="utf-8").splitlines(), expected)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            for name in expected:
+                (root / name).write_bytes((scripts / name).read_bytes())
+            (root / r.FILES_MANIFEST).write_bytes((scripts / r.FILES_MANIFEST).read_bytes())
+            release = {"schemaVersion": 1, "sourceCommit": "a" * 40,
+                       "files": [{"file": name, "sha256": hashlib.sha256((root / name).read_bytes()).hexdigest()} for name in expected]}
+            r.verify_release_bundle(root, release)
+            imported = subprocess.run(
+                [sys.executable, "-B", "-c", "import importlib.util,sys; p=sys.argv[1]; s=importlib.util.spec_from_file_location('owner_bundle_test',p+'/projection-owner-activation.py'); m=importlib.util.module_from_spec(s); s.loader.exec_module(m)", str(root)],
+                cwd=root, capture_output=True, text=True, check=False)
+            self.assertEqual(imported.returncode, 0, imported.stderr)
+
+            (root / "publisher-first-activation.py").unlink()
+            with self.assertRaisesRegex(RuntimeError, "PROJECTION_RELEASE_DEPENDENCY_MISSING"):
+                r.verify_release_bundle(root, release)
+            missing_import = subprocess.run(
+                [sys.executable, "-B", "-c", "import importlib.util,sys; p=sys.argv[1]; s=importlib.util.spec_from_file_location('owner_bundle_missing_test',p+'/projection-owner-activation.py'); m=importlib.util.module_from_spec(s); s.loader.exec_module(m)", str(root)],
+                cwd=root, capture_output=True, text=True, check=False)
+            self.assertNotEqual(missing_import.returncode, 0)
+
+    def test_owner_activation_bundle_rejects_mixed_module_versions(self):
+        scripts = pathlib.Path(__file__).parent
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            for name in r.ACTIVATION_FILES:
+                (root / name).write_bytes((scripts / name).read_bytes())
+            (root / r.FILES_MANIFEST).write_text("\n".join(r.ACTIVATION_FILES) + "\n", encoding="utf-8")
+            release = {"schemaVersion": 1, "sourceCommit": "a" * 40,
+                       "files": [{"file": name, "sha256": hashlib.sha256((root / name).read_bytes()).hexdigest()} for name in r.ACTIVATION_FILES]}
+            (root / "publisher-first-activation.py").write_bytes(b"# different release\n")
+            with self.assertRaisesRegex(RuntimeError, "PROJECTION_RELEASE_VERSION_MISMATCH"):
+                r.verify_release_bundle(root, release)
+
     def test_recovery_does_not_release_on_ambiguous_request(self):
         journal = {"pending_request": {"key": "existing"}}
         with patch.object(r.host, "root_lock"), patch.object(r.host, "read_regular", return_value=json.dumps(journal).encode()), patch.object(r.d, "api") as api:
