@@ -121,7 +121,7 @@ const token=process.env.WORKFLOW_COORDINATOR_ADMIN_TOKEN;
 const owner=process.env.COORDINATOR_PUBLISHER_OWNER_UID||process.env.COORDINATOR_FIREBASE_OWNER_UID;
 const sha=/^[a-f0-9]{64}$/;
 if(!token||token.length<32||!owner||!id||!material)process.exit(2);
-fetch('http://127.0.0.1:8080/api/v1/admin/publications/'+encodeURIComponent(id),{headers:{'x-coordinator-admin-token':token},redirect:'error',signal:AbortSignal.timeout(10000)})
+fetch('http://127.0.0.1:8090/api/v1/admin/publications/'+encodeURIComponent(id),{headers:{'x-coordinator-admin-token':token},redirect:'error',signal:AbortSignal.timeout(10000)})
 .then(async response=>{if(!response.ok)process.exit(3);const body=await response.json();const p=body.publication,r=p?.receipt,x=r?.result,rb=x?.readback,cp=r?.content_projection;
 if(!p||p.publication_id!==id||p.state!=='COMPLETED'||!r||r.schema_version!==1||r.source!=='coordinator-external-publisher'||
  r.publication_id!==id||r.publication_generation!==p.publication_generation||r.manifest_hash!==p.manifest_hash||

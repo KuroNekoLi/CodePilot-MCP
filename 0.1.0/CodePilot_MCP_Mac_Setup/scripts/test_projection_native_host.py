@@ -1,6 +1,7 @@
 """Host-free native adapter tests; no Docker operations on a real deployment."""
 import contextlib
 import importlib.util
+import json
 import os
 import pathlib
 import shutil
@@ -220,6 +221,58 @@ class IdentityResolutionFixture(unittest.TestCase):
                 with self.assertRaises(subprocess.CalledProcessError):
                     n.verify_identity()
 
+
+
+class PromotionReceiptFixture(unittest.TestCase):
+    def test_receipt_probe_uses_coordinator_service_port_and_fails_closed(self):
+        node = shutil.which("node")
+        if not node:
+            if os.environ.get("GITHUB_ACTIONS") == "true": self.fail("Node required in CI")
+            self.skipTest("Node unavailable")
+        publication, material = "fixture-publication", "bbc_fixture"
+        digest = "a" * 64
+        receipt = {"schema_version": 1, "source": "coordinator-external-publisher",
+                   "publication_id": publication, "publication_generation": 1,
+                   "manifest_hash": digest, "quality_receipt_id": "fixture-quality",
+                   "verified_at": "2026-01-01T00:00:00Z",
+                   "result": {"firebase_sync_status": "VERIFIED", "owner_uid": "fixture-owner",
+                              "material_id": material, "readback": {k: digest for k in
+                                  ("media", "subtitle", "reviewed_learning_content", "learning_content")}},
+                   "content_projection": {"schema_version": 1, "scope": "private",
+                       "materialId": material, "publicationId": publication, "publicationGeneration": 1,
+                       "executionAttempt": 1, "releaseId": "fixture-release", "manifestSha256": digest,
+                       "generation": 1, "pageCount": 1}}
+        body = {"publication": {"publication_id": publication, "state": "COMPLETED",
+                "publication_generation": 1, "execution_attempt": 1, "manifest_hash": digest,
+                "receipt": receipt}}
+        env = dict(os.environ, WORKFLOW_COORDINATOR_ADMIN_TOKEN="fixture-" + "x" * 32,
+                   COORDINATOR_PUBLISHER_OWNER_UID="fixture-owner")
+
+        def run(*args, timeout):
+            self.assertEqual(args[:5], ("docker", "exec", n.d.CONTAINER, "node", "-e"))
+            self.assertEqual(args[6:], (publication, material))
+            # Execute the real probe against a synthetic response, checking the service port
+            # and header forwarding without a network request or production credential.
+            prefix = (
+                "global.fetch=async (url,options)=>{"
+                "if(url!=='http://127.0.0.1:8090/api/v1/admin/publications/fixture-publication'"
+                "||options.redirect!=='error'"
+                "||options.headers['x-coordinator-admin-token']!==process.env.WORKFLOW_COORDINATOR_ADMIN_TOKEN)"
+                "throw Error('unexpected endpoint');"
+                "return {ok:true,json:async()=>(" + json.dumps(body) + ")};};"
+            )
+            return subprocess.check_output([node, "-e", prefix + args[5], *args[6:]],
+                                           text=True, env=env, timeout=timeout).strip()
+
+        with patch.object(n.d, "run", run):
+            accepted = n.verify_canary_acceptance(publication, material)
+            self.assertEqual(accepted["publication_id"], publication)
+            self.assertEqual(accepted["material_id"], material)
+            self.assertRegex(accepted["acceptance_sha256"], r"^[a-f0-9]{64}$")
+            receipt["content_projection"]["pageCount"] = 0
+            with self.assertRaises(subprocess.CalledProcessError) as ctx:
+                n.verify_canary_acceptance(publication, material)
+            self.assertEqual(ctx.exception.returncode, 4)
 
 class ComposeFixture(unittest.TestCase):
     def test_real_compose_render_only(self):
