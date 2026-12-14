@@ -87,8 +87,15 @@ Any unresolved issue requires correction or REVIEW_REQUIRED; never fill rows
 with generic success labels. Pass candidate_sha256 and review_sha256 to
 yt_completion_start, then poll yt_completion_status.
 
-SUBTITLE_REVIEW still uses the original compare/freeze procedure and quality
-policy. Do not shortcut it using the translation review.
+SUBTITLE_REVIEW uses the exact path-aware compare/freeze procedure. Read
+yt_task_get.job.subtitle_decision_contract when available. In the decision JSON
+coverage object use complete_source_caption_with_sampled_audio: true only for
+the accepted PUBLISHER path with verified publisher comparison and audio sample
+evidence; use full_audio_comparison: true only for an ASR path with full audio
+comparison. Both paths require boundaries_and_gaps_reviewed,
+english_context_reviewed, traditional_chinese_context_reviewed and exact
+evidence hashes. Never claim full audio coverage from samples or replace
+semantic review with a field change. Do not shortcut freeze using translation review.
 
 At LEARNING_CONTENT_GENERATION use the distributed Kit prepare/assemble workflow,
 review the exact assembled document and register learning_content_candidate with
@@ -158,7 +165,14 @@ when review is complete, then poll yt_asr_complete_status. Do not fabricate cove
 
 For corrections, use the shared `quality-v3` `correct` operation with an
 evidence-bound `bbc-transcript-corrections-v1` file; never edit the original
-candidate. Re-read the newly registered candidate, rebuild every review row
+candidate. Register transcript_correction with dependency_hash equal to the
+original ASR candidate SHA (the Gateway derives and validates it). For a
+previously corrected job with a missing dependency, replay the identical
+registered correction SHA using correct; the server must reproduce the exact
+revised artifact before repairing only the missing dependency. Re-read the
+artifact list and confirm the dependency before completion. A different
+correction on an already corrected candidate is not supported by v1; collect
+all material edits in the original correction, and hold if more are needed. Re-read the newly registered candidate, rebuild every review row
 against its exact segment hashes, and run `quality-v3` `revalidate` with that
 review file, or use the shared `yt_asr_complete_start` validator on the registered review.
 The Coordinator will reject TRANSCRIPTION advance until the corrected candidate

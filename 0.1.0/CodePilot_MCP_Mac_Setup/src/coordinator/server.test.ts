@@ -10,6 +10,7 @@ import test from "node:test";
 import { createCoordinatorServer, selectPublicationArtifactByRole } from "./server.js";
 import { coordinatorPublicationManifestHash } from "./server.js";
 import { hashCanonical, openCoordinatorDatabase, registerWorkflow, issueWorker, createJobs, claimNextJob, claimPublication, registerArtifact, submitQualityReceipt, listJobArtifacts } from "./store.js";
+import { applyTranscriptCorrections } from "../workflows/bbc-transcript-correction.js";
 import { uploadArtifactRemote, downloadArtifactRemote, BBC_COORDINATOR_WORKFLOW } from "./bbc-client.js";
 
 const ADMIN="a".repeat(48);
@@ -638,4 +639,49 @@ test("V3 prepare HTTP assembles quality receipt from stored evidence and exposes
 
     // Unrecognized OS errors must not leak filesystem paths to the worker.
   }finally{await new Promise<void>(resolve=>server.close(()=>resolve()));await rm(root,{recursive:true,force:true,maxRetries:5,retryDelay:100});}
+});
+
+test("P0.2 HTTP correction registration derives missing dependency and repairs legacy NULL only after exact replay",async()=>{
+  const f=await fixture();
+  const db=openCoordinatorDatabase(join(f.root,"db","state.sqlite3"));
+  const now=Date.now(), workerId="p02-worker", credential="k".repeat(48), media="a".repeat(64);
+  const hash=(b:Buffer)=>createHash("sha256").update(b).digest("hex");
+  const original={schema:"bbc-full-asr-summary-v3",media_sha256:media,duration_ms:1000,windows:[],segments:[{start_ms:100,end_ms:300,text:"Incorrect"}],decoded_coverage:"full",limitations:"fixture"};
+  const originalBytes=Buffer.from(JSON.stringify(original)), originalSha=hash(originalBytes);
+  const correction={schema:"bbc-transcript-corrections-v1",media_sha256:media,original_artifact_sha256:originalSha,corrections:[{segment_id:"segment:0",original_text:"Incorrect",corrected_text:"Correct",reason:"Fixture demonstrates verified correction evidence.",evidence:[{type:"other",reference:"synthetic fixture",observation:"The synthetic source confirms the corrected text."}]}]};
+  const correctionBytes=Buffer.from(JSON.stringify(correction)),correctionSha=hash(correctionBytes);
+  const revisedBytes=Buffer.from(JSON.stringify(applyTranscriptCorrections(original,correction,originalSha))),revisedSha=hash(revisedBytes);
+  const checkpoint={quality_pipeline_version:3,hashes:{media},v3_transcript_path:"ASR",v3_full_asr:{sha256:originalSha,media_sha256:media,decoded_coverage:"full"}};
+  try{
+    registerWorkflow(db,BBC_COORDINATOR_WORKFLOW,now);
+    issueWorker(db,{worker_id:workerId,device_id:"p02-device",runtime_id:"codepilot",session_id:"p02-session",instance_id:"p02-instance",platform:"win32",capabilities:["bbc.pipeline"]},now,credential);
+    const job=createJobs(db,BBC_COORDINATOR_WORKFLOW.workflow_id,[{job_key:"P02Test0001",title:"Synthetic correction replay",stage:"TRANSCRIPTION",checkpoint}],now).jobs[0]!;
+    const claimed=claimNextJob(db,workerId,BBC_COORDINATOR_WORKFLOW.workflow_id,120000,now)!;
+    assert.equal(claimed.job_id,job.job_id);
+    const lease={worker_id:workerId,fencing_token:claimed.fencing_token};
+    const save=(b:Buffer,sha:string)=>{const dir=join(f.root,"artifacts",sha.slice(0,2));mkdirSync(dir,{recursive:true});writeFileSync(join(dir,sha),b);};
+    save(originalBytes,originalSha);save(correctionBytes,correctionSha);save(revisedBytes,revisedSha);
+    for(const [sha,b] of [[originalSha,originalBytes],[revisedSha,revisedBytes]] as const)registerArtifact(db,job.job_id,lease,{sha256:sha,size_bytes:b.length,artifact_type:"asr_candidate",dependency_hash:media,storage_key:sha.slice(0,2)+"/"+sha},now+1);
+    const register=(dependency?:string,fence=claimed.fencing_token)=>json(f.base,"/api/v1/jobs/"+job.job_id+"/artifacts",worker(credential,"POST",{fencing_token:fence,sha256:correctionSha,size_bytes:correctionBytes.length,artifact_type:"transcript_correction",...(dependency?{dependency_hash:dependency}:{})},{"x-bbc-agent-slot":"1"}));
+    const rejected=await register("b".repeat(64));assert.ok(rejected.response.status>=400,JSON.stringify(rejected.body));
+    const fresh=await register();assert.equal(fresh.response.status,201,JSON.stringify(fresh.body));assert.equal(fresh.body.created,true);
+    const ref=()=>db.prepare("SELECT dependency_hash,schema_version FROM coordinator_artifact_refs WHERE job_id=? AND artifact_type='transcript_correction' AND sha256=?").get(job.job_id,correctionSha) as {dependency_hash:string|null;schema_version:string|null};
+    assert.deepEqual(ref(),{dependency_hash:originalSha,schema_version:"bbc-transcript-corrections-v1"});
+    // Reproduce pre-fix persisted state in the isolated test database only.
+    const saved={...checkpoint,v3_original_asr_candidate:{sha256:originalSha},v3_transcript_correction:{sha256:correctionSha,original_sha256:originalSha,revised_sha256:revisedSha},v3_full_asr:{...checkpoint.v3_full_asr,sha256:revisedSha}};
+    db.prepare("UPDATE coordinator_jobs SET checkpoint_json=? WHERE job_id=?").run(JSON.stringify(saved),job.job_id);
+    db.prepare("UPDATE coordinator_artifact_refs SET dependency_hash=NULL,schema_version=NULL WHERE job_id=? AND artifact_type='transcript_correction'").run(job.job_id);
+    assert.equal(ref().dependency_hash,null);
+    const wrong=await register(revisedSha);assert.ok(wrong.response.status>=400);assert.equal(ref().dependency_hash,null);
+    const stale=await register(originalSha,claimed.fencing_token+1);assert.ok(stale.response.status>=400);assert.equal(ref().dependency_hash,null);
+    db.prepare("UPDATE coordinator_jobs SET checkpoint_json=? WHERE job_id=?").run(JSON.stringify({...saved,v3_full_asr:{...saved.v3_full_asr,sha256:"c".repeat(64)},v3_transcript_correction:{...saved.v3_transcript_correction,revised_sha256:"c".repeat(64)}}),job.job_id);
+    const badReplay=await register();assert.ok(badReplay.response.status>=400);assert.equal(ref().dependency_hash,null);
+    db.prepare("UPDATE coordinator_jobs SET checkpoint_json=? WHERE job_id=?").run(JSON.stringify(saved),job.job_id);
+    const repaired=await register();assert.equal(repaired.response.status,201,JSON.stringify(repaired.body));assert.equal(repaired.body.repaired,true);
+    assert.deepEqual(ref(),{dependency_hash:originalSha,schema_version:"bbc-transcript-corrections-v1"});
+    const retry=await register();assert.equal(retry.response.status,201,JSON.stringify(retry.body));assert.equal(retry.body.created,false);assert.equal(retry.body.repaired,undefined);
+    const events=db.prepare("SELECT COUNT(*) AS count FROM coordinator_events WHERE job_id=? AND event_type='ARTIFACT_DEPENDENCY_REPAIRED'").get(job.job_id) as {count:number};assert.equal(events.count,1);
+    db.prepare("UPDATE coordinator_artifact_refs SET dependency_hash=? WHERE job_id=? AND artifact_type='transcript_correction'").run("d".repeat(64),job.job_id);
+    const conflict=await register();assert.ok(conflict.response.status>=400);assert.equal(ref().dependency_hash,"d".repeat(64));
+  }finally{db.close();await f.close();}
 });

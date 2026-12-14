@@ -92,11 +92,26 @@ function summary(job:RecordData){
   const keys=["job_id","job_key","title","stage","status","source_channel_id","published_at","caption_source_state","lease_until_ms"];
   return Object.fromEntries(keys.filter(key=>Object.hasOwn(job,key)).map(key=>[key,job[key]]));
 }
+export function correctionRegistrationDependency(job:RecordData,artifactSha:string,supplied?:string){
+  const cp=job.checkpoint as RecordData|undefined;
+  const current=cp?.v3_full_asr as RecordData|undefined;
+  const correction=cp?.v3_transcript_correction as RecordData|undefined;
+  const expected=correction?.sha256===artifactSha?correction.original_sha256:current?.sha256;
+  if(job.stage!=="TRANSCRIPTION"||cp?.v3_transcript_path!=="ASR"||typeof expected!=="string"||!digest.safeParse(expected).success||(supplied!==undefined&&supplied!==expected))
+    throw new CoordinatorError("MUSE_CORRECTION_DEPENDENCY_MISMATCH");
+  return expected;
+}
+export function subtitleDecisionContract(job:RecordData){
+  const cp=job.checkpoint as RecordData|undefined;
+  if(job.stage!=="SUBTITLE_REVIEW"||!["ASR","PUBLISHER"].includes(String(cp?.v3_transcript_path)))return undefined;
+  const publisher=cp?.v3_transcript_path==="PUBLISHER";
+  return {transcript_path:cp?.v3_transcript_path,required_coverage_fields:[publisher?"complete_source_caption_with_sampled_audio":"full_audio_comparison","boundaries_and_gaps_reviewed","english_context_reviewed","traditional_chinese_context_reviewed"],comparison_artifact_type:publisher?"v3_publisher_comparison":"v3_full_comparison",instructions:"Set a required coverage field true only after reviewing actual matching evidence. Publisher sampled audio is not full audio comparison."};
+}
 function leaseResult(data:RecordData,workerId:string){
   if(data.job===null)return {job:null};
   const job=data.job as RecordData|undefined;
   if(!job||job.lease_owner!==workerId)throw new CoordinatorError("MUSE_LEASE_OWNER_INVALID");
-  return {job:{...summary(job),agent_slot:job.agent_slot,fencing_token:job.fencing_token,checkpoint:job.checkpoint,...(Object.hasOwn(job,"recovery_status")?{recovery_status:job.recovery_status}:{})}};
+  return {job:{...summary(job),agent_slot:job.agent_slot,fencing_token:job.fencing_token,checkpoint:job.checkpoint,...(subtitleDecisionContract(job)?{subtitle_decision_contract:subtitleDecisionContract(job)}:{}),...(Object.hasOwn(job,"recovery_status")?{recovery_status:job.recovery_status}:{})}};
 }
 async function verifyWorker(o:MuseGatewayOptions,requirePolicy=false){
     const data=await upstream(o,"GET","/workers/"+encodeURIComponent(o.workerId));
@@ -205,7 +220,8 @@ function createMcp(o:MuseGatewayOptions,bundle:SkillBundle|undefined,execution:E
       await verifyWorker(o,true);
       const job=await activeJob(o,a);
       if(!((!(o.localRuntime&&job.stage==="DOWNLOAD")&&candidateTypes[String(job.stage)]?.includes(a.artifact_type))||job.stage==="TRANSCRIPTION"&&a.artifact_type==="muse_asr_review"))throw new CoordinatorError("MUSE_ARTIFACT_TYPE_NOT_ALLOWED");
-      return upstream(o,"POST",jobPath(a.job_id)+"/artifacts",{slot:a.agent_slot,body:{fencing_token:a.fencing_token,sha256:a.sha256,size_bytes:a.size_bytes,artifact_type:a.artifact_type,...(a.dependency_hash?{dependency_hash:a.dependency_hash}:{})}});
+      const dependency=a.artifact_type==="transcript_correction"?correctionRegistrationDependency(job,a.sha256,a.dependency_hash):a.dependency_hash;
+      return upstream(o,"POST",jobPath(a.job_id)+"/artifacts",{slot:a.agent_slot,body:{fencing_token:a.fencing_token,sha256:a.sha256,size_bytes:a.size_bytes,artifact_type:a.artifact_type,...(dependency?{dependency_hash:dependency}:{})}});
     }));
   }
   if(o.enableLeaseWrites&&o.enablePipelineTools&&(o.enableExecution||o.semanticOnly)){

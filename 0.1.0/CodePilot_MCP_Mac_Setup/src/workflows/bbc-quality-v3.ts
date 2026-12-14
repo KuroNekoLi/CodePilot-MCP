@@ -1,3 +1,5 @@
+import { applyTranscriptCorrections } from "./bbc-transcript-correction.js";
+export { applyTranscriptCorrections } from "./bbc-transcript-correction.js";
 import { YOUTUBE_CHANNELS } from "../coordinator/bbc-retention.js";
 import { createHash, randomUUID } from "node:crypto";
 import { createReadStream, existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync, rmSync } from "node:fs";
@@ -18,22 +20,6 @@ function readJson(path:string){if(lstatSync(path).size>64*1024*1024)throw Error(
 export type V3Operation = "preflight"|"captions"|"full-window"|"full-summary"|"targeted"|"correct"|"revalidate"|"compare"|"freeze"|"final-preflight"|"rewind"|"publisher-plan"|"publisher-sample"|"publisher-accept"|"publisher-fallback"|"source-probe";
 export type V3Input = {op:V3Operation;jobId:string;fence:number;requestId?:string;mediaPath?:string;subtitlePath?:string;learningPath?:string;decisionPath?:string;correctionPath?:string;windowIndex?:number;language?:string;issueId?:string;severity?:string;startMs?:number;endMs?:number;priorAttempts?:number};
 
-/** Apply evidence-bound edits to a copy; the source ASR artifact remains immutable. */
-export function applyTranscriptCorrections(candidate:Record<string,any>,corrections:Record<string,any>,candidateSha:string){
-  requireHash(candidateSha);
-  if(candidate.schema!=="bbc-full-asr-summary-v3"||!Array.isArray(candidate.segments)||!candidate.segments.length||candidate.decoded_coverage!=="full"||!HASH.test(String(candidate.media_sha256)))throw Error("BBC_ASR_CANDIDATE_INVALID");
-  if(corrections.schema!=="bbc-transcript-corrections-v1"||corrections.original_artifact_sha256!==candidateSha||corrections.media_sha256!==candidate.media_sha256||!Array.isArray(corrections.corrections)||!corrections.corrections.length)throw Error("BBC_ASR_CORRECTION_DEPENDENCY_MISMATCH");
-  const seen=new Set<number>(),rows=corrections.corrections as Array<Record<string,any>>;
-  const segments=candidate.segments.map((raw:unknown,index:number)=>({...obj(raw)}));
-  for(const row of rows){
-    const id=String(row.segment_id??""),i=/^segment:(0|[1-9]\d*)$/.test(id)?Number(id.slice(8)):NaN,original=segments[i];
-    if(!Number.isSafeInteger(i)||i<0||!original||seen.has(i)||row.original_text!==original.text||typeof row.corrected_text!=="string"||!row.corrected_text.trim()||row.corrected_text.length>2000||row.corrected_text===original.text||typeof row.reason!=="string"||row.reason.trim().length<12||row.reason.length>2000||!Array.isArray(row.evidence)||!row.evidence.length)throw Error("BBC_ASR_CORRECTION_ROW_INVALID");
-    seen.add(i);
-    for(const e0 of row.evidence){const e=obj(e0);if(!["official_caption","video_title","proper_noun","original_audio","other"].includes(e.type)||typeof e.reference!=="string"||!e.reference.trim()||e.reference.length>1000||typeof e.observation!=="string"||e.observation.trim().length<8||e.observation.length>2000)throw Error("BBC_ASR_CORRECTION_EVIDENCE_INVALID");}
-    segments[i]={...original,text:row.corrected_text};
-  }
-  return {schema:"bbc-full-asr-corrected-v1",media_sha256:candidate.media_sha256,duration_ms:candidate.duration_ms,windows:candidate.windows,segments,decoded_coverage:"full",limitations:candidate.limitations,original_artifact_sha256:candidateSha,corrections};
-}
 
 export function routeV3Target(input:{severity:unknown;priorAttempts:number;usedMethods:string[];availableMethods:string[]}){
   if(!["P0","P1"].includes(String(input.severity)))return {method:null,reason:"NON_MATERIAL_OR_UNKNOWN_IMPACT"};
@@ -295,8 +281,15 @@ async function runV3Operation(config:RemoteConfig,input:V3Input){
     }
     if(op==="correct"){
       const current=obj(cp.v3_full_asr),correctionFile=await checked(input.correctionPath),savedCorrection=obj(cp.v3_transcript_correction);
-      if(savedCorrection.sha256===correctionFile.sha&&savedCorrection.revised_sha256===current.sha256&&registered(correctionFile.sha,"transcript_correction")&&registered(String(current.sha256),"asr_candidate"))
+      if(savedCorrection.sha256===correctionFile.sha&&savedCorrection.revised_sha256===current.sha256&&registered(correctionFile.sha,"transcript_correction")&&registered(String(current.sha256),"asr_candidate")){
+        const originalSha=requireHash(savedCorrection.original_sha256);
+        const original=readJson(await getPath(originalSha)),corrections=readJson(correctionFile.p);
+        const revised=applyTranscriptCorrections(original,corrections,originalSha);
+        if(createHash("sha256").update(JSON.stringify(revised)).digest("hex")!==current.sha256)throw Error("BBC_ASR_CORRECTION_REPLAY_MISMATCH");
+        // Replay registration on the server: missing historical dependency is repaired only after exact byte validation there.
+        await record("transcript_correction",correctionFile.p,originalSha,"bbc-transcript-corrections-v1");
         return {status:"CORRECTED_REQUIRES_REVIEW",reused:true,original_artifact_sha256:savedCorrection.original_sha256,correction_artifact_sha256:correctionFile.sha,transcript_artifact_sha256:current.sha256,corrections:savedCorrection.correction_count,segments:savedCorrection.segment_count};
+      }
       const originalSha=requireHash(current.sha256);
       if(cp.v3_transcript_path!=="ASR"||current.media_sha256!==mediaHash||current.decoded_coverage!=="full"||!registered(originalSha,"asr_candidate"))throw Error("BBC_ASR_CANDIDATE_REQUIRED");
       const original=readJson(await getPath(originalSha)),corrections=readJson(correctionFile.p);
