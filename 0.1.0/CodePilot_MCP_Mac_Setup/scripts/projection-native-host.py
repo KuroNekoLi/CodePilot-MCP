@@ -106,8 +106,11 @@ def config_ready(config):
 
 def verify_identity():
     # Existing Publisher identity validator; never return credential values.
-    code = """const {cert}=require('/opt/elp-private-projection/node_modules/firebase-admin/app'); const {validatePublisherIdentity}=require('/opt/elp-private-projection/content-publisher-projection-runtime.cjs'); try { validatePublisherIdentity(cert(process.env.PUBLISHER_FIREBASE_SERVICE_ACCOUNT_FILE),process.env.PUBLISHER_FIREBASE_PROJECT); console.log('PASS'); } catch { process.exit(1); }"""
-    require(d.run("docker", "exec", PUB, "node", "-e", code, timeout=15) == "PASS", "PROJECTION_IDENTITY_UNVERIFIED")
+    # Resolve package exports relative to the deployed runtime, not via an
+    # absolute node_modules subpath (which bypasses Node package exports).
+    code = """const runtime=process.argv[1]; const runtimeRequire=require('node:module').createRequire(runtime); try { const {cert}=runtimeRequire('firebase-admin/app'); const {validatePublisherIdentity}=runtimeRequire(runtime); validatePublisherIdentity(cert(process.env.PUBLISHER_FIREBASE_SERVICE_ACCOUNT_FILE),process.env.PUBLISHER_FIREBASE_PROJECT); console.log('PASS'); } catch { process.exit(1); }"""
+    require(d.run("docker", "exec", PUB, "node", "-e", code,
+                  "/opt/elp-private-projection/content-publisher-projection-runtime.cjs", timeout=15) == "PASS", "PROJECTION_IDENTITY_UNVERIFIED")
 
 
 def verify_canary_acceptance(publication_id, material_id):

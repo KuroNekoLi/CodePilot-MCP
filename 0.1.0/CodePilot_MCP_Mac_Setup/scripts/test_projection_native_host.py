@@ -166,6 +166,40 @@ class HostTest(unittest.TestCase):
         self.assertEqual(self.recreates, 1)
 
 
+class IdentityResolutionFixture(unittest.TestCase):
+    def test_identity_probe_uses_package_exports_and_fails_closed(self):
+        node = shutil.which("node")
+        if not node:
+            if os.environ.get("GITHUB_ACTIONS") == "true": self.fail("Node required in CI")
+            self.skipTest("Node unavailable")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            package = root / "node_modules" / "firebase-admin"
+            (package / "lib").mkdir(parents=True)
+            (package / "package.json").write_text('{"exports":{"./app":"./lib/app.js"}}', encoding="utf-8")
+            (package / "lib" / "app.js").write_text(
+                "exports.cert=(file)=>({file,projectId:'fixture-project'});", encoding="utf-8")
+            runtime = root / "content-publisher-projection-runtime.cjs"
+            runtime.write_text(
+                "exports.validatePublisherIdentity=(credential,project)=>{"
+                "if(credential.file!=='fixture-account'||credential.projectId!==project)throw Error('mismatch');"
+                "};", encoding="utf-8")
+            env = dict(os.environ, PUBLISHER_FIREBASE_SERVICE_ACCOUNT_FILE="fixture-account",
+                       PUBLISHER_FIREBASE_PROJECT="fixture-project")
+
+            def run(*args, timeout):
+                self.assertEqual(args[:5], ("docker", "exec", n.PUB, "node", "-e"))
+                self.assertEqual(args[6], "/opt/elp-private-projection/content-publisher-projection-runtime.cjs")
+                return subprocess.check_output([node, "-e", args[5], str(runtime)],
+                                               text=True, env=env, timeout=timeout).strip()
+
+            with patch.object(n.d, "run", run):
+                n.verify_identity()
+                env["PUBLISHER_FIREBASE_PROJECT"] = "foreign-project"
+                with self.assertRaises(subprocess.CalledProcessError):
+                    n.verify_identity()
+
+
 class ComposeFixture(unittest.TestCase):
     def test_real_compose_render_only(self):
         # Compose config does not require a running Docker daemon or images.
