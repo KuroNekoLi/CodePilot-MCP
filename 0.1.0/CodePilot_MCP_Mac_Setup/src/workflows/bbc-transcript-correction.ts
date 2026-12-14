@@ -18,4 +18,3 @@ export function applyTranscriptCorrections(candidate:Record<string,any>,correcti
   }
   return {schema:"bbc-full-asr-corrected-v1",media_sha256:candidate.media_sha256,duration_ms:candidate.duration_ms,windows:candidate.windows,segments,decoded_coverage:"full",limitations:candidate.limitations,original_artifact_sha256:candidateSha,corrections};
 }
-
