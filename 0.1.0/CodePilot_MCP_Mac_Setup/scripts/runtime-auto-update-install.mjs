@@ -8,6 +8,7 @@ import {platformPaths,loadConfig,findTunnel,mcpCommand,run} from './codepilot.mj
 import {releaseTargetMatches} from './release-lifecycle.mjs';
 import {ownerAdminRequest} from './worker-native-deployment.mjs';
 import {fetchApproval,readAutoPin,readAutoConfig,assertNoRecovery,releaseRoot,ensureRoot} from './runtime-auto-update.mjs';
+import {resolveVersionedSupervisor} from './runtime-supervisor-bootstrap.mjs';
 
 export const MAC_LABEL='com.codepilot.runtime-auto-v2';
 export const WINDOWS_TASK='CodePilotMCP-AutoRuntimeV2';
@@ -117,12 +118,17 @@ async function repairWindows({dir,root,script,launcher,schedule,pin,request,allo
 
 // Migrate the already installed silent V2 task in-place, with an exact owner
 // identity and action match. The stable scheduled filename does not change.
-async function migrateWindowsV3({dir,root,script,launcher,schedule,pin,request}){
+async function migrateWindowsV3({dir,root,script,launcher,schedule,pin,request,verifyRelease,verifyActiveTarget,approved,recovery=false}){
  const sid=ps('[System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value');
  const host=join(process.env.SystemRoot||process.env.WINDIR||'C:/Windows','System32','wscript.exe');
  const node=process.execPath,args='//B //NoLogo "'+launcher+'" "'+node+'" "'+script+'"';
  const task=' -TaskName '+psLiteral(WINDOWS_TASK)+' -TaskPath "\\"';
  const source=join(root,'scripts','runtime-supervisor-bootstrap.mjs');
+ const validateExisting=(task,disabled=false)=>{
+  const expected={sid,executable:host,args,disabled};
+  if(task.triggers?.length===2||recovery)return validateV3Task(task,expected);
+  return validateRepairTask(task,expected);
+ };
  const exportXml=()=>Buffer.concat([Buffer.from([255,254]),Buffer.from(ps('Export-ScheduledTask'+task),'utf16le')]);
  const plan=windowsSchedule(node,script,sid,new Date(Date.now()+120000).toISOString(),host,launcher);
  for(const p of [script,launcher,schedule,source]){
@@ -131,7 +137,8 @@ async function migrateWindowsV3({dir,root,script,launcher,schedule,pin,request})
  }
  if(!readFileSync(join(root,'scripts','runtime-auto-update.mjs'),'utf8').includes('export const SUPERVISOR_BOOTSTRAP_PROTOCOL=1;'))throw Error('AUTO_UPDATE_SUPERVISOR_PROTOCOL_UNSUPPORTED');
  if(readFileSync(launcher,'utf8')!==readFileSync(join(root,'scripts','runtime-auto-update-launcher.vbs'),'utf8'))throw Error('AUTO_UPDATE_EXISTING_INSTALL_REVIEW_REQUIRED');
- validateRepairTask(taskInfo(),{sid,executable:host,args});
+ validateExisting(taskInfo());
+ verifyRelease();verifyActiveTarget();
  assertNoUpdaterProcesses();assertNoRecovery(dir);
  if(existsSync(join(dir,'automatic-runtime-update.lock')))throw Error('AUTO_UPDATE_SUPERVISOR_ALREADY_ACTIVE');
  const backup=join(dir,'supervisor-v3-migration-'+randomUUID());
@@ -145,12 +152,13 @@ async function migrateWindowsV3({dir,root,script,launcher,schedule,pin,request})
  const replace=(from,to)=>{const temp=to+'.'+randomUUID();copyFileSync(from,temp,constants.COPYFILE_EXCL);renameSync(temp,to);};
  try{
   ps('Disable-ScheduledTask'+task+' | Out-Null');disabled=true;
-  validateRepairTask(taskInfo(),{sid,executable:host,args,disabled:true});
+  validateExisting(taskInfo(),true);
   assertNoUpdaterProcesses();assertNoRecovery(dir);
   if(existsSync(join(dir,'automatic-runtime-update.lock')))throw Error('AUTO_UPDATE_SUPERVISOR_ALREADY_ACTIVE');
   const central=await request({method:'GET',path:'/api/v2/maintenance/status'});
-  if(central?.maintenance_protocol!==2||central.global?.admission!=='OPEN'||fetchApproval()!==pin.commit||readAutoPin(dir).commit!==pin.commit)throw Error('AUTO_UPDATE_CUTOVER_INCOMPLETE');
-  validateRepairTask(taskInfo(),{sid,executable:host,args,disabled:true});
+  if(central?.maintenance_protocol!==2||central.global?.admission!=='OPEN'||(recovery&&central.central_leases?.drained!==true))throw Error('AUTO_UPDATE_CUTOVER_INCOMPLETE');
+  verifyRelease();verifyActiveTarget();
+  validateExisting(taskInfo(),true);
   assertNoUpdaterProcesses();assertNoRecovery(dir);
   if(existsSync(join(dir,'automatic-runtime-update.lock')))throw Error('AUTO_UPDATE_SUPERVISOR_ALREADY_ACTIVE');
   changed=true;
@@ -164,7 +172,7 @@ async function migrateWindowsV3({dir,root,script,launcher,schedule,pin,request})
   // A login/interval trigger may already have started the new task.
   validateV3Task(taskInfo(),{sid,executable:host,args,allowRunning:true});
   const temp=schedule+'.'+randomUUID();writeFileSync(temp,exportXml(),{flag:'wx'});renameSync(temp,schedule);
-  console.log(JSON.stringify({state:'MIGRATED_V3',revision:pin.commit,interval_seconds:60,backup}));
+  console.log(JSON.stringify({state:recovery?'BOOTSTRAP_RECOVERED':'MIGRATED_V3',revision:pin.commit,approved_revision:approved,interval_seconds:60,backup}));
  }catch(e){
   if(changed){
    // Do not restore files beneath an executing supervisor.
@@ -190,16 +198,35 @@ export function validateV3Task(task,{sid,executable,args,disabled=false,allowRun
 async function main(){
  if(!['win32','darwin'].includes(process.platform)||!process.stdin.isTTY||!process.stdout.isTTY)throw Error('AUTO_UPDATE_REQUIRES_INDEPENDENT_OWNER_TERMINAL');
  const args=process.argv.slice(2);
- const migrate=process.platform==='win32'&&args.length===1&&args[0]==='--migrate-windows-v3';
+ const recovery=process.platform==='win32'&&args.length===1&&args[0]==='--recover-windows-bootstrap';
+ const migrate=process.platform==='win32'&&args.length===1&&(args[0]==='--migrate-windows-v3'||recovery);
  const repair=process.platform==='win32'&&args[0]==='--repair-windows'&&(args.length===1||args.length===2&&args[1]==='--recover-legacy-lock');
  if(!repair&&!migrate&&(args.length!==5||args[0]!=='--install'||args[1]!=='--ssh-target'||args[3]!=='--ssh-identity'||!(/^[a-z_][a-z0-9_-]*@[A-Za-z0-9][A-Za-z0-9.-]*$/).test(args[2])||!isAbsolute(args[4])||!existsSync(args[4])))throw Error('AUTO_UPDATE_INSTALL_ARGUMENTS_INVALID');
  const paths=platformPaths(),dir=paths.configDir,pin=readAutoPin(dir),root=realpathSync(fileURLToPath(new URL('..',import.meta.url)));
- ensureRoot(root,pin.commit);
- if(fetchApproval()!==pin.commit)throw Error('AUTO_UPDATE_CURRENT_RELEASE_NOT_APPROVED');
+ const approved=fetchApproval();
+ const currentRoot=recovery?releaseRoot(pin.commit):root;
+ const verifyRelease=()=>{
+  if(fetchApproval()!==approved||readAutoPin(dir).commit!==pin.commit)throw Error('AUTO_UPDATE_APPROVAL_CHANGED');
+  ensureRoot(root,recovery?approved:pin.commit);
+  if(!recovery){if(approved!==pin.commit)throw Error('AUTO_UPDATE_CURRENT_RELEASE_NOT_APPROVED');return;}
+  // Explicit owner recovery only: validate the current pinned installation and the exact approved successor.
+  const selected=resolveVersionedSupervisor();
+  if(selected.revision!==pin.commit||realpathSync(selected.root)!==realpathSync(currentRoot))throw Error('AUTO_UPDATE_RUNTIME_NOT_VERIFIED');
+  ensureRoot(currentRoot,pin.commit);
+  run('git',['merge-base','--is-ancestor',pin.commit,approved],{cwd:root,capture:true});
+  const entry='scripts/runtime-supervisor-bootstrap.mjs';
+  const g=a=>run('git',a,{cwd:root,capture:true}).trim();
+  const expected=g(['rev-parse','HEAD:0.1.0/CodePilot_MCP_Mac_Setup/'+entry]);
+  if(g(['ls-files','--error-unmatch',entry])!==entry||g(['hash-object','--no-filters',entry])!==expected)throw Error('AUTO_UPDATE_BOOTSTRAP_SOURCE_UNVERIFIED');
+ };
+ verifyRelease();
  assertNoRecovery(dir);
  const config=loadConfig(paths),alias=config.alias||paths.alias,tunnel=findTunnel(config);
- const status=JSON.parse(run(tunnel,['runtimes','status',alias,'--json'],{capture:true,timeout:15000}));
- if(!releaseTargetMatches(status,config.tunnelId,alias,mcpCommand(process.execPath,join(root,'scripts','codepilot.mjs'))))throw Error('AUTO_UPDATE_RUNTIME_NOT_VERIFIED');
+ const verifyActiveTarget=()=>{
+  const status=JSON.parse(run(tunnel,['runtimes','status',alias,'--json'],{capture:true,timeout:15000}));
+  if(!releaseTargetMatches(status,config.tunnelId,alias,mcpCommand(process.execPath,join(currentRoot,'scripts','codepilot.mjs'))))throw Error('AUTO_UPDATE_RUNTIME_NOT_VERIFIED');
+ };
+ verifyActiveTarget();
  const owner=repair||migrate?readAutoConfig(dir):{schema:1,enabled:true,ssh_target:args[2],ssh_identity:args[4]};
  const request=ownerAdminRequest({CODEPILOT_RELEASE_DRAIN_SSH_TARGET:owner.ssh_target,CODEPILOT_RELEASE_DRAIN_SSH_IDENTITY:owner.ssh_identity});
  const central=await request({method:'GET',path:'/api/v2/maintenance/status'});
@@ -208,7 +235,7 @@ async function main(){
  const launcher=join(dir,'runtime-auto-update-launcher.vbs');
  const schedule=process.platform==='darwin'?join(homedir(),'Library','LaunchAgents',MAC_LABEL+'.plist'):join(dir,WINDOWS_TASK+'.xml');
  if(repair)return repairWindows({dir,root,script,launcher,schedule,pin,request,allowLegacy:args[1]==='--recover-legacy-lock'});
- if(migrate)return migrateWindowsV3({dir,root,script,launcher,schedule,pin,request});
+ if(migrate)return migrateWindowsV3({dir,root,script,launcher,schedule,pin,request,verifyRelease,verifyActiveTarget,approved,recovery});
  if([configFile,script,schedule,...(process.platform==='win32'?[launcher]:[])].some(existsSync))throw Error('AUTO_UPDATE_EXISTING_INSTALL_REVIEW_REQUIRED');
  let data;
  if(process.platform==='darwin'){
