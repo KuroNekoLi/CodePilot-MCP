@@ -29,7 +29,6 @@ if((process.env.ELP_PRIVATE_PROJECTION_MODE??"off")!=="off"||(publisherProjectio
 const server=createCoordinatorServer({
   publisherProjectionRequired,
   ...(publisherProjectionCanaryMaterialId?{publisherProjectionCanaryMaterialId}:{}),
-  privateProjectionMode:"off",
   ...(nativeEnv.every(Boolean)?{museNativeValidator:{python:nativeEnv[0]!,wrapper:nativeEnv[1]!,bundle:nativeEnv[2]!,manifestSha256:nativeEnv[3]!,dart:nativeEnv[4]!}}:{}),databasePath:resolve(dataDirectory,"coordinator.sqlite3"),artifactDirectory:resolve(dataDirectory,"artifacts"),adminToken,
   ...(process.env.WORKFLOW_COORDINATOR_DASHBOARD_TOKEN?{dashboardToken:process.env.WORKFLOW_COORDINATOR_DASHBOARD_TOKEN}:{}),
   ...(process.env.WORKFLOW_COORDINATOR_MIGRATION_TOKEN?{migrationToken:process.env.WORKFLOW_COORDINATOR_MIGRATION_TOKEN}:{}),
