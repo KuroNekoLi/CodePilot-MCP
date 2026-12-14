@@ -10,7 +10,7 @@ export type InterruptedProjection={config_sha256:string;material_id:string;publi
 type Binding={reason_code:string;reason?:string|null;scope_type?:string;scope_id?:string;target_revision?:string|null;previous_revision?:string|null};
 function reject():never{throw Error("MAINTENANCE_PROJECTION_EVIDENCE_MISMATCH");}
 function exactKeys(value:object,keys:string[]){return Object.keys(value).length===keys.length&&keys.every(k=>Object.hasOwn(value,k));}
-const allowedTransition=(a:ProjectionMode,b:ProjectionMode)=>(a==="OFF"&&b==="CANARY")||(a==="CANARY"&&b==="ON");
+const allowedTransition=(a:ProjectionMode,b:ProjectionMode)=>(a==="OFF"&&b==="CANARY")||(a==="CANARY"&&(b==="ON"||b==="OFF"));
 export function projectionIntent(s:Binding):ProjectionIntent|undefined{
  if(s.reason_code!==PROJECTION_REASON)return undefined;
  if(s.scope_type!=="GLOBAL"||s.scope_id!=="GLOBAL"||typeof s.target_revision!=="string"||!digest.test(s.target_revision)||s.target_revision!==s.previous_revision||typeof s.reason!=="string")reject();

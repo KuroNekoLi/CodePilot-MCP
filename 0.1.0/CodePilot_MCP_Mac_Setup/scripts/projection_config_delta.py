@@ -57,8 +57,8 @@ def verify_delta(before, after, expected_mode, expected_material='', *, rollback
     old, new = state(before), state(after)
     require(new == (expected_mode, expected_material), 'TARGET_MODE_MISMATCH')
     require(without_flags(before) == without_flags(after), 'UNEXPECTED_CONFIG_DELTA')
-    allowed = {('OFF', 'CANARY'), ('CANARY', 'ON')}
+    allowed = {('OFF', 'CANARY'), ('CANARY', 'ON'), ('CANARY', 'OFF')}
     if rollback:
-        allowed = {('CANARY', 'OFF'), ('ON', 'CANARY')}
+        allowed = {('CANARY', 'OFF'), ('ON', 'CANARY'), ('OFF', 'CANARY')}
     require((old[0], new[0]) in allowed, 'TRANSITION_NOT_ALLOWED')
     return {'from': old[0], 'to': new[0], 'config_delta': 'PASS', 'production_authorized': False}

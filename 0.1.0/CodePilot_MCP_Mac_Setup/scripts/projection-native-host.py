@@ -15,7 +15,7 @@ import urllib.request
 import uuid
 from projection_config_delta import REQUIRED, CANARY, MODE, state
 from projection_cutover_evidence import configuration_digest, plan, verify_readback
-from projection_native_config import read_regular, render_canary, render_on, require_recovery_scope, restore_bytes, sha256, write_private_backup
+from projection_native_config import read_regular, render_canary, render_on, render_off, require_recovery_scope, restore_bytes, sha256, write_private_backup
 
 spec = importlib.util.spec_from_file_location("publisher_activation", pathlib.Path(__file__).with_name("publisher-first-activation.py"))
 a = importlib.util.module_from_spec(spec)
@@ -184,12 +184,12 @@ def recreate():
 class NativeHost:
     def __init__(self, material_id, target_mode="CANARY", publication_id=None):
         require(re.fullmatch(r"[A-Za-z0-9_-]{1,128}", material_id or "") is not None, "CANARY_ID_INVALID")
-        require(target_mode in ("CANARY", "ON"), "PROJECTION_TARGET_MODE_INVALID")
+        require(target_mode in ("CANARY", "ON", "OFF"), "PROJECTION_TARGET_MODE_INVALID")
         self.material = material_id
         self.target_mode = target_mode
         self.previous_mode = "OFF" if target_mode == "CANARY" else "CANARY"
         self.publication_id = publication_id
-        require((target_mode == "CANARY" and publication_id is None) or
+        require((target_mode in ("CANARY", "OFF") and publication_id is None) or
                 (target_mode == "ON" and isinstance(publication_id, str)), "PROJECTION_ACCEPTANCE_REQUIRED")
         self.backup_id = uuid.uuid4().hex
         self.data_backup_verified = False
@@ -201,7 +201,7 @@ class NativeHost:
         require(previous == image, "PROJECTION_SAME_IMAGE_REQUIRED")
         self.env = d.BASE / ".env"
         self.raw = read_regular(self.env)
-        self.target_raw = render_canary(self.raw, self.material) if self.target_mode == "CANARY" else render_on(self.raw, self.material)
+        self.target_raw = {"CANARY": render_canary, "ON": render_on, "OFF": render_off}[self.target_mode](self.raw, self.material)
         before, after = resolve(self.env), preview(self.target_raw)
         config_ready(before)
         config_ready(after)
@@ -289,10 +289,10 @@ class NativeHost:
     def ready(self):
         try:
             c, pub = ready_values()
-            return (c.get("status") == "ready" and c.get("publisher_projection_required") is True and
+            return (c.get("status") == "ready" and c.get("publisher_projection_required") is (self.target_mode != "OFF") and
                     c.get("publisher_projection_canary") is (self.target_mode == "CANARY") and
                     pub.get("status") == "ready" and pub.get("coordinator_ready") is True and
-                    pub.get("content_projection_mode") == "enabled")
+                    pub.get("content_projection_mode") == ("off" if self.target_mode == "OFF" else "enabled"))
         except Exception:
             return False
 

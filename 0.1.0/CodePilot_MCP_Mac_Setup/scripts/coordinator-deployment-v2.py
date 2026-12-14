@@ -102,7 +102,8 @@ def main(activation=None,argv=None,*,projection=None):
         material=planned.get("material_id","")
         canary_start=(planned.get("previous_mode")=="OFF" and planned.get("target_mode")=="CANARY" and planned.get("previous_material")=="" and planned.get("target_material")==material)
         canary_promote=(planned.get("previous_mode")=="CANARY" and planned.get("target_mode")=="ON" and planned.get("previous_material")==material and planned.get("target_material")=="")
-        require((canary_start or canary_promote) and re.fullmatch(r"[A-Za-z0-9_-]{1,128}",material) and planned.get("rollback") is False,"PROJECTION_TRANSITION_INTENT_REQUIRED")
+        canary_cancel=(planned.get("previous_mode")=="CANARY" and planned.get("target_mode")=="OFF" and planned.get("previous_material")==material and planned.get("target_material")=="")
+        require((canary_start or canary_promote or canary_cancel) and re.fullmatch(r"[A-Za-z0-9_-]{1,128}",material) and planned.get("rollback") is False,"PROJECTION_TRANSITION_INTENT_REQUIRED")
         acceptance=projection_intent.get("promotion_acceptance")
         if canary_promote:
             require(isinstance(acceptance,dict) and set(acceptance)=={"publication_id","material_id","acceptance_sha256","publication_generation","manifest_hash"} and

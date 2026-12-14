@@ -278,3 +278,27 @@ test("CANARY to ON rollback restores CANARY and CANCEL_UNSTARTED preserves the p
   assert.equal(transitionMaintenance(f.db,ADMIN,s.session_id,{generation:s.generation,expected_state_version:s.state_version,action:"recover",evidence:{...cancelProof,generation:s.generation}},N+13).state,"CANCELLED");
  }finally{f.close();}
 });
+
+
+test("explicit CANARY cancellation requires exact old material and verified OFF; ON still requires acceptance",()=>{
+ const f=fixture();try{
+  const image="sha256:"+"a".repeat(64),publisher="sha256:"+"b".repeat(64);
+  const commitment={previous_sha256:"1".repeat(64),target_sha256:"2".repeat(64),material_id:"bbc_fixture",publisher_image_id:publisher,previous_mode:"CANARY",target_mode:"OFF"};
+  const request={scope:{type:"GLOBAL" as const,id:"GLOBAL"},operation_kind:"DEPLOY" as const,reason_code:"PROJECTION_CONFIG_CUTOVER",deployment_id:"projection-cancel",target_revision:image,previous_revision:image,reason:JSON.stringify(commitment)};
+  for(const invalid of [{...commitment,previous_mode:"ON"},{...commitment,target_mode:"ON"},{...commitment,target_mode:"CANARY"},{...commitment,publication_id:"fake",acceptance_sha256:"c".repeat(64)}]){
+   assert.throws(()=>beginMaintenance(f.db,ADMIN,{...request,reason:JSON.stringify(invalid)},N),/PROJECTION_EVIDENCE_MISMATCH/);
+  }
+  let s=beginMaintenance(f.db,ADMIN,request,N);
+  s=step(f.db,ADMIN,s,"observe-drain",N+1);
+  const previous={config_sha256:commitment.previous_sha256,mode:"CANARY" as const,material_id:commitment.material_id,publisher_image_id:publisher};
+  const target={config_sha256:commitment.target_sha256,mode:"OFF" as const,material_id:"",publisher_image_id:publisher};
+  const receipt=(phase:"INTENT"|"VERIFIED",proof:typeof previous|typeof target)=>({kind:"NATIVE_RECEIPT" as const,phase,receipt_id:"cancel-native-"+phase,session_id:s.session_id,generation:s.generation,deployment_id:s.deployment_id!,scope_type:"GLOBAL" as const,scope_id:"GLOBAL",target_revision:image,observed_revision:image,observed_at_ms:N+2,lock_held:true as const,health_ready:true as const,protocol:2 as const,round_trip:true as const,mounts_verified:true as const,unrelated_services_verified:true as const,projection_config:proof});
+  const move=(action:"begin-deploy"|"verify-deploy",evidence:ReturnType<typeof receipt>)=>transitionMaintenance(f.db,ADMIN,s.session_id,{generation:s.generation,expected_state_version:s.state_version,action,evidence},N+2);
+  assert.throws(()=>move("begin-deploy",receipt("INTENT",{...previous,material_id:"bbc_other"})),/PROJECTION_EVIDENCE_MISMATCH/);
+  s=move("begin-deploy",receipt("INTENT",previous));
+  assert.throws(()=>move("verify-deploy",receipt("VERIFIED",previous)),/PROJECTION_EVIDENCE_MISMATCH/);
+  s=move("verify-deploy",receipt("VERIFIED",target));
+  assert.equal(transitionMaintenance(f.db,ADMIN,s.session_id,{generation:s.generation,expected_state_version:s.state_version,action:"complete"},N+3).state,"COMPLETED");
+  assert.equal(maintenanceStatus(f.db,ADMIN,N+4).global.admission,"OPEN");
+ }finally{f.close();}
+});

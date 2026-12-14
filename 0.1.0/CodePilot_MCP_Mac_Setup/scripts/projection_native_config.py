@@ -44,10 +44,19 @@ def render_canary(raw, material_id):
 
 
 def render_on(raw, material_id):
+    return render_from_canary(raw, material_id, "ON")
+
+
+def render_off(raw, material_id):
+    return render_from_canary(raw, material_id, "OFF")
+
+
+def render_from_canary(raw, material_id, target_mode):
+    require(target_mode in ("ON", "OFF"), "PROJECTION_TARGET_MODE_INVALID")
     require(isinstance(material_id, str) and re.fullmatch(r'[A-Za-z0-9_-]{1,128}', material_id), 'CANARY_ID_INVALID')
     text = raw.decode('utf-8', errors='strict')
     require('\r' not in text and '\x00' not in text, 'CONFIG_TEXT_INVALID')
-    values = {REQUIRED: ('true', 'true'), CANARY: (material_id, ''), MODE: ('enabled', 'enabled')}
+    values = {REQUIRED: ('true', 'true' if target_mode == 'ON' else 'false'), CANARY: (material_id, ''), MODE: ('enabled', 'enabled' if target_mode == 'ON' else 'off')}
     for key, (old, new) in values.items():
         pattern = re.compile(r'(?m)^([ \t]*(?:export[ \t]+)?' + re.escape(key) + r'[ \t]*=.*)$')
         matches = list(pattern.finditer(text))

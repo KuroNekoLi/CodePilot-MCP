@@ -109,6 +109,27 @@ class HostTest(unittest.TestCase):
         self.assertEqual(self.recreates, 2)
         self.assertEqual(n.verify_restored(journal, self.session)["mode"], "OFF")
 
+    def test_cancel_exact_canary_and_restore_on_interruption(self):
+        initial = self.prepare()
+        initial.install()
+        canary_raw = self.env.read_bytes()
+        with self.assertRaises(RuntimeError):
+            n.NativeHost("bbc_other", "OFF").preflight(self.ref, self.ref)
+        self.assertEqual(self.env.read_bytes(), canary_raw)
+        with self.assertRaisesRegex(RuntimeError, "PROJECTION_ACCEPTANCE_REQUIRED"):
+            n.NativeHost("bbc_fixture", "ON")
+        host = n.NativeHost("bbc_fixture", "OFF")
+        host.preflight(self.ref, self.ref)
+        host.backup_completed()
+        host.install()
+        host.verify_category()
+        host.verify(["coordinator-mount"], ["unrelated id", n.PUB + " 1"])
+        self.assertEqual(verify_readback(host.plan, self.session, host.readback(self.session), phase="TARGET")["mode"], "OFF")
+        journal = {"activation": host.evidence(), "session": dict(self.session), "projection_data_backup_verified": True}
+        self.session.update(state="ROLLING_BACK", state_version=5)
+        n.restore_configuration(journal, self.session)
+        self.assertEqual(self.env.read_bytes(), canary_raw)
+        self.assertEqual(n.verify_restored(journal, self.session)["mode"], "CANARY")
     def test_interrupted_between_recreates_and_missing_publisher(self):
         host = self.prepare()
         host.install()
