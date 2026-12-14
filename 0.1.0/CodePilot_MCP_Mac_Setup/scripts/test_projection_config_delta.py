@@ -16,6 +16,12 @@ class ConfigDeltaTest(unittest.TestCase):
         self.assertEqual(verify_delta(fixture(), fixture('CANARY', 'bbc_test'), 'CANARY', 'bbc_test')['config_delta'], 'PASS')
     def test_canary_to_on(self):
         self.assertEqual(verify_delta(fixture('CANARY', 'bbc_test'), fixture('ON'), 'ON')['to'], 'ON')
+    def test_cancel_canary_only(self):
+        self.assertEqual(verify_delta(fixture("CANARY", "bbc_test"), fixture(), "OFF")["to"], "OFF")
+        with self.assertRaisesRegex(ValueError, "TRANSITION_NOT_ALLOWED"):
+            verify_delta(fixture("ON"), fixture(), "OFF")
+        with self.assertRaisesRegex(ValueError, "TRANSITION_NOT_ALLOWED"):
+            verify_delta(fixture("CANARY", "bbc_test"), fixture("CANARY", "bbc_other"), "CANARY", "bbc_other")
     def test_direct_on_denied(self):
         with self.assertRaisesRegex(ValueError, 'TRANSITION_NOT_ALLOWED'):
             verify_delta(fixture(), fixture('ON'), 'ON')

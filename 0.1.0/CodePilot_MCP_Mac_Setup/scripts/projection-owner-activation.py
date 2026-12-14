@@ -110,6 +110,16 @@ def activate(material_id, coordinator_revision, publisher_revision):
     d.main(argv=[coordinator_revision, ref, ref, ref], projection=host.NativeHost(material_id))
 
 
+def cancel(material_id, coordinator_revision, publisher_revision):
+    host.root_lock()
+    require(d.SHA.fullmatch(coordinator_revision) and d.SHA.fullmatch(publisher_revision), "PROJECTION_REVISION_INVALID")
+    ref = d.inspect("{{.Config.Image}}")
+    label = '{{ index .Config.Labels "org.opencontainers.image.revision" }}'
+    require(d.IMAGE.fullmatch(ref) and d.inspect(label) == coordinator_revision and d.inspect(label, host.PUB) == publisher_revision,
+            "PROJECTION_REVIEWED_RELEASE_MISMATCH")
+    d.main(argv=[coordinator_revision, ref, ref, ref], projection=host.NativeHost(material_id, "OFF"))
+
+
 def promote(material_id, publication_id, coordinator_revision, publisher_revision):
     host.root_lock()
     require(d.SHA.fullmatch(coordinator_revision) and d.SHA.fullmatch(publisher_revision), "PROJECTION_REVISION_INVALID")
@@ -282,6 +292,11 @@ def main():
     canary.add_argument("--coordinator-revision", required=True)
     canary.add_argument("--publisher-revision", required=True)
     canary.add_argument("--apply", action="store_true")
+    cancel_cmd = sub.add_parser("cancel", help="Cancel the exact active canary using the native cutover supervisor")
+    cancel_cmd.add_argument("--material-id", required=True)
+    cancel_cmd.add_argument("--coordinator-revision", required=True)
+    cancel_cmd.add_argument("--publisher-revision", required=True)
+    cancel_cmd.add_argument("--apply", action="store_true")
     promote_cmd = sub.add_parser("promote")
     promote_cmd.add_argument("--material-id", required=True)
     promote_cmd.add_argument("--publication-id", required=True)
@@ -301,6 +316,8 @@ def main():
         fcntl.flock(9, fcntl.LOCK_EX | fcntl.LOCK_NB)
         if args.command == "canary":
             activate(args.material_id, args.coordinator_revision, args.publisher_revision)
+        elif args.command == "cancel":
+            cancel(args.material_id, args.coordinator_revision, args.publisher_revision)
         elif args.command == "promote":
             promote(args.material_id, args.publication_id, args.coordinator_revision, args.publisher_revision)
         else:
