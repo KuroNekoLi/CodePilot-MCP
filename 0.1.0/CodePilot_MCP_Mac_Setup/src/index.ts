@@ -7,6 +7,7 @@ import {findReferenceLeads} from "./adapters/reference-leads.js";
 import {findLocalSyntaxSymbol} from "./adapters/local-symbol.js";
 import { registerCodeIntelligenceTools } from "./memory/code-intelligence-tools.js";
 import { registerEngineeringMemoryTools, engineeringCloseoutSchema, captureTaskCloseout } from "./memory/engineering-tools.js";
+import { registerSharedMemoryTools } from "./memory/shared/runtime-tools.js";
 import { proposeRelation, relationReviewPreview, reviewRelation, relationTypes } from "./memory/relationships/store.js";
 import { memoryRelated, suggestRelations } from "./memory/relationships/traverse.js";
 import { registerOracleTools } from "./oracle/tools.js";
@@ -105,6 +106,7 @@ export function createServer(): McpServer {
   registerInteractiveTextbookWorkflow(server);
   registerBbcPipeline(server);
   registerEngineeringMemoryTools(server);
+  registerSharedMemoryTools(server);
   const openAIExtensions = new OpenAIExtensions(server);
   registerOracleTools(server, openAIExtensions);
   const approvalUiUri = "ui://codepilot/project-access-approval-v3.html";
