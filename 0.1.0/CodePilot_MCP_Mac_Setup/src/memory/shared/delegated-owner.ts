@@ -1,4 +1,5 @@
-import { createHash, randomBytes, verify as verifySignature, type KeyObject } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
+import { generateAuthenticationOptions, verifyAuthenticationResponse, type AuthenticationResponseJSON, type WebAuthnCredential } from "@simplewebauthn/server";
 import { existsSync, lstatSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { planOwnerBootstrap, initializeOwnerBootstrap, type BootstrapInput, type VerifyOwner } from "./owner-bootstrap.js";
@@ -12,24 +13,37 @@ type Scope=Readonly<{repository:string;repository_id:string;device_id:string;acc
 export type DelegationPolicy=Readonly<{
   // Provisioned by a separate trusted owner mechanism, never from a request.
   audience:string;image_digest:string;account_id:string;tenant_id:string;
-  issuer_public_key:KeyObject;scope:readonly Scope[];
+  origin:string;rp_id:string;owner_credential:WebAuthnCredential;owner_user_handle:string;scope:readonly Scope[];
 }>;
 type GrantPreview=Scope & {enrollment_id:string;generation:number;expires_at:number;certificate_sha256:string};
 export type OwnerChallenge=Readonly<{
   schema:1;operation:typeof OP;audience:string;image_digest:string;account_id:string;tenant_id:string;
   nonce:string;issued_at:number;expires_at:number;plan_sha256:string;port:number;
+  origin:string;rp_id:string;credential_sha256:string;
   grants:readonly GrantPreview[];
 }>;
-export type OwnerApproval=Readonly<{challenge_sha256:string;signature:string}>;
+export type OwnerApproval=Readonly<{challenge_sha256:string;assertion:AuthenticationResponseJSON}>;
 type BootstrapPlan=Awaited<ReturnType<typeof planOwnerBootstrap>>;
 const digest=(v:unknown)=>createHash("sha256").update(JSON.stringify(v)).digest("hex");
 function fail(code="DELEGATED_OWNER_INVALID"):never{throw Error(code);}
+const B64=/^[A-Za-z0-9_-]+$/;
+function b64(s:unknown,max:number):s is string{
+  return typeof s==="string"&&s.length>0&&s.length<=max&&B64.test(s)&&Buffer.from(s,"base64url").toString("base64url")===s;
+}
+function credentialHash(p:DelegationPolicy){
+  return digest([p.owner_credential.id,Buffer.from(p.owner_credential.publicKey).toString("base64url"),p.owner_user_handle,p.owner_credential.counter]);
+}
 function checkedPolicy(policy:DelegationPolicy){
   if(!policy||!ID.test(policy.audience)||!NUM.test(policy.account_id)||!ID.test(policy.tenant_id)||
     !/^sha256:[a-f0-9]{64}$/.test(policy.image_digest)||
-    policy.issuer_public_key?.type!=="public"||policy.issuer_public_key.asymmetricKeyType!=="ec"||
-    policy.issuer_public_key.asymmetricKeyDetails?.namedCurve!=="prime256v1"||
+    !policy.owner_credential||!b64(policy.owner_credential.id,2048)||!b64(policy.owner_user_handle,86)||
+    !(policy.owner_credential.publicKey instanceof Uint8Array)||policy.owner_credential.publicKey.length<1||policy.owner_credential.publicKey.length>4096||
+    !Number.isInteger(policy.owner_credential.counter)||policy.owner_credential.counter<0||policy.owner_credential.counter>0xffffffff||
     !Array.isArray(policy.scope)||policy.scope.length<1||policy.scope.length>32)fail();
+  let url:URL;try{url=new URL(policy.origin);}catch{fail();}
+  // A fixed HTTPS origin and exact host RP ID; do not accept caller-selected origins.
+  if(url.protocol!=="https:"||url.origin!==policy.origin||url.hostname!==policy.rp_id||
+    !/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,62}$/.test(policy.rp_id))fail();
   const slots=new Set<string>(),repos=new Map<string,string>();
   for(const x of policy.scope){
     if(!FULL_NAME.test(x.repository)||!NUM.test(x.repository_id)||!ID.test(x.device_id)||
@@ -38,15 +52,6 @@ function checkedPolicy(policy:DelegationPolicy){
     if(slots.has(slot)||repos.has(x.repository)&&repos.get(x.repository)!==x.repository_id)fail();
     slots.add(slot);repos.set(x.repository,x.repository_id);
   }
-}
-// This is only a prospective plan from trusted policy, NOT a live GitHub
-// identity check. No grant may be created with this callback alone.
-function policyVerifier(policy:DelegationPolicy):VerifyOwner{
-  return async full_name=>{
-    const scope=policy.scope.find(s=>s.repository===full_name);
-    if(!scope)fail("DELEGATED_OWNER_SCOPE_DENIED");
-    return {account_id:policy.account_id,repository_id:scope.repository_id,full_name,admin:true};
-  };
 }
 function preview(policy:DelegationPolicy,plan:BootstrapPlan):GrantPreview[]{
   const rows=plan.grants.map(g=>{
@@ -60,18 +65,18 @@ function preview(policy:DelegationPolicy,plan:BootstrapPlan):GrantPreview[]{
     !policy.scope.some(s=>s.repository===g.repository&&s.repository_id===g.repository_id&&s.device_id===g.device_id&&s.access===g.access&&s.reviewer===g.reviewer)))fail("DELEGATED_OWNER_SCOPE_DENIED");
   return rows;
 }
-async function planned(home:string,input:BootstrapInput,policy:DelegationPolicy,now:number){
+async function planned(home:string,input:BootstrapInput,policy:DelegationPolicy,verify:VerifyOwner,now:number){
   checkedPolicy(policy);
   if(input.account_id!==policy.account_id||input.tenant_id!==policy.tenant_id)fail("DELEGATED_OWNER_SCOPE_DENIED");
-  const plan=await planOwnerBootstrap(home,input,policyVerifier(policy),now);
+  const plan=await planOwnerBootstrap(home,input,verify,now);
   return {plan,grants:preview(policy,plan)};
 }
 function challengeShape(c:OwnerChallenge){
   if(!c||c.schema!==1||c.operation!==OP||!ID.test(c.audience)||!NUM.test(c.account_id)||!ID.test(c.tenant_id)||
     !/^sha256:[a-f0-9]{64}$/.test(c.image_digest)||!SHA.test(c.nonce)||!SHA.test(c.plan_sha256)||
     !Number.isSafeInteger(c.issued_at)||!Number.isSafeInteger(c.expires_at)||c.expires_at-c.issued_at!==TTL||
-    !Number.isInteger(c.port)||c.port<1024||c.port>65535||!Array.isArray(c.grants)||c.grants.length<1||c.grants.length>32)fail();
-  const keys=["schema","operation","audience","image_digest","account_id","tenant_id","nonce","issued_at","expires_at","plan_sha256","port","grants"];
+    !Number.isInteger(c.port)||c.port<1024||c.port>65535||typeof c.origin!=="string"||typeof c.rp_id!=="string"||!SHA.test(c.credential_sha256)||!Array.isArray(c.grants)||c.grants.length<1||c.grants.length>32)fail();
+  const keys=["schema","operation","audience","image_digest","account_id","tenant_id","nonce","issued_at","expires_at","plan_sha256","port","origin","rp_id","credential_sha256","grants"];
   if(Object.keys(c).length!==keys.length||keys.some(k=>!Object.hasOwn(c,k)))fail();
   for(const g of c.grants){
     const keys=["repository","repository_id","device_id","access","reviewer","enrollment_id","generation","expires_at","certificate_sha256"];
@@ -81,12 +86,12 @@ function challengeShape(c:OwnerChallenge){
       g.generation!==1||!Number.isSafeInteger(g.expires_at)||!SHA.test(g.certificate_sha256))fail();
   }
 }
-// Domain-separated bytes for a native owner signer. The signer must show the
-// complete challenge and require actual user presence; it is NOT implemented
-// as an MCP signing endpoint or an ordinary PEM private key loader.
+// Domain-separated bytes bind a unique host challenge to the full deployment.
+// A WebAuthn ceremony authenticates the enrolled owner, not a trusted display:
+// a separately protected top-level Owner Portal must show and confirm the plan.
 export function ownerApprovalBytes(c:OwnerChallenge):Buffer{
   challengeShape(c);
-  return Buffer.from(JSON.stringify([OP,c.schema,c.audience,c.image_digest,c.account_id,c.tenant_id,c.nonce,c.issued_at,c.expires_at,c.plan_sha256,c.port,
+  return Buffer.from(JSON.stringify([OP,c.schema,c.audience,c.image_digest,c.account_id,c.tenant_id,c.nonce,c.issued_at,c.expires_at,c.plan_sha256,c.port,c.origin,c.rp_id,c.credential_sha256,
     c.grants.map(g=>[g.repository,g.repository_id,g.device_id,g.access,g.reviewer,g.enrollment_id,g.generation,g.expires_at,g.certificate_sha256])]));
 }
 function challengeHash(c:OwnerChallenge){return createHash("sha256").update(ownerApprovalBytes(c)).digest("hex");}
@@ -100,54 +105,71 @@ function directory(home:string){
   if(!st.isDirectory()||st.isSymbolicLink()||(process.platform!=="win32"&&((st.mode&0o077)!==0||st.uid!==process.getuid?.())))fail();
   return dir;
 }
-// Trusted host only. A single outstanding challenge per first initialization.
-// No network listener and no remote provisioning of trust anchors.
-export async function issueOwnerChallenge(home:string,input:BootstrapInput,policy:DelegationPolicy,now=Date.now()):Promise<OwnerChallenge>{
-  const {plan,grants}=await planned(home,input,policy,now);
+// Host-only contract. Provider callback is a trusted server dependency, never
+// a caller-supplied identity assertion. No self-enrollment or remote trust root.
+export async function issueOwnerChallenge(home:string,input:BootstrapInput,policy:DelegationPolicy,verify:VerifyOwner,now?:number):Promise<OwnerChallenge>{
+  const clock=()=>now??Date.now();
+  const {plan,grants}=await planned(home,input,policy,verify,clock());
+  const issued=clock();
   const c:OwnerChallenge={schema:1,operation:OP,audience:policy.audience,image_digest:policy.image_digest,
     account_id:policy.account_id,tenant_id:policy.tenant_id,nonce:randomBytes(32).toString("hex"),
-    issued_at:now,expires_at:now+TTL,plan_sha256:plan.plan_sha256,port:plan.config.port,grants};
-  challengeShape(c);
+    issued_at:issued,expires_at:issued+TTL,plan_sha256:plan.plan_sha256,port:plan.config.port,
+    origin:policy.origin,rp_id:policy.rp_id,credential_sha256:credentialHash(policy),grants};
+  challengeShape(c);checkTime(c,issued);
   const dir=directory(home);
   writeFileSync(join(dir,"challenge.json"),JSON.stringify(c)+"\n",{mode:0o600,flag:"wx"});
   return c;
 }
-// Owner-side preparation: check GitHub using the actual native provider
-// adapter, before presenting the complete challenge in the owner UI.
-// Returning bytes does not confer authority; only an independent, pinned
-// native signer can produce a valid approval.
-export async function verifyOwnerChallengeForApproval(c:OwnerChallenge,verify:VerifyOwner,now=Date.now()){
-  challengeShape(c);checkTime(c,now);
-  for(const repo of new Map(c.grants.map(g=>[g.repository,g.repository_id]))){
-    const v=await verify(repo[0]);
-    if(v.account_id!==c.account_id||v.repository_id!==repo[1]||v.full_name.toLowerCase()!==repo[0]||v.admin!==true)
-      fail("DELEGATED_OWNER_PROVIDER_DENIED");
-  }
-  return {challenge_sha256:challengeHash(c),bytes:ownerApprovalBytes(c),challenge:structuredClone(c)};
-}
-// This verifier trusts a separately enrolled, user-presence-protected
-// signing identity to attest the exact plan and fresh provider check.
-// LocalOwnerProof and caller-supplied keys are not accepted.
-export async function acceptOwnerApproval(home:string,input:BootstrapInput,policy:DelegationPolicy,approval:OwnerApproval,now=Date.now()){
+function storedChallenge(home:string,policy:DelegationPolicy,now:number){
   checkedPolicy(policy);
   const dir=directory(home);
   const c=JSON.parse(readPrivateFile(join(dir,"challenge.json"),65536).toString("utf8")) as OwnerChallenge;
   challengeShape(c);checkTime(c,now);
-  if(c.audience!==policy.audience||c.image_digest!==policy.image_digest||c.account_id!==policy.account_id||c.tenant_id!==policy.tenant_id)
+  if(c.audience!==policy.audience||c.image_digest!==policy.image_digest||c.account_id!==policy.account_id||c.tenant_id!==policy.tenant_id||
+    c.origin!==policy.origin||c.rp_id!==policy.rp_id||c.credential_sha256!==credentialHash(policy))
     fail("DELEGATED_OWNER_AUDIENCE_DENIED");
-  if(!approval||Object.keys(approval).length!==2||approval.challenge_sha256!==challengeHash(c)||
-    typeof approval.signature!=="string"||!(/^[A-Za-z0-9+/]{80,104}={0,2}$/.test(approval.signature)))
-    fail("DELEGATED_OWNER_SIGNATURE_DENIED");
-  if(!verifySignature("sha256",ownerApprovalBytes(c),policy.issuer_public_key,Buffer.from(approval.signature,"base64")))
-    fail("DELEGATED_OWNER_SIGNATURE_DENIED");
   const used=join(dir,"consumed-"+c.nonce+".json");
   if(existsSync(used))fail("DELEGATED_OWNER_REPLAY");
-  const {plan,grants}=await planned(home,input,policy,now);
+  return {c,used};
+}
+export async function prepareOwnerAuthentication(home:string,policy:DelegationPolicy,now=Date.now()){
+  const {c}=storedChallenge(home,policy,now);
+  const options=await generateAuthenticationOptions({
+    rpID:policy.rp_id,allowCredentials:[{id:policy.owner_credential.id}],
+    challenge:Buffer.from(challengeHash(c),"hex"),userVerification:"required",timeout:c.expires_at-now,
+  });
+  return {challenge:structuredClone(c),challenge_sha256:challengeHash(c),options};
+}
+// Use the maintained WebAuthn implementation, require UP and UV, and reject
+// embedded/cross-origin ceremonies. No boolean "owner authenticated" input.
+export async function acceptOwnerApproval(home:string,input:BootstrapInput,policy:DelegationPolicy,verify:VerifyOwner,approval:OwnerApproval,now?:number){
+  const clock=()=>now??Date.now();
+  const {c,used}=storedChallenge(home,policy,clock());
+  if(!approval||Object.keys(approval).length!==2||approval.challenge_sha256!==challengeHash(c)||
+    !approval.assertion||Buffer.byteLength(JSON.stringify(approval))>65536)fail("DELEGATED_OWNER_ASSERTION_DENIED");
+  const response=approval.assertion;
+  if(response.id!==policy.owner_credential.id||response.rawId!==policy.owner_credential.id||
+    response.type!=="public-key"||!response.response||
+    !b64(response.response.clientDataJSON,8192)||!b64(response.response.authenticatorData,16384)||!b64(response.response.signature,16384)||
+    (response.response.userHandle!==undefined&&response.response.userHandle!==null&&response.response.userHandle!==policy.owner_user_handle))
+    fail("DELEGATED_OWNER_ASSERTION_DENIED");
+  let newCounter:number;
+  try{
+    const data=JSON.parse(Buffer.from(response.response.clientDataJSON,"base64url").toString("utf8"));
+    if(data.crossOrigin!==undefined&&data.crossOrigin!==false||data.topOrigin!==undefined)fail();
+    const result=await verifyAuthenticationResponse({response,expectedChallenge:Buffer.from(challengeHash(c),"hex").toString("base64url"),
+      expectedOrigin:policy.origin,expectedRPID:policy.rp_id,expectedType:"webauthn.get",
+      credential:policy.owner_credential,requireUserVerification:true});
+    if(!result.verified||!result.authenticationInfo.userVerified||result.authenticationInfo.credentialID!==policy.owner_credential.id)fail();
+    newCounter=result.authenticationInfo.newCounter;
+  }catch{fail("DELEGATED_OWNER_ASSERTION_DENIED");}
+  const {plan,grants}=await planned(home,input,policy,verify,clock());
   if(plan.plan_sha256!==c.plan_sha256||plan.config.port!==c.port||digest(grants)!==digest(c.grants))
     fail("DELEGATED_OWNER_PLAN_CHANGED");
-  // Consume before side effect; an interrupted or failed attempt cannot
-  // replay the signed approval. Recovery needs a new independently reviewed
-  // challenge; no automatic grant or state overwrite.
-  writeFileSync(used,JSON.stringify({challenge_sha256:challengeHash(c),plan_sha256:c.plan_sha256,consumed_at:now})+"\n",{mode:0o600,flag:"wx"});
-  return initializeOwnerBootstrap(home,input,policyVerifier(policy),c.plan_sha256,now);
+  // First initialization is one-shot. Persist the updated counter with the
+  // exclusive consumption receipt before any grant is written. Future
+  // ceremonies require independently persisted credential state and recovery.
+  const consumed=clock();checkTime(c,consumed);
+  writeFileSync(used,JSON.stringify({challenge_sha256:challengeHash(c),plan_sha256:c.plan_sha256,consumed_at:consumed,new_counter:newCounter})+"\n",{mode:0o600,flag:"wx"});
+  return initializeOwnerBootstrap(home,input,verify,c.plan_sha256,consumed);
 }

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { generateKeyPairSync, sign } from "node:crypto";
-import { issueOwnerChallenge, acceptOwnerApproval, verifyOwnerChallengeForApproval, ownerApprovalBytes, type DelegationPolicy } from "./delegated-owner.js";
+import { createHash, generateKeyPairSync, sign } from "node:crypto";
+import { issueOwnerChallenge, acceptOwnerApproval, prepareOwnerAuthentication, ownerApprovalBytes, type DelegationPolicy } from "./delegated-owner.js";
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, mkdirSync, chmodSync, writeFileSync, readFileSync, existsSync, realpathSync, rmSync } from "node:fs";
 import { join } from "node:path";
@@ -66,65 +66,86 @@ test("owner plan rejects changed repository authority, shared device certificate
  }finally{rmSync(f.home,{recursive:true,force:true});}
 });
 
-// Disposable test-only key: never a production Owner signing implementation.
+// Synthetic authenticator used ONLY for isolated cryptographic tests.
+// Real Owner credentials must be independently enrolled, never created here.
 function delegateFixture(f:ReturnType<typeof fixture>){
   const pair=generateKeyPairSync("ec",{namedCurve:"prime256v1"});
+  const jwk=pair.publicKey.export({format:"jwk"});
+  // Fixed COSE EC2 / ES256 public key fixture encoding.
+  const cose=Buffer.concat([Buffer.from("a5010203262001215820","hex"),Buffer.from(jwk.x!,"base64url"),
+    Buffer.from("225820","hex"),Buffer.from(jwk.y!,"base64url")]);
   const policy:DelegationPolicy={audience:"fixture-vps",image_digest:"sha256:"+"a".repeat(64),account_id:"42",tenant_id:"tenant",
-    issuer_public_key:pair.publicKey,scope:[
+    origin:"https://owner.example.test",rp_id:"owner.example.test",owner_user_handle:Buffer.from("fixture-owner").toString("base64url"),
+    owner_credential:{id:Buffer.from("fixture-credential").toString("base64url"),publicKey:cose,counter:1},scope:[
       {repository:"owner/repo",repository_id:"123",device_id:"mac",access:"write",reviewer:true},
       {repository:"owner/repo",repository_id:"123",device_id:"win",access:"write",reviewer:true}
     ]};
   f.input.devices[1]!.access="write";f.input.devices[1]!.reviewer=true;
   return {policy,pair};
 }
-test("delegated owner: explicit signed scope initializes equal reviewer grants exactly once",{skip:!opensslAvailable},async()=>{
+function fixtureAssertion(policy:DelegationPolicy,pair:ReturnType<typeof delegateFixture>["pair"],
+  challenge:string,patch:{origin?:string;rp?:string;flags?:number;counter?:number;challenge?:string;crossOrigin?:boolean;handle?:string}={}){
+  const client=Buffer.from(JSON.stringify({type:"webauthn.get",challenge:patch.challenge??challenge,
+    origin:patch.origin??policy.origin,crossOrigin:patch.crossOrigin??false}));
+  const auth=Buffer.alloc(37);createHash("sha256").update(patch.rp??policy.rp_id).digest().copy(auth);
+  auth[32]=patch.flags??5;auth.writeUInt32BE(patch.counter??2,33);
+  const sig=sign("sha256",Buffer.concat([auth,createHash("sha256").update(client).digest()]),pair.privateKey);
+  return {id:policy.owner_credential.id,rawId:policy.owner_credential.id,type:"public-key" as const,
+    clientExtensionResults:{},response:{clientDataJSON:client.toString("base64url"),
+      authenticatorData:auth.toString("base64url"),signature:sig.toString("base64url"),userHandle:patch.handle??policy.owner_user_handle}};
+}
+test("delegated Owner WebAuthn: exact reviewed challenge initializes equal reviewer grants once",{skip:!opensslAvailable},async()=>{
   const f=fixture();try{
     const {policy,pair}=delegateFixture(f);
-    const challenge=await issueOwnerChallenge(f.home,f.input,policy,f.now);
+    const challenge=await issueOwnerChallenge(f.home,f.input,policy,f.verify,f.now);
     assert.equal(existsSync(join(f.home,"state")),false);
     assert.equal(challenge.grants.length,2);assert.ok(challenge.grants.every(g=>g.access==="write"&&g.reviewer));
-    const reviewed=await verifyOwnerChallengeForApproval(challenge,f.verify,f.now);
-    const approval={challenge_sha256:reviewed.challenge_sha256,signature:sign("sha256",reviewed.bytes,pair.privateKey).toString("base64")};
-    const receipt=await acceptOwnerApproval(f.home,f.input,policy,approval,f.now);
+    const reviewed=await prepareOwnerAuthentication(f.home,policy,f.now);
+    assert.equal(reviewed.options.userVerification,"required");
+    assert.equal(reviewed.options.rpId,policy.rp_id);
+    assert.equal(reviewed.options.allowCredentials?.[0]?.id,policy.owner_credential.id);
+    assert.equal(reviewed.options.challenge,createHash("sha256").update(ownerApprovalBytes(challenge)).digest("base64url"));
+    const approval={challenge_sha256:reviewed.challenge_sha256,assertion:fixtureAssertion(policy,pair,reviewed.options.challenge)};
+    const receipt=await acceptOwnerApproval(f.home,f.input,policy,f.verify,approval,f.now);
     assert.equal(receipt.status,"INITIALIZED");assert.equal(receipt.grants,2);assert.equal(receipt.service_started,false);
-    assert.ok(existsSync(join(f.home,"delegated-owner","consumed-"+challenge.nonce+".json")));
+    const consumed=JSON.parse(readFileSync(join(f.home,"delegated-owner","consumed-"+challenge.nonce+".json"),"utf8"));
+    assert.equal(consumed.new_counter,2);
     const store=new CentralMemoryStore(join(f.home,"state","memory.sqlite3"),()=>f.now);
     try{
-      const plan=challenge.grants[0]!;
       const config=JSON.parse(readFileSync(join(f.home,"state","server.json"),"utf8"));
-      const repo=config.bindings[0].repository_key;
       for(const binding of config.bindings){
-        const principal=binding.principal;
-        assert.equal(store.changes(principal,repo).high_water,0);
-        assert.equal(store.candidates(principal,repo).items.length,0);
+        assert.equal(store.changes(binding.principal,binding.repository_key).high_water,0);
+        assert.equal(store.candidates(binding.principal,binding.repository_key).items.length,0);
       }
-      assert.equal(plan.reviewer,true);
     }finally{store.close();}
-    await assert.rejects(acceptOwnerApproval(f.home,f.input,policy,approval,f.now),/DELEGATED_OWNER_REPLAY/);
+    await assert.rejects(acceptOwnerApproval(f.home,f.input,policy,f.verify,approval,f.now),/DELEGATED_OWNER_REPLAY/);
   }finally{rmSync(f.home,{recursive:true,force:true});}
 });
-test("delegated owner: reject foreign signer, wrong target, expired approval and modified plan",{skip:!opensslAvailable},async()=>{
+test("delegated Owner WebAuthn: reject wrong origin, RP, missing UP/UV, cross-origin, counter and forged assertion",{skip:!opensslAvailable},async()=>{
   const f=fixture();try{
     const {policy,pair}=delegateFixture(f);
-    const challenge=await issueOwnerChallenge(f.home,f.input,policy,f.now);
-    const reviewed=await verifyOwnerChallengeForApproval(challenge,f.verify,f.now);
-    const approval={challenge_sha256:reviewed.challenge_sha256,signature:sign("sha256",reviewed.bytes,pair.privateKey).toString("base64")};
-    const foreign=generateKeyPairSync("ec",{namedCurve:"prime256v1"});
-    const forged={...approval,signature:sign("sha256",reviewed.bytes,foreign.privateKey).toString("base64")};
-    await assert.rejects(acceptOwnerApproval(f.home,f.input,policy,forged,f.now),/SIGNATURE_DENIED/);
-    await assert.rejects(acceptOwnerApproval(f.home,f.input,{...policy,audience:"other-vps"},approval,f.now),/AUDIENCE_DENIED/);
-    await assert.rejects(acceptOwnerApproval(f.home,f.input,{...policy,image_digest:"sha256:"+"b".repeat(64)},approval,f.now),/AUDIENCE_DENIED/);
-    await assert.rejects(acceptOwnerApproval(f.home,f.input,policy,approval,challenge.expires_at),/EXPIRED/);
+    const challenge=await issueOwnerChallenge(f.home,f.input,policy,f.verify,f.now);
+    const reviewed=await prepareOwnerAuthentication(f.home,policy,f.now);
+    const approval={challenge_sha256:reviewed.challenge_sha256,assertion:fixtureAssertion(policy,pair,reviewed.options.challenge)};
+    for(const patch of [{origin:"https://other.example.test"},{rp:"other.example.test"},{flags:1},{flags:4},
+      {counter:1},{crossOrigin:true},{challenge:"b".repeat(43)},{handle:"other"}]){
+      const assertion=fixtureAssertion(policy,pair,reviewed.options.challenge,patch);
+      await assert.rejects(acceptOwnerApproval(f.home,f.input,policy,f.verify,{...approval,assertion},f.now),/ASSERTION_DENIED/);
+    }
+    const other=generateKeyPairSync("ec",{namedCurve:"prime256v1"});
+    await assert.rejects(acceptOwnerApproval(f.home,f.input,policy,f.verify,{...approval,assertion:fixtureAssertion(policy,other,reviewed.options.challenge)},f.now),/ASSERTION_DENIED/);
+    await assert.rejects(acceptOwnerApproval(f.home,f.input,{...policy,audience:"other-vps"},f.verify,approval,f.now),/AUDIENCE_DENIED/);
+    await assert.rejects(acceptOwnerApproval(f.home,f.input,{...policy,image_digest:"sha256:"+"b".repeat(64)},f.verify,approval,f.now),/AUDIENCE_DENIED/);
+    await assert.rejects(acceptOwnerApproval(f.home,f.input,policy,f.verify,approval,challenge.expires_at),/EXPIRED/);
     const changed=structuredClone(f.input);changed.port=18444;
-    await assert.rejects(acceptOwnerApproval(f.home,changed,policy,approval,f.now),/PLAN_CHANGED/);
+    await assert.rejects(acceptOwnerApproval(f.home,changed,policy,f.verify,approval,f.now),/PLAN_CHANGED/);
     const expanded=structuredClone(f.input);expanded.devices[1]!.repository="other/repo";
-    await assert.rejects(acceptOwnerApproval(f.home,expanded,policy,approval,f.now),/SCOPE_DENIED/);
+    await assert.rejects(acceptOwnerApproval(f.home,expanded,policy,f.verify,approval,f.now),/SCOPE_DENIED|BOOTSTRAP_INVALID/);
+    await assert.rejects(acceptOwnerApproval(f.home,f.input,policy,async full_name=>({account_id:"42",repository_id:"123",full_name,admin:false}),approval,f.now),/BOOTSTRAP_INVALID/);
     assert.equal(existsSync(join(f.home,"state")),false);
     assert.equal(existsSync(join(f.home,"delegated-owner","consumed-"+challenge.nonce+".json")),false);
-    // Modifying the visible grants changes the canonical signed bytes.
     const tampered={...challenge,grants:challenge.grants.map((g,i)=>i===1?{...g,reviewer:false}:g)};
-    assert.notDeepEqual(ownerApprovalBytes(tampered),reviewed.bytes);
-    await assert.rejects(verifyOwnerChallengeForApproval(challenge,async full_name=>({account_id:"42",repository_id:"123",full_name,admin:false}),f.now),/PROVIDER_DENIED/);
-    await assert.rejects(issueOwnerChallenge(f.home,f.input,policy,f.now),/EEXIST/);
+    assert.notDeepEqual(ownerApprovalBytes(tampered),ownerApprovalBytes(challenge));
+    await assert.rejects(issueOwnerChallenge(f.home,f.input,policy,f.verify,f.now),/EEXIST/);
   }finally{rmSync(f.home,{recursive:true,force:true});}
 });
