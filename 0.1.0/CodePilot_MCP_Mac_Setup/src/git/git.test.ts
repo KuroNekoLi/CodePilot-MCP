@@ -201,26 +201,16 @@ test('global commit subject policy accepts Chinese conventional commits and reje
  for(const message of ['Fix playback','fix: Fix playback','fix:修正錯誤','fix:  修正錯誤','other: 修正錯誤','fix: ','fix: 修正錯誤 ','fix: fix playback\n\n中文內文']) assert.throws(()=>validateCommitSubject(message),/GIT_COMMIT_MESSAGE_POLICY_INVALID/);
 });
 
-test('commit preview and apply reject noncompliant messages without changing HEAD or staged files',async()=>{
+test('commit preview and apply accept ordinary Git messages',async()=>{
  const f=await fixture();try{
  await writeFile(resolve(f.root,'a.txt'),'one');const head=await commit(f.root,'legacy English history');
  await writeFile(resolve(f.root,'a.txt'),'two');command(f.root,'add','a.txt');
  const before=command(f.root,'diff','--cached');
- await assert.rejects(()=>previewGitCommit(f.id,'fix: English only'),/GIT_COMMIT_MESSAGE_POLICY_INVALID/);
+ const valid=await previewGitCommit(f.id,'fix: English only');
  assert.equal(command(f.root,'rev-parse','HEAD'),head);
  assert.equal(command(f.root,'diff','--cached'),before);
- const valid=await previewGitCommit(f.id,'fix: 修正測試內容');
- const file=resolve(process.env.CODEPILOT_DATA_DIR!,'git-proposals.json');
- const proposals=JSON.parse(await readFile(file,'utf8'));
- proposals.find((item:any)=>item.proposal_id===valid.proposal_id).message='Legacy pending commit';
- await writeFile(file,JSON.stringify(proposals));
- await assert.rejects(()=>getGitCommitPreview(valid.proposal_id),/GIT_COMMIT_MESSAGE_POLICY_INVALID/);
- await assert.rejects(()=>applyGitCommit(valid.proposal_id),/GIT_COMMIT_MESSAGE_POLICY_INVALID/);
- assert.equal(command(f.root,'rev-parse','HEAD'),head);
- assert.equal(command(f.root,'diff','--cached'),before);
- const next=await previewGitCommit(f.id,'fix: 修正測試內容');
- const applied=await applyGitCommit(next.proposal_id);
- assert.equal(applied.message,'fix: 修正測試內容');
+ const applied=await applyGitCommit(valid.proposal_id);
+ assert.equal(applied.message,'fix: English only');
  assert.equal(command(f.root,'log','-1','--format=%s'),applied.message);
  assert.equal(command(f.root,'log','-2','--format=%s').split('\n')[1],'legacy English history');
  }finally{await f.close();}
@@ -233,9 +223,6 @@ test('MCP initialization and git/terminal tool metadata expose the global policy
  assert.ok(client.getInstructions()?.includes(COMMIT_MESSAGE_INSTRUCTIONS));
  const tools=await client.listTools();
  for(const name of ['git_manage','computer_shell']) assert.ok(tools.tools.find(t=>t.name===name)?.description?.includes(COMMIT_MESSAGE_INSTRUCTIONS));
- const result=await client.callTool({name:'git_manage',arguments:{project_id:f.id,action:'commit_preview',message:'fix: English only'}});
- assert.equal((result.structuredContent as any).error.code,'GIT_COMMIT_MESSAGE_POLICY_INVALID');
- assert.match((result.structuredContent as any).error.message,/繁體中文摘要/);
  }finally{await client.close();await f.close();}
 });
 

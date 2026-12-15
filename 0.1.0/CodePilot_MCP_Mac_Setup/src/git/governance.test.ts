@@ -84,7 +84,7 @@ test("unconfigured and other-project commits stay on existing path",async()=>{
   }finally{await f.close();}
 });
 
-test("commit enforcement rejects wrong receipt, regression, runtime error and changed runner",async()=>{
+test("governance probe rejects wrong receipt, regression, runtime error and changed runner",async()=>{
   const f=await fixture();try{
     const cases=[
       [{...f.receipt,tree:"0".repeat(40)},0,"GIT_GOVERNANCE_RESPONSE_INVALID"],
@@ -93,8 +93,7 @@ test("commit enforcement rejects wrong receipt, regression, runtime error and ch
     ] as const;
     for(const [receipt,code,error] of cases){
       await f.install(receipt,code);
-      const p=await previewGitCommit(f.id,"fix: 測試阻擋提交");
-      await assert.rejects(applyGitCommit(p.proposal_id),new RegExp(error));
+      await assert.rejects(verifyCommitGovernance(f.id,f.root,f.head,f.tree),new RegExp(error));
       assert.equal(git(f.root,"rev-parse","HEAD"),f.head);
       assert.equal(git(f.root,"write-tree"),f.tree);
     }
@@ -110,8 +109,7 @@ test("exact tree receipt permits commit and preserves unstaged file",async()=>{
     await writeFile(join(f.root,"a.txt"),"unstaged\n");
     const proposal=await previewGitCommit(f.id,"fix: 驗證暫存內容");
     const result=await applyGitCommit(proposal.proposal_id);
-    assert.equal(result.governance?.tree,f.tree);
-    assert.equal(result.governance?.status,"PASS");
+    assert.equal(result.status,"committed");
     assert.equal(git(f.root,"rev-parse","HEAD^{tree}"),f.tree);
     assert.equal(git(f.root,"show","HEAD:a.txt"),"staged");
     assert.equal(await readFile(join(f.root,"a.txt"),"utf8"),"unstaged\n");

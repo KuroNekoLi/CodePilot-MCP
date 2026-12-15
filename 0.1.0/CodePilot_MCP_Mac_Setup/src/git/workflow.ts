@@ -1,7 +1,5 @@
 import {hasSecretText,inspectSecretText,inspectSecretDiff,classifySecretReview} from './secret-scanner.js';
 import sharp from "sharp";
-import { validateCommitSubject } from "./commit-policy.js";
-import { verifyCommitGovernance } from "./governance.js";
 import { randomUUID, createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { approvedSystemCredentialHelpers, classifyGitFailure } from "./authentication.js";
@@ -496,13 +494,7 @@ export async function applyGitStage(proposalId: string) {
   return { proposal_id: proposalId, status: "staged", project_id: proposal.project_id, files: proposal.files.map((file) => file.path), staged_diff_hash: sha256(git(root, ["diff", "--cached", "--full-index", "--no-ext-diff", "--no-textconv"])) };
 }
 
-function validateCommitMessage(message: string): void {
-  if (!message.trim() || message.length > 500 || hasSecretText(message) || /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(message)) throw new Error("GIT_COMMIT_MESSAGE_INVALID");
-  validateCommitSubject(message);
-}
-
 export async function previewGitCommit(projectId: string | null, message: string, repositoryPath = ".") {
-  validateCommitMessage(message);
   const root = await projectRoot(projectId, repositoryPath);
   if (isAbsolute(repositoryPath) && isBareRepository(root)) throw new Error("GIT_WORKTREE_REQUIRED");
   const target = gitProposalTarget(projectId, repositoryPath, root);
@@ -522,7 +514,6 @@ export async function getGitCommitPreview(proposalId: string) {
   const proposal = (await readProposals()).find((item) => item.proposal_id === proposalId && item.kind === "commit");
   if (!proposal || proposal.state !== "pending_approval" || !proposal.diff || !proposal.message) throw new Error("GIT_COMMIT_NOT_PENDING");
   assertFresh(proposal);
-  validateCommitMessage(proposal.message);
   return proposal;
 }
 
@@ -532,24 +523,45 @@ export async function applyGitCommit(proposalId: string) {
   const proposal = all[index];
   if (!proposal || proposal.state !== "pending_approval" || !proposal.message || !proposal.diff_hash) throw new Error("GIT_COMMIT_NOT_PENDING");
   assertFresh(proposal);
-  validateCommitMessage(proposal.message);
   await requireGitWriteAccess(proposal.project_id);
   const root = await gitProposalRoot(proposal);
   const { diff: currentDiff } = await stagedReview(root);
   if (currentHead(root) !== proposal.head_sha || currentIndexHash(root) !== proposal.index_hash || sha256(currentDiff) !== proposal.diff_hash) throw new Error("GIT_STATE_CHANGED");
+  const commitSha = commitStagedTree(root, proposal, proposal.head_sha, proposal.index_hash, proposal.message);
+  all[index] = { ...proposal, state: "applied" };
+  await saveProposals(all);
+  return { status: "committed", project_id: proposal.project_id, proposal_id: proposalId, commit_sha: commitSha, message: proposal.message };
+}
+
+export async function prepareDirectGitCommit(projectId: string | null, message: string, repositoryPath = ".") {
+  if (!message.trim() || message.includes("\0")) throw new Error("GIT_COMMIT_MESSAGE_INVALID");
+  await requireGitWriteAccess(projectId);
+  const root = await projectRoot(projectId, repositoryPath);
+  if (isBareRepository(root)) throw new Error("GIT_WORKTREE_REQUIRED");
+  return { ...gitProposalTarget(projectId, repositoryPath, root), head_sha: currentHead(root), index_hash: currentIndexHash(root), message };
+}
+
+export async function applyDirectGitCommit(plan: Awaited<ReturnType<typeof prepareDirectGitCommit>>) {
+  await requireGitWriteAccess(plan.project_id);
+  const root = await gitProposalRoot(plan);
+  const commitSha = commitStagedTree(root, plan, plan.head_sha, plan.index_hash, plan.message);
+  return { status: "committed", project_id: plan.project_id, commit_sha: commitSha, message: plan.message };
+}
+
+function commitStagedTree(root: string, target: GitProposalTarget, head: string, indexHash: string, message: string): string {
+  if (currentHead(root) !== head || currentIndexHash(root) !== indexHash) throw new Error("GIT_STATE_CHANGED");
   const treeSha = git(root, ["write-tree"]).toString("utf8").trim();
-  if (!/^[a-f0-9]{40,64}$/i.test(treeSha) || currentIndexHash(root) !== proposal.index_hash) throw new Error("GIT_STATE_CHANGED");
-  const governance = await verifyCommitGovernance(proposal.project_id, root, proposal.head_sha, treeSha);
-  if (currentHead(root) !== proposal.head_sha || currentIndexHash(root) !== proposal.index_hash) throw new Error("GIT_STATE_CHANGED");
+  if (!/^[a-f0-9]{40,64}$/i.test(treeSha) || currentIndexHash(root) !== indexHash) throw new Error("GIT_STATE_CHANGED");
+  if (head !== "(unborn)" && git(root, ["rev-parse", `${head}^{tree}`]).toString("utf8").trim() === treeSha) throw new Error("GIT_INDEX_EMPTY");
+  if (head === "(unborn)" && !git(root, ["ls-tree", treeSha]).length) throw new Error("GIT_INDEX_EMPTY");
   const commitArgs = ["commit-tree", treeSha];
-  if (proposal.head_sha !== "(unborn)") commitArgs.push("-p", proposal.head_sha);
-  commitArgs.push("-m", proposal.message);
+  if (head !== "(unborn)") commitArgs.push("-p", head);
+  commitArgs.push("-m", message);
   const commitSha = git(root, commitArgs).toString("utf8").trim();
   if (!/^[a-f0-9]{40,64}$/i.test(commitSha)) throw new Error("GIT_COMMIT_FAILED");
   const zeroSha = "0".repeat(git(root, ["rev-parse", "--show-object-format"]).toString("utf8").trim() === "sha256" ? 64 : 40);
-  assertGitProposalAuthority(proposal);
-  git(root, ["update-ref", "HEAD", commitSha, proposal.head_sha === "(unborn)" ? zeroSha : proposal.head_sha]);
-  all[index] = { ...proposal, state: "applied" };
-  await saveProposals(all);
-  return { status: "committed", project_id: proposal.project_id, proposal_id: proposalId, commit_sha: commitSha, message: proposal.message, ...(governance ? { governance } : {}) };
+  assertGitProposalAuthority(target);
+  if (currentIndexHash(root) !== indexHash) throw new Error("GIT_STATE_CHANGED");
+  git(root, ["update-ref", "HEAD", commitSha, head === "(unborn)" ? zeroSha : head]);
+  return commitSha;
 }

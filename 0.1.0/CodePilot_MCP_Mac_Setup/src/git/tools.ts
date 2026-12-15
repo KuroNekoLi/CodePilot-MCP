@@ -18,6 +18,8 @@ import {
   getGitStagePreview,
   previewGitCommit,
   getGitCommitPreview,
+  prepareDirectGitCommit,
+  applyDirectGitCommit,
   requireGitWriteAccess,
   gitProposalRoot,
 } from "./workflow.js";
@@ -159,7 +161,7 @@ export function registerGitTools(
     {
       title: "Read Git history, compare commits and manage changes",
       description:
-        "READ: status, diff, secret_review (path required; redacted risk classification only, cannot authorize writes), log (paginated), show (full message/author/dates/parents + files + paginated full binary diff), commit_files, file_diff (path required), compare (base_ref to ref), file_show, blame, branches, tags, remotes (names only), reflog, stash_list. Merge show defaults to parent=1; root commits compare to the empty tree. Follow next_offset until null; output over 2 MiB is rejected explicitly, never silently truncated. WRITE: stage_preview/stage_apply, commit_preview/commit_apply; operation_preview/operation_apply for unstage, branch_create/switch/delete, tag_create/delete, stash_push/apply/drop, fetch, pull_ff, push. With global Full Trust, pass an absolute repository root as repository_path and omit project_id; no project registration is needed. Use the same target for preview and apply. With a registered project, repository_path can be relative to its root. Full Trust authorizes scoped writes without approval cards. Restricted writes require effective project write access plus the Git MCP App Allow/Deny card; reopen a pending card with git_approval_show. Use explicit remote and branch name for remote operations. No force push, hard reset, rebase, arbitrary commands or automatic conflict resolution. Hooks/signing disabled; restore operations with custom filters require local review. Read-only calls do not change repository state. " + COMMIT_MESSAGE_INSTRUCTIONS,
+        "READ: status, diff, secret_review (path required; redacted risk classification only, cannot authorize writes), log (paginated), show (full message/author/dates/parents + files + paginated full binary diff), commit_files, file_diff (path required), compare (base_ref to ref), file_show, blame, branches, tags, remotes (names only), reflog, stash_list. Merge show defaults to parent=1; root commits compare to the empty tree. Follow next_offset until null; output over 2 MiB is rejected explicitly, never silently truncated. WRITE: stage_preview/stage_apply, commit (direct without commit preflight), commit_preview/commit_apply (legacy); operation_preview/operation_apply for unstage, branch_create/switch/delete, tag_create/delete, stash_push/apply/drop, fetch, pull_ff, push. With global Full Trust, pass an absolute repository root as repository_path and omit project_id; no project registration is needed. Use the same target for preview and apply. With a registered project, repository_path can be relative to its root. Full Trust authorizes scoped writes without approval cards. Restricted writes require effective project write access plus the Git MCP App Allow/Deny card; reopen a pending card with git_approval_show. Use explicit remote and branch name for remote operations. No force push, hard reset, rebase, arbitrary commands or automatic conflict resolution. Hooks/signing disabled; restore operations with custom filters require local review. Read-only calls do not change repository state. " + COMMIT_MESSAGE_INSTRUCTIONS,
       inputSchema: {
         project_id: z.string().min(1).max(100).optional().describe("Approved project ID. Omit it when using an absolute repository path with global Full Trust."),
         repository_path: z.string().min(1).max(4096).optional().describe("Absolute repository root with global Full Trust, or path relative to the approved project. Defaults to the project root when project_id is provided."),
@@ -183,6 +185,7 @@ export function registerGitTools(
           "stage_apply",
           "commit_preview",
           "commit_apply",
+          "commit",
           "operation_preview",
           "operation_apply",
         ]),
@@ -198,7 +201,7 @@ export function registerGitTools(
         end_line: z.number().int().min(1).optional(),
         paths: z.array(z.string().min(1).max(4096)).max(100).optional(),
         proposal_id: z.string().max(100).optional(),
-        message: z.string().max(500).optional().describe("For commit_preview: Conventional Commit type: 繁體中文摘要, e.g. fix: 修正播放器問題. For stash_push: optional stash label."),
+        message: z.string().max(500).optional().describe("For commit or commit_preview: commit message. For stash_push: optional stash label."),
         operation: z
           .enum([
             "unstage",
@@ -307,6 +310,13 @@ export function registerGitTools(
             await requireGitWriteAccess(project);
             const preview = await previewGitCommit(project, input.message, repositoryPath);
             data = project === null ? { ...preview, status: "preview" } : preview;
+            break;
+          }
+          case "commit": {
+            if (!input.message) throw new Error("GIT_COMMIT_MESSAGE_REQUIRED");
+            const plan = await prepareDirectGitCommit(project, input.message, repositoryPath);
+            data = await queue.requestWithPolicy(project, { operation: "commit", message: plan.message, head_sha: plan.head_sha },
+              () => applyDirectGitCommit(plan), recordGit);
             break;
           }
           case "stage_apply":
