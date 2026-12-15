@@ -1,0 +1,33 @@
+name: Memory History Ingestion CI
+on:
+  pull_request:
+    paths:
+      - '0.1.0/CodePilot_MCP_Mac_Setup/scripts/memory-history-*.mjs'
+      - '0.1.0/CodePilot_MCP_Mac_Setup/package.json'
+      - '.github/workflows/memory-history-ci.yml'
+  push:
+    branches: [main]
+    paths:
+      - '0.1.0/CodePilot_MCP_Mac_Setup/scripts/memory-history-*.mjs'
+      - '0.1.0/CodePilot_MCP_Mac_Setup/package.json'
+      - '.github/workflows/memory-history-ci.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: 0.1.0/CodePilot_MCP_Mac_Setup
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm run test:memory-history
