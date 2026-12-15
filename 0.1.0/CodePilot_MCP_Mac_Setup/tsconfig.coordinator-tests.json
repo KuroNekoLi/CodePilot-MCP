@@ -16,6 +16,14 @@
     "src/muse/main.ts",
     "src/workflows/bbc-firebase-sync.test.ts",
     "src/coordinator/claim-child.ts",
-    "src/coordinator/maintenance-native-admin.ts"
+    "src/coordinator/maintenance-native-admin.ts",
+    "src/coordinator/content-core.test.ts",
+    "src/coordinator/content-source.test.ts",
+    "src/workflows/authentic-content.ts",
+    "src/coordinator/original-content.test.ts",
+    "src/coordinator/original-budget.test.ts",
+    "src/coordinator/discovery-registry.test.ts",
+    "src/coordinator/youtube-admission.test.ts",
+    "src/workflows/original-content.test.ts"
   ]
 }

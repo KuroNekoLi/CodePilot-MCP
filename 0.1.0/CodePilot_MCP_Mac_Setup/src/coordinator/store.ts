@@ -4,6 +4,12 @@ import { isYoutubeDiscoveryInRange, resolveYoutubeDateRange, youtubeDateBounds, 
 import { BBC_PUBLICATION_MAX_TITLE_LENGTH } from "../workflows/bbc-publication-limits.js";
 import { BBC_WORKER_POOL, poolSlotAvailable, saturatedPoolStages, validateAgentSlot, type LiveAgentLease, type WorkerPoolSnapshot } from "./worker-pool.js";
 import { JOB_KEY_PATTERN, bbcVideoId } from "./job-key.js";
+import { CONTENT_WORKFLOWS, contentIdentity, contentWorkflowDefinition, isContentWorkflow } from "./content-core.js";
+import { validateAuthenticCandidate, type AuthenticSource } from "./content-source.js";
+import { generationRequestSchema, generationResultSchema,generationCaptureSchema } from "./original-content-contract.js";
+import { initOriginalBudget,reserveOriginalBudget,settleOriginalBudget,originalBudgetStatus } from "./original-budget.js";
+import {initDiscoveryRegistry} from "./discovery-registry.js";
+import {initYoutubeAdmission,productionYoutubeChannels,youtubeCandidateAllowed,reserveYoutubeAdmission,youtubeJobAdmissionAllowed} from "./youtube-admission.js";
 import { migrateBbcJobIdentity } from "./bbc-job-dedup.js";
 import Database from "better-sqlite3";
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
@@ -31,6 +37,7 @@ const ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,159}$/;
 const HASH = /^[a-f0-9]{64}$/;
 const capabilityPattern = /^[a-z][a-z0-9._-]{0,79}$/;
 export const BBC_WORKFLOW_ID = "bbc-pipeline-v1";
+const pooledWorkflow=(id:string)=>id===BBC_WORKFLOW_ID||isContentWorkflow(id);
 export const BBC_WORKFLOW_AUTHORIZATION = "bbc.pipeline";
 export const BBC_WORKER_TOOL_CAPABILITIES = new Set([
   "youtube.download", "bbc.classify", "asr", "subtitle.generate", "subtitle.review",
@@ -165,6 +172,13 @@ export function openCoordinatorDatabase(path: string): Database.Database {
       fencing_token INTEGER NOT NULL, created_at_ms INTEGER NOT NULL,
       UNIQUE(job_id, stage, receipt_type, receipt_sha256)
     ) STRICT;
+    CREATE TABLE IF NOT EXISTS coordinator_original_generation (
+      job_id TEXT PRIMARY KEY REFERENCES coordinator_jobs(job_id),
+      request_sha256 TEXT NOT NULL, script_sha256 TEXT NOT NULL, model TEXT NOT NULL,
+      worker_id TEXT NOT NULL REFERENCES coordinator_workers(worker_id), fencing_token INTEGER NOT NULL,
+      state TEXT NOT NULL CHECK(state IN ('STARTED','COMPLETED')),
+      result_json TEXT, created_at_ms INTEGER NOT NULL, updated_at_ms INTEGER NOT NULL
+    ) STRICT;
     CREATE TABLE IF NOT EXISTS coordinator_publications (
       publication_id TEXT PRIMARY KEY, job_id TEXT NOT NULL REFERENCES coordinator_jobs(job_id),
       idempotency_key TEXT NOT NULL, manifest_hash TEXT NOT NULL CHECK(length(manifest_hash)=64),
@@ -246,6 +260,9 @@ export function openCoordinatorDatabase(path: string): Database.Database {
     try{migrateBbcJobIdentity(db,()=>{if(schemaVersion>0&&!getCoordinatorMaintenance(db).drained)throw new Error("COORDINATOR_MAINTENANCE_NOT_DRAINED");});}
     catch(error){db.close();throw error;}
   }
+  initOriginalBudget(db);
+  initDiscoveryRegistry(db);
+  initYoutubeAdmission(db);
   db.pragma("user_version = 5");
   return db;
 }
@@ -316,6 +333,7 @@ function workflow(db: Database.Database, workflowId: string): WorkflowDefinition
 
 export function workerCanAccessWorkflow(db:Database.Database,capabilities:string[],workflowId:string):boolean{
   if(workflowId===BBC_WORKFLOW_ID)return hasBbcWorkflowAccess(capabilities);
+  if(isContentWorkflow(workflowId))return capabilities.includes(`workflow.${workflowId}`);
   const definition=workflow(db,workflowId),stageGrants=new Set(definition.stages.flatMap(stage=>stage.required_capabilities??[]));
   const independentlyAuthorized=capabilities.filter(capability=>capability!==BBC_WORKFLOW_AUTHORIZATION&&!(capabilities.includes(BBC_WORKFLOW_AUTHORIZATION)&&BBC_WORKER_TOOL_CAPABILITIES.has(capability)));
   return capabilities.includes(`workflow.${workflowId}`)||independentlyAuthorized.some(capability=>stageGrants.has(capability));
@@ -344,6 +362,11 @@ export function registerWorkflow(db: Database.Database, input: WorkflowDefinitio
     return { id: stage.id, required_capabilities: cleanCapabilities(stage.required_capabilities ?? []),
       completion_artifacts: [...new Set(stage.completion_artifacts ?? [])], completion_receipts: [...new Set(stage.completion_receipts ?? [])] };
   });
+  if(isContentWorkflow(input.workflow_id)){
+    const expected=contentWorkflowDefinition(input.workflow_id);
+    const expectedStages=expected.stages.map(s=>({id:s.id,required_capabilities:cleanCapabilities(s.required_capabilities??[]),completion_artifacts:s.completion_artifacts??[],completion_receipts:s.completion_receipts??[]}));
+    if(input.version!==expected.version||hashCanonical(stages)!==hashCanonical(expectedStages))throw Error("CONTENT_WORKFLOW_DEFINITION_INVALID");
+  }
   const prior = db.prepare("SELECT version,stages_json FROM coordinator_workflows WHERE workflow_id=?").get(input.workflow_id) as {version:string;stages_json:string}|undefined;
   if (prior && (prior.version !== input.version || prior.stages_json !== JSON.stringify(stages))) throw new Error("COORDINATOR_WORKFLOW_IMMUTABLE");
   db.prepare(`INSERT INTO coordinator_workflows VALUES(?,?,?, ?,?) ON CONFLICT(workflow_id) DO NOTHING`).run(input.workflow_id,input.version,JSON.stringify(stages),now,now);
@@ -425,9 +448,12 @@ export type CreateJobsResult={jobs:CoordinatorJob[];newly_created_job_keys:strin
 export type BbcDiscoverySweep={sweep_id:string;worker_id:string;agent_slot:number};
 const BBC_DISCOVERY_SWEEP_LEASE_MS=5*60_000;
 
-export function createJobs(db: Database.Database, workflowId: string, items: Array<{job_key:string;title:string;stage?:string;priority?:number;max_attempts?:number;checkpoint?:Record<string,unknown>}>, now = Date.now(), discoverySweep?:BbcDiscoverySweep,requireSweepForNewDuringDrain=false,dateRange?:YoutubeDateRange,requestWorkerId?:string):CreateJobsResult {
+export function createJobs(db: Database.Database, workflowId: string, items: Array<{job_key:string;title:string;stage?:string;priority?:number;max_attempts?:number;checkpoint?:Record<string,unknown>}>, now = Date.now(), discoverySweep?:BbcDiscoverySweep,requireSweepForNewDuringDrain=false,dateRange?:YoutubeDateRange,requestWorkerId?:string,contentSources?:ReadonlyMap<string,AuthenticSource>):CreateJobsResult {
   if(dateRange){if(workflowId!==BBC_WORKFLOW_ID||!discoverySweep||!requireSweepForNewDuringDrain)throw Error("COORDINATOR_DATE_RANGE_INVALID");youtubeDateBounds(dateRange,now);}
-  const eligible=(checkpoint:Record<string,unknown>|undefined)=>dateRange?isYoutubeDiscoveryInRange(checkpoint,now,dateRange):isRecentBbcDiscovery(checkpoint,now);
+  const eligible=(checkpoint:Record<string,unknown>|undefined,jobKey:string)=>{
+    const channel=productionYoutubeChannels(db,now).find(c=>c.id===checkpoint?.source_channel_id);
+    return Boolean(channel&&youtubeCandidateAllowed(channel,checkpoint,bbcVideoId(jobKey)??jobKey,now,youtubeDiscoveryPolicy().retention_days,dateRange));
+  };
   const definition = workflow(db,workflowId), stages = new Set(definition.stages.map(x=>x.id));
   if (items.length > 500) throw new Error("COORDINATOR_JOB_BATCH_LIMIT");
   const insert = db.prepare(`INSERT INTO coordinator_jobs(job_id,workflow_id,job_key,title,stage,status,priority,max_attempts,required_capabilities_json,available_at_ms,checkpoint_json,created_at_ms,updated_at_ms)
@@ -448,7 +474,23 @@ export function createJobs(db: Database.Database, workflowId: string, items: Arr
       if (!JOB_KEY_PATTERN.test(item.job_key) || !item.title.trim() || item.title.length > 500 || !stages.has(stage) ||
           (item.priority !== undefined && (!Number.isInteger(item.priority) || item.priority < -1000 || item.priority > 1000)) ||
           (item.max_attempts !== undefined && (!Number.isInteger(item.max_attempts) || item.max_attempts < 1 || item.max_attempts > 20))) throw new Error("COORDINATOR_JOB_INPUT_INVALID");
-      if(dateRange&&!eligible(item.checkpoint))continue;
+      if(dateRange&&!eligible(item.checkpoint,item.job_key))continue;
+      if(isContentWorkflow(workflowId)){
+        const parsed=contentIdentity(item.checkpoint?.content_identity);
+        if(parsed.workflowId!==workflowId||parsed.jobKey!==item.job_key||stage!==definition.stages[0]!.id)throw Error("CONTENT_JOB_IDENTITY_INVALID");
+        if(workflowId==="authentic-content-v1"&&requestWorkerId!==undefined){
+          const source=contentSources?.get(parsed.identity.sourceId);
+          if(!source)throw Error("CONTENT_SOURCE_NOT_ADMITTED");
+          const candidate=validateAuthenticCandidate(source,parsed.identity,item.checkpoint?.source_candidate,now);
+          if(candidate.title!==item.title)throw Error("CONTENT_SOURCE_TITLE_MISMATCH");
+          const existing=db.prepare("SELECT 1 FROM coordinator_jobs WHERE workflow_id=? AND job_key=?").get(workflowId,item.job_key);
+          if(!existing){
+            const start=Math.floor((now+8*3600000)/86400000)*86400000-8*3600000;
+            const count=db.prepare("SELECT COUNT(*) AS n FROM coordinator_jobs WHERE workflow_id=? AND created_at_ms>=? AND created_at_ms<? AND json_extract(checkpoint_json,'$.content_identity.sourceId')=?").get(workflowId,start,start+86400000,source.sourceId) as {n:number};
+            if(count.n>=source.dailyQuota)throw Error("CONTENT_SOURCE_DAILY_QUOTA");
+          }
+        }
+      }
       const videoId=workflowId===BBC_WORKFLOW_ID?bbcVideoId(item.job_key):undefined;
       const jobKey=videoId??item.job_key;
       if(workflowId===BBC_WORKFLOW_ID){
@@ -456,7 +498,7 @@ export function createJobs(db: Database.Database, workflowId: string, items: Arr
           const alias=db.prepare("SELECT * FROM coordinator_jobs WHERE workflow_id=? AND job_key IN (?,?) LIMIT 1").get(workflowId,videoId,`bbc-${videoId}`) as Record<string,unknown>|undefined;
           if(alias){
             // A recent, verified channel listing reactivates a formerly deferred item.
-            if(requireSweepForNewDuringDrain&&eligible(item.checkpoint)){
+            if(requireSweepForNewDuringDrain&&eligible(item.checkpoint,item.job_key)&&youtubeJobAdmissionAllowed(db,String(alias.job_id),videoId,item.checkpoint?.source_channel_id,now)){
               const existing=decodeJob(alias);
               const source=existing.checkpoint.source_channel_id;
               if(source===undefined||source===item.checkpoint?.source_channel_id){
@@ -476,11 +518,14 @@ export function createJobs(db: Database.Database, workflowId: string, items: Arr
         }
       }
       // The public BBC creation path must never recreate historical/undated jobs.
-      if(workflowId===BBC_WORKFLOW_ID&&requireSweepForNewDuringDrain&&!eligible(item.checkpoint))continue;
+      if(workflowId===BBC_WORKFLOW_ID&&requireSweepForNewDuringDrain&&!eligible(item.checkpoint,item.job_key))continue;
       const stageDefinition = definition.stages.find(x=>x.id===stage)!;
       const jobId = randomUUID();
+      const extended=workflowId===BBC_WORKFLOW_ID&&item.checkpoint?.source_channel_id!==undefined&&!YOUTUBE_CHANNELS.some(c=>c.id===item.checkpoint?.source_channel_id);
+      if(extended&&(!requireSweepForNewDuringDrain||!discoverySweep||!videoId||stage!=="DISCOVERY"||!reserveYoutubeAdmission(db,jobId,videoId,item.checkpoint?.source_channel_id,now)))continue;
+      const initialCheckpoint=extended?{source_url:"https://www.youtube.com/watch?v="+videoId,source_channel_id:item.checkpoint!.source_channel_id,source_channel_name:productionYoutubeChannels(db,now).find(c=>c.id===item.checkpoint!.source_channel_id)?.name,published_at:item.checkpoint!.published_at,published_at_precision:"estimated",live_status:item.checkpoint!.live_status}:item.checkpoint;
       const result = insert.run(jobId,workflowId,jobKey,item.title,stage,item.priority??0,item.max_attempts??4,
-        JSON.stringify(stageDefinition.required_capabilities),now,JSON.stringify({...item.checkpoint,...(dateRange?{requested_date_range:dateRange}:{})}),now,now);
+        JSON.stringify(stageDefinition.required_capabilities),now,JSON.stringify({...initialCheckpoint,...(dateRange?{requested_date_range:dateRange}:{})}),now,now);
       const row = db.prepare("SELECT * FROM coordinator_jobs WHERE workflow_id=? AND job_key=?").get(workflowId,jobKey) as Record<string,unknown>;
       rows.push(decodeJob(row));
       if (result.changes) {
@@ -528,7 +573,7 @@ export function beginBbcDiscoverySweep(db:Database.Database,workerId:string,agen
     db.prepare(`UPDATE coordinator_bbc_batch_state SET phase='DRAIN_STARTED_AND_NEW',discovery_sweep_id=?,discovery_worker_id=?,discovery_agent_slot=?,discovery_lease_until_ms=?,discovery_created_count=0,updated_at_ms=? WHERE id=1`)
       .run(sweepId,workerId,agentSlot,now+BBC_DISCOVERY_SWEEP_LEASE_MS,now);
     event(db,{workflow_id:BBC_WORKFLOW_ID,worker_id:workerId,event_type:"BBC_DISCOVERY_SWEEP_STARTED",payload:{agent_slot:agentSlot,sweep_id:sweepId},now});
-    return {acquired:true,sweep_id:sweepId,phase:"DRAIN_STARTED_AND_NEW",lease_until_ms:now+BBC_DISCOVERY_SWEEP_LEASE_MS,discovery_policy:discoveryPolicy};
+    return {acquired:true,sweep_id:sweepId,phase:"DRAIN_STARTED_AND_NEW",lease_until_ms:now+BBC_DISCOVERY_SWEEP_LEASE_MS,discovery_policy:discoveryPolicy,production_channels:productionYoutubeChannels(db,now)};
   }).immediate();
 }
 export function renewBbcDiscoverySweep(db:Database.Database,workerId:string,agentSlot:number,sweepId:string,now=Date.now()){
@@ -586,8 +631,8 @@ export function getBbcWorkerPool(db: Database.Database, workerId: string, now=Da
   const active=db.prepare(`SELECT j.job_id,j.stage,COALESCE(s.agent_slot,1) AS agent_slot
     FROM coordinator_jobs j LEFT JOIN coordinator_bbc_agent_slots s ON s.job_id=j.job_id
       AND s.worker_id=j.lease_owner AND s.fencing_token=j.fencing_token
-    WHERE j.workflow_id=? AND j.lease_owner=? AND j.status='RUNNING' AND j.lease_until_ms>?
-    ORDER BY agent_slot,j.job_id`).all(BBC_WORKFLOW_ID,workerId,now) as LiveAgentLease[];
+    WHERE j.workflow_id IN (?,?,?) AND j.lease_owner=? AND j.status='RUNNING' AND j.lease_until_ms>?
+    ORDER BY agent_slot,j.job_id`).all(BBC_WORKFLOW_ID,...CONTENT_WORKFLOWS,workerId,now) as LiveAgentLease[];
   return {...BBC_WORKER_POOL,active,active_count:active.length};
 }
 
@@ -598,30 +643,34 @@ export function assertBbcAgentSlot(db:Database.Database,jobId:string,workerId:st
   const row=db.prepare(`SELECT j.workflow_id,s.agent_slot FROM coordinator_jobs j
     LEFT JOIN coordinator_bbc_agent_slots s ON s.job_id=j.job_id AND s.worker_id=? AND s.fencing_token=?
     WHERE j.job_id=?`).get(workerId,fencingToken,jobId) as {workflow_id:string;agent_slot:number|null}|undefined;
-  if(row?.workflow_id===BBC_WORKFLOW_ID && (row.agent_slot??1)!==agentSlot) throw new Error("COORDINATOR_AGENT_SLOT_CONFLICT");
+  if(row&&pooledWorkflow(row.workflow_id) && (row.agent_slot??1)!==agentSlot) throw new Error("COORDINATOR_AGENT_SLOT_CONFLICT");
 }
 
-export function claimNextJob(db: Database.Database, workerId: string, workflowId: string, leaseMs = 300_000, now = Date.now(), jobKey?: string, agentSlot=1, recovery?:RecoveryClaim, sourceChannelId?:string, todayOnly=false, allowedStages?:readonly string[], publisherOnly=false, v3Only=false, semanticOnly=false): CoordinatorJob | null {
+export function claimNextJob(db: Database.Database, workerId: string, workflowId: string, leaseMs = 300_000, now = Date.now(), jobKey?: string, agentSlot=1, recovery?:RecoveryClaim, sourceChannelId?:string, todayOnly=false, allowedStages?:readonly string[], publisherOnly=false, v3Only=false, semanticOnly=false,sourceAdmissionProtocol=false): CoordinatorJob | null {
   if(todayOnly&&(workflowId!==BBC_WORKFLOW_ID||(!jobKey&&!recovery)))throw Error("COORDINATOR_TODAY_CLAIM_TARGET_REQUIRED");
-  if(recovery&&(workflowId!==BBC_WORKFLOW_ID||jobKey||!["REVIEW_REQUIRED","FAILED","BLOCKED"].includes(recovery.expectedStatus)))throw new Error("COORDINATOR_RECOVERY_TARGET_INVALID");
+  if(recovery&&(!pooledWorkflow(workflowId)||jobKey||!["REVIEW_REQUIRED","FAILED","BLOCKED"].includes(recovery.expectedStatus)))throw new Error("COORDINATOR_RECOVERY_TARGET_INVALID");
   if (!Number.isInteger(leaseMs) || leaseMs < 30_000 || leaseMs > 3_600_000) throw new Error("COORDINATOR_LEASE_RANGE_INVALID");
   const worker = db.prepare("SELECT capabilities_json,tool_capabilities_json FROM coordinator_workers WHERE worker_id=? AND revoked_at_ms IS NULL").get(workerId) as {capabilities_json:string;tool_capabilities_json:string}|undefined;
   if (!worker) throw new Error("COORDINATOR_WORKER_NOT_FOUND_OR_REVOKED");
   const capabilities = JSON.parse(worker.capabilities_json) as string[];
   const toolCapabilities=JSON.parse(worker.tool_capabilities_json) as string[];
   const isBbcWorkflow=workflowId===BBC_WORKFLOW_ID;
-  if(sourceChannelId&&(!isBbcWorkflow||recovery||!YOUTUBE_CHANNELS.some(c=>c.enabled&&c.id===sourceChannelId)))throw Error("COORDINATOR_SOURCE_CHANNEL_INVALID");
-  if(isBbcWorkflow)validateAgentSlot(agentSlot);
+  const usesPool=pooledWorkflow(workflowId);
+  if(sourceChannelId&&(!isBbcWorkflow||recovery||!productionYoutubeChannels(db,now).some(c=>c.enabled&&c.id===sourceChannelId)))throw Error("COORDINATOR_SOURCE_CHANNEL_INVALID");
+  if(usesPool)validateAgentSlot(agentSlot);
   if (isBbcWorkflow&&!hasBbcWorkflowAccess(capabilities)) throw new Error("COORDINATOR_WORKFLOW_FORBIDDEN");
   const definition = workflow(db,workflowId);
   if (!workerCanAccessWorkflow(db,capabilities,workflowId)) throw new Error("COORDINATOR_WORKFLOW_FORBIDDEN");
   const tx = db.transaction(() => {
     assertAdmission(db,workerId);
     recoverExpired(db,now);
-    const active=isBbcWorkflow?getBbcWorkerPool(db,workerId,now).active:[];
-    if(isBbcWorkflow&&!poolSlotAvailable(active,agentSlot))return null;
-    const saturated=isBbcWorkflow?saturatedPoolStages(active):[];
+    const active=usesPool?getBbcWorkerPool(db,workerId,now).active:[];
+    if(usesPool&&!poolSlotAvailable(active,agentSlot))return null;
+    const saturated=usesPool?saturatedPoolStages(active):[];
     const stageFilter=saturated.length?` AND stage NOT IN (${saturated.map(()=>"?").join(",")})`:"";
+    const contentStageFilter=isContentWorkflow(workflowId)?" AND stage NOT IN ('PUBLICATION','FINAL_VERIFICATION')":"";
+    const paidAdmissionFilter=workflowId==="original-content-v1"&&!recovery?
+      " AND (stage<>'AUDIO_GENERATION' OR EXISTS (SELECT 1 FROM coordinator_original_generation g LEFT JOIN coordinator_original_budget_ledger b USING(job_id) WHERE g.job_id=coordinator_jobs.job_id AND (g.state='COMPLETED' OR b.capture_json IS NOT NULL))"+(originalBudgetStatus(db,now).canGenerate?" OR NOT EXISTS (SELECT 1 FROM coordinator_original_generation g WHERE g.job_id=coordinator_jobs.job_id)":"")+")":"";
     const batchState=isBbcWorkflow?db.prepare("SELECT phase FROM coordinator_bbc_batch_state WHERE id=1").get() as {phase:string}:undefined;
     const deferredFilter=isBbcWorkflow?" AND NOT EXISTS (SELECT 1 FROM coordinator_bbc_deferred_jobs d WHERE d.job_id=coordinator_jobs.job_id)":"";
     const startedFirstOrder=isBbcWorkflow&&batchState?.phase==="DRAIN_STARTED_AND_NEW"?"CASE WHEN stage='DISCOVERY' AND attempt=0 THEN 1 ELSE 0 END,":"";
@@ -631,16 +680,23 @@ export function claimNextJob(db: Database.Database, workerId: string, workflowId
     const agedCutoff=now-6*3600000;
     const ageOrder=isBbcWorkflow?`CASE WHEN available_at_ms<=${agedCutoff} THEN 0 ELSE 1 END,CASE WHEN available_at_ms<=${agedCutoff} THEN available_at_ms ELSE 0 END ASC,`:"";
     const captionOrder=isBbcWorkflow?"CASE WHEN json_extract(checkpoint_json,'$.v3_publisher_fallback') IS NOT 1 AND ( (json_extract(checkpoint_json,'$.v3_source_caption.source_state')='PROVIDED_EN' AND json_extract(checkpoint_json,'$.v3_source_caption.status')='AVAILABLE') OR (json_extract(checkpoint_json,'$.v3_source_caption') IS NULL AND json_extract(checkpoint_json,'$.v3_caption_hint.source_state')='PROVIDED_EN')) AND stage IN ('DOWNLOAD','CLASSIFICATION','TRANSCRIPTION') THEN 0 ELSE 1 END,":"";
+    const compatibleSourceFilter=isBbcWorkflow&&!sourceAdmissionProtocol?" AND NOT EXISTS (SELECT 1 FROM coordinator_youtube_daily_admission a WHERE a.job_id=coordinator_jobs.job_id)":"";
     const sourceFilter=sourceChannelId?" AND json_extract(checkpoint_json,'$.source_channel_id')=?":"";
     const sourceParams=sourceChannelId?[sourceChannelId]:[];
     const requestedVideo=isBbcWorkflow&&jobKey?bbcVideoId(jobKey):undefined;
     const candidates = recovery
-      ? db.prepare(`SELECT * FROM coordinator_jobs WHERE workflow_id=? AND job_id=? AND status=? AND lease_owner IS NULL${deferredFilter} AND NOT EXISTS (SELECT 1 FROM coordinator_publications p WHERE p.job_id=coordinator_jobs.job_id AND p.state<>'PERMANENT_FAILURE')${stageFilter}`).all(workflowId,recovery.jobId,recovery.expectedStatus,...saturated) as Array<Record<string,unknown>>
+      ? db.prepare(`SELECT * FROM coordinator_jobs WHERE workflow_id=? AND job_id=? AND status=? AND lease_owner IS NULL${deferredFilter} AND NOT EXISTS (SELECT 1 FROM coordinator_publications p WHERE p.job_id=coordinator_jobs.job_id AND p.state<>'PERMANENT_FAILURE')${stageFilter}${compatibleSourceFilter}`).all(workflowId,recovery.jobId,recovery.expectedStatus,...saturated) as Array<Record<string,unknown>>
       : jobKey
-      ? db.prepare(`SELECT * FROM coordinator_jobs WHERE workflow_id=? AND job_key IN (?,?) AND status IN ('PENDING','RETRYABLE') AND available_at_ms<=?${stageFilter}${deferredFilter}${sourceFilter}`).all(workflowId,requestedVideo??jobKey,requestedVideo?`bbc-${requestedVideo}`:jobKey,now,...saturated,...sourceParams) as Array<Record<string,unknown>>
-      : db.prepare(`SELECT * FROM coordinator_jobs WHERE workflow_id=? AND status IN ('PENDING','RETRYABLE') AND available_at_ms<=?${stageFilter}${deferredFilter}${sourceFilter}
+      ? db.prepare(`SELECT * FROM coordinator_jobs WHERE workflow_id=? AND job_key IN (?,?) AND status IN ('PENDING','RETRYABLE') AND available_at_ms<=?${stageFilter}${contentStageFilter}${paidAdmissionFilter}${deferredFilter}${sourceFilter}${compatibleSourceFilter}`).all(workflowId,requestedVideo??jobKey,requestedVideo?`bbc-${requestedVideo}`:jobKey,now,...saturated,...sourceParams) as Array<Record<string,unknown>>
+      : db.prepare(`SELECT * FROM coordinator_jobs WHERE workflow_id=? AND status IN ('PENDING','RETRYABLE') AND available_at_ms<=?${stageFilter}${contentStageFilter}${paidAdmissionFilter}${deferredFilter}${sourceFilter}${compatibleSourceFilter}
         ORDER BY ${startedFirstOrder}${ageOrder}priority DESC,CASE stage ${stageRank} ELSE 0 END DESC,${captionOrder}CASE status WHEN 'RETRYABLE' THEN 0 ELSE 1 END,updated_at_ms ASC,job_id ASC LIMIT 100`).all(workflowId,now,...saturated,...sourceParams) as Array<Record<string,unknown>>;
     const job = candidates.find(row => {
+      if(workflowId==="original-content-v1"&&row.stage==="AUDIO_GENERATION"){
+        const generation=db.prepare("SELECT g.state,b.capture_json FROM coordinator_original_generation g LEFT JOIN coordinator_original_budget_ledger b USING(job_id) WHERE g.job_id=?").get(row.job_id) as {state:string;capture_json:string|null}|undefined;
+        if(generation?.state==="STARTED"&&!generation.capture_json&&!recovery)return false;
+        if(!generation&&!originalBudgetStatus(db,now).canGenerate)return false;
+      }
+      if(isContentWorkflow(workflowId)&&["PUBLICATION","FINAL_VERIFICATION"].includes(String(row.stage)))return false;
       if(allowedStages&&!allowedStages.includes(String(row.stage)))return false;
       const checkpoint=JSON.parse(String(row.checkpoint_json)) as Record<string,unknown>;
       if(v3Only&&checkpoint.quality_pipeline_version!==3)return false;
@@ -651,7 +707,8 @@ export function claimNextJob(db: Database.Database, workerId: string, workflowId
         if(checkpoint.quality_pipeline_version!==3||checkpoint.v3_publisher_fallback===true||checkpoint.v3_transcript_path==="ASR"||
           !(caption.source_state==="PROVIDED_EN"&&caption.status==="AVAILABLE"||!checkpoint.v3_source_caption&&hint.source_state==="PROVIDED_EN"&&hint.status==="READY"))return false;
       }
-      if(todayOnly&&!isYoutubeDiscoveryInRange(checkpoint,now,resolveYoutubeDateRange("today",undefined,undefined,now)))return false;
+      if(isBbcWorkflow&&!youtubeJobAdmissionAllowed(db,String(row.job_id),bbcVideoId(String(row.job_key))??String(row.job_key),checkpoint.source_channel_id,now))return false;
+      if(todayOnly&&!isYoutubeDiscoveryInRange(checkpoint,now,resolveYoutubeDateRange("today",undefined,undefined,now),productionYoutubeChannels(db,now)))return false;
       const migration=checkpoint.migration_provenance as Record<string,unknown>|undefined;
       if(checkpoint.reconciliation_required===true||migration?.reconciliation_required===true)return false;
       if(isBbcWorkflow&&toolCapabilities.some(capability=>BBC_GRANULAR_CAPABILITIES.has(capability))){
@@ -669,18 +726,20 @@ export function claimNextJob(db: Database.Database, workerId: string, workflowId
       WHERE job_id=? AND status=? AND fencing_token=?`)
       .run(recovery?0:1,workerId,leaseUntil,fencingToken,now,job.job_id,job.status,job.fencing_token).changes;
     if (changed !== 1) throw new Error("COORDINATOR_CLAIM_CONFLICT");
-    if(isBbcWorkflow)db.prepare(`INSERT INTO coordinator_bbc_agent_slots(job_id,worker_id,agent_slot,fencing_token)
+    if(usesPool)db.prepare(`INSERT INTO coordinator_bbc_agent_slots(job_id,worker_id,agent_slot,fencing_token)
       VALUES(?,?,?,?) ON CONFLICT(job_id) DO UPDATE SET worker_id=excluded.worker_id,agent_slot=excluded.agent_slot,fencing_token=excluded.fencing_token`)
       .run(job.job_id,workerId,agentSlot,fencingToken);
     if(recovery)db.prepare("INSERT INTO coordinator_bbc_recovery_leases(job_id,fencing_token,original_status) VALUES(?,?,?) ON CONFLICT(job_id) DO UPDATE SET fencing_token=excluded.fencing_token,original_status=excluded.original_status").run(job.job_id,fencingToken,recovery.expectedStatus);
-    event(db,{workflow_id:workflowId,job_id:String(job.job_id),worker_id:workerId,event_type:recovery?"RECOVERY_LEASE_CLAIMED":"JOB_CLAIMED",fencing_token:fencingToken,payload:{lease_until_ms:leaseUntil,stage:job.stage,...(isBbcWorkflow?{agent_slot:agentSlot}:{})},now});
+    event(db,{workflow_id:workflowId,job_id:String(job.job_id),worker_id:workerId,event_type:recovery?"RECOVERY_LEASE_CLAIMED":"JOB_CLAIMED",fencing_token:fencingToken,payload:{lease_until_ms:leaseUntil,stage:job.stage,...(usesPool?{agent_slot:agentSlot}:{})},now});
     const claimed=decodeJob(db.prepare("SELECT * FROM coordinator_jobs WHERE job_id=?").get(job.job_id) as Record<string,unknown>);
-    return isBbcWorkflow?{...claimed,agent_slot:agentSlot}:claimed;
+    return usesPool?{...claimed,agent_slot:agentSlot}:claimed;
   });
   return tx.immediate();
 }
 
 export function renewLease(db: Database.Database, jobId: string, lease: Lease, leaseMs?: number, now = Date.now()) {
+  const job=getJob(db,jobId);
+  if(job?.workflow_id===BBC_WORKFLOW_ID&&!youtubeJobAdmissionAllowed(db,jobId,bbcVideoId(job.job_key)??job.job_key,job.checkpoint.source_channel_id,now))throw Error("YOUTUBE_ADMISSION_REQUIRED");
   if (leaseMs !== undefined && (!Number.isInteger(leaseMs) || leaseMs < 30_000 || leaseMs > 3_600_000)) throw new Error("COORDINATOR_LEASE_RANGE_INVALID");
   const prior = db.prepare(`SELECT payload_json,occurred_at_ms FROM coordinator_events
     WHERE job_id=? AND worker_id=? AND fencing_token=? AND event_type IN ('JOB_CLAIMED','RECOVERY_LEASE_CLAIMED','LEASE_RENEWED')
@@ -829,10 +888,76 @@ export function reportCheckpoint(db: Database.Database, jobId: string, lease: Le
   const stage = definition.stages[stageIndex]!;
   const previous=JSON.parse(String((db.prepare("SELECT checkpoint_json FROM coordinator_jobs WHERE job_id=?").get(jobId) as {checkpoint_json:string}).checkpoint_json)) as Record<string,unknown>;
   const checkpoint = { ...previous, ...(input.patch??{}), ...(input.checkpoint??{}) };
+  if(isContentWorkflow(row.workflow_id)){
+    if(hashCanonical(previous.content_identity)!==hashCanonical(checkpoint.content_identity))throw Error("CONTENT_IDENTITY_IMMUTABLE");
+    if(row.workflow_id==="authentic-content-v1"&&JSON.stringify(previous.source_candidate)!==JSON.stringify(checkpoint.source_candidate))throw Error("CONTENT_SOURCE_CANDIDATE_IMMUTABLE");
+    if(["PUBLICATION","FINAL_VERIFICATION"].includes(row.stage))throw Error("CONTENT_PUBLICATION_NOT_ENABLED");
+    const oldHashes=v3Object(previous.hashes),nextHashes=v3Object(checkpoint.hashes);
+    for(const key of ["media","subtitle","learning_content"]){
+      if(oldHashes[key]!==undefined&&oldHashes[key]!==nextHashes[key])throw Error("CONTENT_REVIEWED_HASH_IMMUTABLE");
+    }
+    for(const key of ["transcript_sha256","alignment_sha256","asr_summary_sha256","content_publication_manifest_sha256","content_occurrence_index_sha256"]){
+      if(previous[key]!==undefined&&previous[key]!==checkpoint[key])throw Error("CONTENT_REVIEWED_EVIDENCE_IMMUTABLE");
+    }
+    if(input.status==="PENDING"){
+      const artifact=(stage:string,role:string,digest:unknown,dependency:unknown)=>{
+        if(typeof digest!=="string"||!HASH.test(digest)||typeof dependency!=="string"||!HASH.test(dependency)||!db.prepare("SELECT 1 FROM coordinator_artifact_refs WHERE job_id=? AND stage=? AND artifact_type=? AND sha256=? AND dependency_hash=?").get(jobId,stage,role,digest,dependency))throw Error("CONTENT_ARTIFACT_CHAIN_INVALID");
+      };
+      const reviewed=(stage:string,role:string,dependency:unknown,check:(payload:Record<string,unknown>,version:string)=>boolean)=>{
+        if(typeof dependency!=="string"||!HASH.test(dependency))throw Error("CONTENT_REVIEW_CHAIN_INVALID");
+        const receipts=db.prepare("SELECT payload_json,validator_version FROM coordinator_quality_receipts WHERE job_id=? AND stage=? AND receipt_type=? AND dependency_hash=?").all(jobId,stage,role,dependency) as Array<{payload_json:string;validator_version:string}>;
+        if(!receipts.some(r=>check(v3Object(JSON.parse(r.payload_json)),r.validator_version)))throw Error("CONTENT_REVIEW_CHAIN_INVALID");
+      };
+      const alignment=checkpoint.alignment_sha256,media=nextHashes.media,subtitle=nextHashes.subtitle,learning=nextHashes.learning_content;
+      if(row.stage==="TRANSCRIPT_ACQUISITION"){
+        artifact(row.stage,"transcript",checkpoint.transcript_sha256,media);
+        reviewed(row.stage,"transcript_review",checkpoint.transcript_sha256,p=>p.approved===true&&p.mediaSha256===media);
+      }
+      if(row.stage==="ALIGNMENT"){
+        artifact(row.stage,"asr_summary",checkpoint.asr_summary_sha256,media);
+        artifact(row.stage,"aligned_transcript",alignment,media);
+        reviewed(row.stage,"alignment_review",alignment,p=>p.approved===true&&p.mediaSha256===media&&p.summarySha256===checkpoint.asr_summary_sha256);
+      }
+      if(row.stage==="SUBTITLE_GENERATION")artifact(row.stage,"bilingual_srt",subtitle,alignment);
+      if(row.stage==="SUBTITLE_REVIEW")reviewed(row.stage,"subtitle_review",subtitle,p=>p.approved===true&&p.mediaSha256===media&&p.alignmentSha256===alignment);
+      if(row.stage==="LEARNING_CONTENT_GENERATION"){
+        artifact(row.stage,"learning_content",learning,subtitle);
+        reviewed(row.stage,"learning_review",learning,p=>p.approved===true&&p.subtitleSha256===subtitle);
+      }
+      if(row.stage==="CONTENT_VALIDATION"){
+        const dep=hashCanonical({media,subtitle,learning_content:learning});
+        artifact("CONTENT_VALIDATION","content_manifest",checkpoint.content_publication_manifest_sha256,dep);
+        artifact("CONTENT_VALIDATION","occurrence_index",checkpoint.content_occurrence_index_sha256,dep);
+        reviewed("CONTENT_VALIDATION","content_validation",dep,p=>p.status==="PASSED"&&p.manifestSha256===checkpoint.content_publication_manifest_sha256&&p.indexSha256===checkpoint.content_occurrence_index_sha256);
+        // The HTTP receipt endpoint rejects this reserved server-only validator identity.
+        reviewed("CONTENT_VALIDATION","native_validation",dep,(p,version)=>version==="coordinator-native-dart-v1"&&p.source===version&&p.status==="PASSED"&&p.media_sha256===media&&p.subtitle_sha256===subtitle&&p.learning_content_sha256===learning);
+        checkpoint.quality_gate={subtitle_reviewed:true,learning_reviewed:true,content_validation:true,native_validation:true};
+      }
+    }
+    if(row.workflow_id==="original-content-v1"){
+      for(const key of ["topic_sha256","fact_sha256","script_sha256"]){
+        if(previous[key]!==undefined&&checkpoint[key]!==previous[key])throw Error("ORIGINAL_EVIDENCE_IMMUTABLE");
+      }
+      if(row.stage==="AUDIO_GENERATION"&&input.status==="PENDING"){
+        const generation=db.prepare("SELECT state,result_json FROM coordinator_original_generation WHERE job_id=?").get(jobId) as {state:string;result_json:string|null}|undefined;
+        if(generation?.state!=="COMPLETED"||JSON.parse(generation.result_json!).mediaSha256!==(checkpoint.hashes as Record<string,unknown>|undefined)?.media)throw Error("ORIGINAL_GENERATION_INCOMPLETE");
+      }
+    }
+  }
   if(Object.hasOwn(input.checkpoint??{},"historical_title_repair"))
     throw Error("COORDINATOR_HISTORICAL_TITLE_REPAIR_INPUT_INVALID");
   if(row.workflow_id===BBC_WORKFLOW_ID&&typeof previous.source_channel_id==="string"&&checkpoint.source_channel_id!==previous.source_channel_id)
     throw Error("COORDINATOR_SOURCE_CHANNEL_STICKY");
+  if(row.workflow_id===BBC_WORKFLOW_ID){
+    const videoId=bbcVideoId(getJob(db,jobId)!.job_key)??"";
+    if(!youtubeJobAdmissionAllowed(db,jobId,videoId,checkpoint.source_channel_id,now)&&["RUNNING","PENDING","COMPLETED"].includes(input.status))throw Error("YOUTUBE_ADMISSION_REQUIRED");
+    const extended=typeof previous.source_channel_id==="string"&&!YOUTUBE_CHANNELS.some(c=>c.id===previous.source_channel_id);
+    if(extended&&checkpoint.source_url!==previous.source_url)throw Error("YOUTUBE_ADMISSION_SOURCE_URL_IMMUTABLE");
+    if(input.status==="PENDING"&&row.stage==="DISCOVERY"&&extended){
+      const hint=v3Object(checkpoint.v3_caption_hint);
+      if(hint.status!=="READY"||hint.video_id!==videoId||hint.channel_id!==checkpoint.source_channel_id)throw Error("YOUTUBE_ADMISSION_SOURCE_PROBE_REQUIRED");
+    }
+  }
   const v3=previous.quality_pipeline_version===3||checkpoint.quality_pipeline_version===3;
   if(v3){
     if(row.workflow_id!=="bbc-pipeline-v1"||(previous.quality_pipeline_version!==3&&row.stage!=="DOWNLOAD"))throw Error("COORDINATOR_V3_ADOPTION_STAGE_REQUIRED");
@@ -928,6 +1053,73 @@ export function reportCheckpoint(db: Database.Database, jobId: string, lease: Le
   return decodeJob(db.prepare("SELECT * FROM coordinator_jobs WHERE job_id=?").get(jobId) as Record<string,unknown>);
 }
 
+export function startOriginalGeneration(db:Database.Database,jobId:string,lease:Lease,input:unknown,now=Date.now()){
+  const req=generationRequestSchema.parse(input);
+  return db.transaction(()=>{
+    const row=assertLease(db,jobId,lease,now);
+    if(row.workflow_id!=="original-content-v1"||row.stage!=="AUDIO_GENERATION")throw Error("ORIGINAL_GENERATION_STAGE_INVALID");
+    const job=getJob(db,jobId)!;
+    if(job.checkpoint.script_sha256!==req.scriptSha256)throw Error("ORIGINAL_SCRIPT_HASH_MISMATCH");
+    const ref=db.prepare("SELECT 1 FROM coordinator_artifact_refs WHERE job_id=? AND stage='SCRIPT_GENERATION' AND artifact_type='script' AND sha256=?").get(jobId,req.scriptSha256);
+    const review=db.prepare("SELECT 1 FROM coordinator_quality_receipts WHERE job_id=? AND stage='SCRIPT_GENERATION' AND receipt_type='script_review' AND dependency_hash=?").get(jobId,req.scriptSha256);
+    if(!ref||!review)throw Error("ORIGINAL_SCRIPT_REVIEW_REQUIRED");
+    // Even if the first response was lost, do not give another grant.
+    const prior=db.prepare("SELECT state FROM coordinator_original_generation WHERE job_id=?").get(jobId) as {state:string}|undefined;
+    if(prior)throw Error(prior.state==="COMPLETED"?"ORIGINAL_GENERATION_ALREADY_COMPLETED":"ORIGINAL_GENERATION_RECONCILE_REQUIRED");
+    db.prepare("INSERT INTO coordinator_original_generation(job_id,request_sha256,script_sha256,model,worker_id,fencing_token,state,created_at_ms,updated_at_ms) VALUES(?,?,?,?,?,?,'STARTED',?,?)").run(jobId,req.requestSha256,req.scriptSha256,req.model,lease.worker_id,lease.fencing_token,now,now);
+    const budget=reserveOriginalBudget(db,jobId,now);
+    return {granted:true as const,requestSha256:req.requestSha256,budget};
+  }).immediate();
+}
+export function originalGenerationStatus(db:Database.Database,jobId:string,lease:Lease,now=Date.now()){
+ const row=assertLease(db,jobId,lease,now);
+ if(row.workflow_id!=="original-content-v1"||row.stage!=="AUDIO_GENERATION")throw Error("ORIGINAL_GENERATION_STAGE_INVALID");
+ const g=db.prepare("SELECT g.state,g.request_sha256,g.result_json,b.capture_json,b.settlement FROM coordinator_original_generation g LEFT JOIN coordinator_original_budget_ledger b USING(job_id) WHERE g.job_id=?").get(jobId) as {state:string;request_sha256:string;result_json:string|null;capture_json:string|null;settlement:string|null}|undefined;
+ if(!g)return {state:"NOT_STARTED" as const};
+ return {state:g.state==="COMPLETED"?"COMPLETED":g.capture_json?"CAPTURED":"RECONCILE_REQUIRED",requestSha256:g.request_sha256,...(g.capture_json?{capture:generationCaptureSchema.parse(JSON.parse(g.capture_json))}:{}),...(g.result_json?{result:generationResultSchema.parse(JSON.parse(g.result_json))}:{}),settlement:g.settlement};
+}
+export function captureOriginalGeneration(db:Database.Database,jobId:string,lease:Lease,input:unknown,now=Date.now()){
+ const capture=generationCaptureSchema.parse(input);
+ return db.transaction(()=>{
+  const row=assertLease(db,jobId,lease,now);
+  if(row.workflow_id!=="original-content-v1"||row.stage!=="AUDIO_GENERATION")throw Error("ORIGINAL_GENERATION_STAGE_INVALID");
+  const prior=db.prepare("SELECT g.state,g.request_sha256,g.script_sha256,g.worker_id,g.fencing_token,b.capture_json FROM coordinator_original_generation g JOIN coordinator_original_budget_ledger b USING(job_id) WHERE g.job_id=?").get(jobId) as {state:string;request_sha256:string;script_sha256:string;worker_id:string;fencing_token:number;capture_json:string|null}|undefined;
+  if(!prior||prior.request_sha256!==capture.requestSha256)throw Error("ORIGINAL_GENERATION_GRANT_MISMATCH");
+  if(prior.capture_json){
+   if(hashCanonical(JSON.parse(prior.capture_json))!==hashCanonical(capture))throw Error("ORIGINAL_GENERATION_CAPTURE_CONFLICT");
+   return {captured:true as const};
+  }
+  if(prior.state!=="STARTED"||prior.worker_id!==lease.worker_id||prior.fencing_token!==lease.fencing_token)throw Error("ORIGINAL_GENERATION_GRANT_MISMATCH");
+  if(!db.prepare("SELECT 1 FROM coordinator_artifact_refs WHERE job_id=? AND stage='AUDIO_GENERATION' AND artifact_type='generated_audio' AND sha256=? AND dependency_hash=?").get(jobId,capture.rawSha256,prior.script_sha256))throw Error("ORIGINAL_GENERATION_ARTIFACTS_REQUIRED");
+  settleOriginalBudget(db,jobId,capture.usage,now);
+  db.prepare("UPDATE coordinator_original_budget_ledger SET capture_json=?,updated_at_ms=? WHERE job_id=?").run(JSON.stringify(capture),now,jobId);
+  return {captured:true as const};
+ }).immediate();
+}
+export function finishOriginalGeneration(db:Database.Database,jobId:string,lease:Lease,input:unknown,now=Date.now()){
+  const result=generationResultSchema.parse(input);
+  return db.transaction(()=>{
+    const row=assertLease(db,jobId,lease,now);
+    if(row.workflow_id!=="original-content-v1"||row.stage!=="AUDIO_GENERATION")throw Error("ORIGINAL_GENERATION_STAGE_INVALID");
+    const refs=db.prepare("SELECT artifact_type,sha256 FROM coordinator_artifact_refs WHERE job_id=? AND stage='AUDIO_GENERATION'").all(jobId) as Array<{artifact_type:string;sha256:string}>;
+    if(!refs.some(r=>r.artifact_type==="generated_audio"&&r.sha256===result.rawSha256)||!refs.some(r=>r.artifact_type==="media"&&r.sha256===result.mediaSha256))throw Error("ORIGINAL_GENERATION_ARTIFACTS_REQUIRED");
+    const prior=db.prepare("SELECT state,result_json,worker_id,fencing_token,request_sha256 FROM coordinator_original_generation WHERE job_id=?").get(jobId) as {state:string;result_json:string|null;worker_id:string;fencing_token:number;request_sha256:string}|undefined;
+    if(!prior||prior.request_sha256!==result.requestSha256)throw Error("ORIGINAL_GENERATION_GRANT_MISMATCH");
+    const captured=db.prepare("SELECT capture_json FROM coordinator_original_budget_ledger WHERE job_id=?").get(jobId) as {capture_json:string|null}|undefined;
+    if(captured?.capture_json){
+      const capture=generationCaptureSchema.parse(JSON.parse(captured.capture_json));
+      if(hashCanonical(capture)!==hashCanonical({requestSha256:result.requestSha256,rawSha256:result.rawSha256,usage:result.usage}))throw Error("ORIGINAL_GENERATION_CAPTURE_CONFLICT");
+      if(!db.prepare("SELECT 1 FROM coordinator_artifact_refs WHERE job_id=? AND stage=\'AUDIO_GENERATION\' AND artifact_type=\'media\' AND sha256=? AND dependency_hash=?").get(jobId,result.mediaSha256,result.rawSha256))throw Error("ORIGINAL_GENERATION_ARTIFACTS_REQUIRED");
+    }else if(prior.worker_id!==lease.worker_id||prior.fencing_token!==lease.fencing_token)throw Error("ORIGINAL_GENERATION_GRANT_MISMATCH");
+    if(prior.state==="COMPLETED"){
+      if(hashCanonical(JSON.parse(prior.result_json!))!==hashCanonical(result))throw Error("ORIGINAL_GENERATION_RESULT_CONFLICT");
+      return {completed:true as const};
+    }
+    settleOriginalBudget(db,jobId,result.usage,now);
+    db.prepare("UPDATE coordinator_original_generation SET state='COMPLETED',result_json=?,updated_at_ms=? WHERE job_id=?").run(JSON.stringify(result),now,jobId);
+    return {completed:true as const};
+  }).immediate();
+}
 export function registerArtifact(db: Database.Database, jobId: string, lease: Lease, input: {sha256:string;size_bytes:number;artifact_type:string;schema_version?:string;validator_version?:string;dependency_hash?:string;storage_key:string;verifiedCorrectionReplay?:boolean}, now = Date.now()) {
   if (!HASH.test(input.sha256) || (input.dependency_hash && !HASH.test(input.dependency_hash)) ||
       !Number.isSafeInteger(input.size_bytes) || input.size_bytes < 0 || input.size_bytes > 256*1024*1024 || !capabilityPattern.test(input.artifact_type) ||
@@ -1022,6 +1214,8 @@ export function preparePublication(db: Database.Database, jobId: string, lease: 
   const create=db.transaction(()=>{
     const job=db.prepare("SELECT job_key,workflow_id FROM coordinator_jobs WHERE job_id=?").get(jobId) as {job_key:string;workflow_id:string}|undefined;
     if(!job)throw new Error("COORDINATOR_JOB_NOT_FOUND");
+    if(isContentWorkflow(job.workflow_id))throw Error("CONTENT_PUBLICATION_NOT_ENABLED");
+    if(job.workflow_id===BBC_WORKFLOW_ID&&!youtubeJobAdmissionAllowed(db,jobId,bbcVideoId(job.job_key)??job.job_key,getJob(db,jobId)?.checkpoint.source_channel_id,now))throw Error("YOUTUBE_ADMISSION_REQUIRED");
     const target={...input.target,material_id:input.target.material_id||`bbc_${bbcVideoId(job.job_key)??job.job_key}`},targetKey=hashCanonical({project:target.project,bucket:target.bucket,uid:target.uid,material_id:target.material_id});
     const requestHash = hashCanonical({job_id:jobId,manifest_hash:input.manifest_hash,target,quality_receipt_id:input.quality_receipt_id});
     const existing=db.prepare("SELECT publication_id,manifest_hash,state,request_hash,receipt_json,idempotency_key,publication_generation,target_key,target_json,request_worker_id FROM coordinator_publications WHERE job_id=? AND idempotency_key=?").get(jobId,input.idempotency_key) as any;
@@ -1053,12 +1247,108 @@ export function preparePublication(db: Database.Database, jobId: string, lease: 
   return {publication_id:saved.publication_id,idempotency_key:saved.idempotency_key,manifest_hash:saved.manifest_hash,state:saved.state,publication_generation:saved.publication_generation,target:JSON.parse(saved.target_json),prior_receipt:saved.receipt_json?JSON.parse(saved.receipt_json):null};
 }
 
+/** Read-only evidence gate for the owner-authorized private Sync V3 canary.
+ * Workers cannot create a publication from this result. */
+export function inspectPrivateContentPublication(db:Database.Database,jobId:string,target:PublicationTarget,nativeManifestSha:string){
+ const job=getJob(db,jobId);
+ if(!job||!isContentWorkflow(job.workflow_id))throw Error("CONTENT_PUBLICATION_JOB_INVALID");
+ const cp=job.checkpoint,i=contentIdentity(cp.content_identity),ref=i.ref;
+ if(i.workflowId!==job.workflow_id||i.jobKey!==job.job_key||ref.scope!=="private"||ref.ownerId!==target.uid||ref.materialId!==target.material_id)throw Error("CONTENT_PUBLICATION_TARGET_MISMATCH");
+ if(!HASH.test(nativeManifestSha)||job.title.trim().length<1||job.title.trim().length>80)throw Error("CONTENT_PUBLICATION_POLICY_INVALID");
+ const h=v3Object(cp.hashes),manifest=cp.content_publication_manifest_sha256,index=cp.content_occurrence_index_sha256;
+ for(const sha of [h.media,h.subtitle,h.learning_content,manifest,index])if(typeof sha!=="string"||!HASH.test(sha))throw Error("CONTENT_PUBLICATION_HASHES_REQUIRED");
+ const dep=hashCanonical({media:h.media,subtitle:h.subtitle,learning_content:h.learning_content});
+ const refs=listJobArtifacts(db,jobId) as Array<Record<string,unknown>>;
+ const evidence=(stage:string,role:string,digest:unknown,dependency?:unknown)=>{
+  if(typeof digest!=="string"||!HASH.test(digest)||!refs.some(r=>r.stage===stage&&r.artifact_type===role&&r.sha256===digest&&(dependency===undefined||r.dependency_hash===dependency)))throw Error("CONTENT_PUBLICATION_ARTIFACT_CHAIN_INVALID:"+role);
+ };
+ const reviewed=(stage:string,role:string,dependency:unknown,check:(p:Record<string,unknown>,version:string)=>boolean)=>{
+  if(typeof dependency!=="string"||!HASH.test(dependency))throw Error("CONTENT_PUBLICATION_REVIEW_CHAIN_INVALID:"+role);
+  const rows=db.prepare("SELECT receipt_id,receipt_sha256,validator_version,payload_json FROM coordinator_quality_receipts WHERE job_id=? AND stage=? AND receipt_type=? AND dependency_hash=?").all(jobId,stage,role,dependency) as Array<{receipt_id:string;receipt_sha256:string;validator_version:string;payload_json:string}>;
+  for(const r of rows){const p=v3Object(JSON.parse(r.payload_json));if(hashCanonical(p)===r.receipt_sha256&&check(p,r.validator_version))return {...r,payload:p};}
+  throw Error("CONTENT_PUBLICATION_REVIEW_CHAIN_INVALID:"+role);
+ };
+ const approved=(p:Record<string,unknown>)=>p.approved===true&&typeof p.reviewer==="string"&&p.reviewer.trim().length>0&&typeof p.notes==="string"&&p.notes.trim().length>0;
+ if(i.identity.productionType==="authentic"){
+  const meta=refs.filter(r=>r.stage==="DISCOVERY"&&r.artifact_type==="source_metadata");
+  if(meta.length!==1)throw Error("CONTENT_PUBLICATION_SOURCE_METADATA_INVALID");
+  const candidate=v3Object(cp.source_candidate);
+  reviewed("SOURCE_VALIDATION","source_review",meta[0]!.sha256,p=>approved(p)&&p.scope==="private"&&p.sourceId===i.identity.sourceId&&p.sourceUrl===candidate.sourceUrl&&p.metadataSha256===meta[0]!.sha256&&typeof p.termsUrl==="string");
+  evidence("MEDIA_ACQUISITION","media",h.media);
+  evidence("TRANSCRIPT_ACQUISITION","transcript",cp.transcript_sha256,h.media);
+  reviewed("TRANSCRIPT_ACQUISITION","transcript_review",cp.transcript_sha256,p=>approved(p)&&p.mediaSha256===h.media);
+ }else{
+  evidence("TOPIC_DISCOVERY","source_metadata",cp.topic_sha256);
+  evidence("FACT_VERIFICATION","fact_sources",cp.fact_sha256);
+  evidence("SCRIPT_GENERATION","script",cp.script_sha256);
+  reviewed("FACT_VERIFICATION","fact_review",cp.fact_sha256,approved);
+  reviewed("SCRIPT_GENERATION","script_review",cp.script_sha256,approved);
+  evidence("AUDIO_GENERATION","media",h.media);
+  const g=db.prepare("SELECT state,result_json FROM coordinator_original_generation WHERE job_id=?").get(jobId) as {state:string;result_json:string|null}|undefined;
+  if(g?.state!=="COMPLETED"||generationResultSchema.parse(JSON.parse(g.result_json!)).mediaSha256!==h.media)throw Error("CONTENT_PUBLICATION_GENERATION_INCOMPLETE");
+ }
+ evidence("ALIGNMENT","asr_summary",cp.asr_summary_sha256,h.media);
+ evidence("ALIGNMENT","aligned_transcript",cp.alignment_sha256,h.media);
+ reviewed("ALIGNMENT","alignment_review",cp.alignment_sha256,p=>approved(p)&&p.mediaSha256===h.media&&p.summarySha256===cp.asr_summary_sha256);
+ evidence("SUBTITLE_GENERATION","bilingual_srt",h.subtitle,cp.alignment_sha256);
+ reviewed("SUBTITLE_REVIEW","subtitle_review",h.subtitle,p=>approved(p)&&p.mediaSha256===h.media&&p.alignmentSha256===cp.alignment_sha256);
+ evidence("LEARNING_CONTENT_GENERATION","learning_content",h.learning_content,h.subtitle);
+ reviewed("LEARNING_CONTENT_GENERATION","learning_review",h.learning_content,p=>approved(p)&&p.subtitleSha256===h.subtitle);
+ evidence("CONTENT_VALIDATION","content_manifest",manifest,dep);
+ evidence("CONTENT_VALIDATION","occurrence_index",index,dep);
+ reviewed("CONTENT_VALIDATION","content_validation",dep,p=>p.status==="PASSED"&&p.manifestSha256===manifest&&p.indexSha256===index&&hashCanonical(p.hashes)===dep);
+ const native=reviewed("CONTENT_VALIDATION","native_validation",dep,(p,v)=>v==="coordinator-native-dart-v1"&&p.source===v&&p.status==="PASSED"&&p.engine==="ELP Dart VM"&&p.native_manifest_sha256===nativeManifestSha&&p.media_sha256===h.media&&p.subtitle_sha256===h.subtitle&&p.learning_content_sha256===h.learning_content);
+ return {job,identity:i.identity,ref,manifestSha256:String(manifest),native,refs,hashes:h,qualityGate:{subtitle_reviewed:true,learning_reviewed:true,content_validation:true,native_validation:true}};
+}
+/** Revalidate only a pending, unqueued exact private release against the current
+ * Native Bundle; retained artifacts and generation spend are not altered. */
+export function revalidatePrivateContentCanary(db:Database.Database,jobId:string,target:PublicationTarget,releaseId:string,manifestSha256:string,now=Date.now()){
+ return db.transaction(()=>{
+  const job=getJob(db,jobId);
+  if(!job||!isContentWorkflow(job.workflow_id))throw Error("CONTENT_PUBLICATION_JOB_INVALID");
+  const identity=contentIdentity(job.checkpoint.content_identity);
+  if(identity.workflowId!==job.workflow_id||identity.jobKey!==job.job_key||identity.ref.scope!=="private"||identity.ref.ownerId!==target.uid||identity.ref.materialId!==target.material_id||identity.ref.releaseId!==releaseId||job.checkpoint.content_publication_manifest_sha256!==manifestSha256)throw Error("CONTENT_PUBLICATION_TARGET_MISMATCH");
+  if(job.stage!=="PUBLICATION"||job.status!=="PENDING"||job.lease_owner!==null||db.prepare("SELECT 1 FROM coordinator_publications WHERE job_id=?").get(jobId))throw Error("CONTENT_PUBLICATION_STAGE_INVALID");
+  if(effectiveSession(db)||activeSession(db,{type:"PUBLISHER",id:"PUBLISHER"}))throw Error("CONTENT_PUBLICATION_MAINTENANCE_HOLD");
+  const stage=contentWorkflowDefinition(identity.workflowId).stages.find(s=>s.id==="CONTENT_VALIDATION")!;
+  const checkpoint={...job.checkpoint,quality_gate:{...v3Object(job.checkpoint.quality_gate),native_validation:false}};
+  db.prepare("UPDATE coordinator_jobs SET stage='CONTENT_VALIDATION',attempt=0,required_capabilities_json=?,checkpoint_json=?,available_at_ms=?,updated_at_ms=? WHERE job_id=? AND stage='PUBLICATION' AND status='PENDING'").run(JSON.stringify(stage.required_capabilities??[]),JSON.stringify(checkpoint),now,now,jobId);
+  event(db,{workflow_id:job.workflow_id,job_id:jobId,event_type:"PRIVATE_CONTENT_NATIVE_REVALIDATION_REQUESTED",payload:{materialId:target.material_id,releaseId,manifestSha256},now});
+  return {job_id:jobId,stage:"CONTENT_VALIDATION",status:"PENDING"};
+ }).immediate();
+}
+/** Single-material, explicit admin admission, atomically owned by the existing
+ * Publisher. No worker-supplied quality gate, no automatic scheduling. */
+export function preparePrivateContentCanary(db:Database.Database,jobId:string,target:PublicationTarget,nativeManifestSha:string,input:{releaseId:string;manifestSha256:string;category:string;reviewEvidence:string},now=Date.now()){
+ return db.transaction(()=>{
+  const plan=inspectPrivateContentPublication(db,jobId,target,nativeManifestSha);
+  if(plan.ref.releaseId!==input.releaseId||plan.manifestSha256!==input.manifestSha256||!input.category.trim()||input.category.length>80||input.reviewEvidence.trim().length<12||input.reviewEvidence.length>2000)throw Error("CONTENT_PUBLICATION_APPROVAL_MISMATCH");
+  const targetKey=hashCanonical(target),requestHash=hashCanonical({jobId,target,nativeManifestSha,...input});
+  const existing=db.prepare("SELECT * FROM coordinator_publications WHERE job_id=?").all(jobId) as Array<PublicationRow&{request_hash:string}>;
+  if(existing.length){if(existing.length!==1||existing[0]!.request_hash!==requestHash)throw Error("CONTENT_PUBLICATION_APPROVAL_CONFLICT");return {publication_id:existing[0]!.publication_id,state:existing[0]!.state,manifest_hash:existing[0]!.manifest_hash};}
+  if(effectiveSession(db)||activeSession(db,{type:"PUBLISHER",id:"PUBLISHER"}))throw Error("CONTENT_PUBLICATION_MAINTENANCE_HOLD");
+  if(plan.job.stage!=="PUBLICATION"||plan.job.status!=="PENDING"||plan.job.lease_owner!==null)throw Error("CONTENT_PUBLICATION_STAGE_INVALID");
+  if(db.prepare("SELECT 1 FROM coordinator_publications WHERE target_key=?").get(targetKey))throw Error("CONTENT_PUBLICATION_TARGET_ALREADY_USED");
+  const publicationId=randomUUID();
+  db.prepare("INSERT INTO coordinator_publications(publication_id,job_id,idempotency_key,manifest_hash,state,request_hash,target_key,target_json,publication_generation,quality_receipt_id,created_at_ms,updated_at_ms) VALUES(?,?,?,?,'REQUESTED',?,?,?,?,?,?,?)").run(publicationId,jobId,"private-content-canary-v1",plan.manifestSha256,requestHash,targetKey,JSON.stringify(target),1,plan.native.receipt_id,now,now);
+  const cp={...plan.job.checkpoint,category:input.category,quality_gate:plan.qualityGate};
+  db.prepare("UPDATE coordinator_jobs SET checkpoint_json=?,status='BLOCKED',updated_at_ms=? WHERE job_id=? AND stage='PUBLICATION' AND status='PENDING'").run(JSON.stringify(cp),now,jobId);
+  event(db,{workflow_id:plan.job.workflow_id,job_id:jobId,event_type:"PRIVATE_CONTENT_CANARY_APPROVED",payload:{publicationId,target,releaseId:input.releaseId,manifestSha256:input.manifestSha256,nativeReceiptId:plan.native.receipt_id,reviewEvidence:input.reviewEvidence,category:input.category},now});
+  return {publication_id:publicationId,state:"REQUESTED",manifest_hash:plan.manifestSha256};
+ }).immediate();
+}
+
 export type PublicationRow={publication_id:string;job_id:string;manifest_hash:string;state:string;target_key:string;target_json:string;publication_generation:number;quality_receipt_id:string;publisher_owner:string|null;publisher_lease_until_ms:number|null;execution_attempt:number;request_worker_id:string|null;authorized_fencing_token:number|null};
-export function claimPublication(db:Database.Database,owner:string,now=Date.now(),leaseMs=120_000,canaryMaterialId?:string):PublicationRow|null{
+export function claimPublication(db:Database.Database,owner:string,now=Date.now(),leaseMs=120_000,canaryMaterialId?:string,unifiedMaterialId?:string):PublicationRow|null{
   if(canaryMaterialId!==undefined&&!/^[A-Za-z0-9_-]{1,128}$/.test(canaryMaterialId))throw Error("COORDINATOR_PROJECTION_CANARY_INVALID");
+  if(unifiedMaterialId!==undefined&&(!/^content_[a-f0-9]{64}$/.test(unifiedMaterialId)||canaryMaterialId!==undefined))throw Error("CONTENT_PUBLICATION_CANARY_INVALID");
+  const unifiedFilter=unifiedMaterialId===undefined?
+   " AND NOT EXISTS (SELECT 1 FROM coordinator_jobs j WHERE j.job_id=coordinator_publications.job_id AND j.workflow_id IN ('authentic-content-v1','original-content-v1'))":
+   " AND json_extract(target_json,'$.material_id')=? AND EXISTS (SELECT 1 FROM coordinator_jobs j WHERE j.job_id=coordinator_publications.job_id AND j.workflow_id IN ('authentic-content-v1','original-content-v1'))";
   const claim=db.transaction(()=>{
     if(effectiveSession(db)||activeSession(db,{type:"PUBLISHER",id:"PUBLISHER"}))return null;
-    const row=db.prepare(`SELECT * FROM coordinator_publications WHERE state IN ('REQUESTED','RECONCILE_REQUIRED','RETRYABLE_FAILURE') AND (publisher_lease_until_ms IS NULL OR publisher_lease_until_ms<=?) AND (? IS NULL OR (json_extract(target_json,'$.material_id')=? AND NOT EXISTS (SELECT 1 FROM coordinator_publications prior WHERE prior.state='COMPLETED' AND json_extract(prior.target_json,'$.material_id')=?))) ORDER BY created_at_ms LIMIT 1`).get(now,canaryMaterialId??null,canaryMaterialId??null,canaryMaterialId??null) as PublicationRow|undefined;
+    const rightsFilter=" AND NOT EXISTS (SELECT 1 FROM coordinator_youtube_daily_admission a WHERE a.job_id=coordinator_publications.job_id AND NOT EXISTS (SELECT 1 FROM coordinator_youtube_admission g JOIN coordinator_discovery_registry r ON r.id=1 JOIN json_each(r.sources_json) s WHERE g.video_id=a.video_id AND g.channel_id=a.channel_id AND g.source_id=a.source_id AND g.enabled=1 AND g.valid_until_ms>? AND json_extract(s.value,'$.sourceId')=g.source_id AND json_extract(s.value,'$.channelId')=g.channel_id AND json_extract(s.value,'$.enabled')=1))";
+    const row=db.prepare(`SELECT * FROM coordinator_publications WHERE state IN ('REQUESTED','RECONCILE_REQUIRED','RETRYABLE_FAILURE') AND (publisher_lease_until_ms IS NULL OR publisher_lease_until_ms<=?) AND (? IS NULL OR (json_extract(target_json,'$.material_id')=? AND NOT EXISTS (SELECT 1 FROM coordinator_publications prior WHERE prior.state='COMPLETED' AND json_extract(prior.target_json,'$.material_id')=?)))${unifiedFilter}${rightsFilter} ORDER BY created_at_ms LIMIT 1`).get(now,canaryMaterialId??null,canaryMaterialId??null,canaryMaterialId??null,...(unifiedMaterialId===undefined?[]:[unifiedMaterialId]),now) as PublicationRow|undefined;
     if(!row)return null;
     const changed=db.prepare("UPDATE coordinator_publications SET state='PUBLISHING',publisher_owner=?,publisher_lease_until_ms=?,execution_attempt=execution_attempt+1,updated_at_ms=? WHERE publication_id=? AND (publisher_lease_until_ms IS NULL OR publisher_lease_until_ms<=?)").run(owner,now+leaseMs,now,row.publication_id,now).changes;
     if(changed!==1)return null;
@@ -1088,7 +1378,7 @@ export function finishPublication(db:Database.Database,row:PublicationRow,owner:
     if(!current||current.publisher_owner!==owner||!current.publisher_lease_until_ms||current.publisher_lease_until_ms<=now||current.state!=="PUBLISHING")throw new Error("COORDINATOR_PUBLISHER_OWNERSHIP_LOST");
     const receiptJson=JSON.stringify(receipt);
     db.prepare("UPDATE coordinator_publications SET state='COMPLETED',receipt_json=?,publisher_owner=NULL,publisher_lease_until_ms=NULL,last_error_code=NULL,updated_at_ms=? WHERE publication_id=? AND publisher_owner=?").run(receiptJson,now,row.publication_id,owner);
-    db.prepare("UPDATE coordinator_jobs SET status='COMPLETED',lease_owner=NULL,lease_until_ms=NULL,updated_at_ms=? WHERE job_id=? AND status='BLOCKED'").run(now,row.job_id);
+    db.prepare("UPDATE coordinator_jobs SET stage=CASE WHEN workflow_id IN ('authentic-content-v1','original-content-v1') THEN 'FINAL_VERIFICATION' ELSE stage END,status='COMPLETED',lease_owner=NULL,lease_until_ms=NULL,updated_at_ms=? WHERE job_id=? AND status='BLOCKED'").run(now,row.job_id);
     db.prepare("INSERT INTO coordinator_events(event_id,workflow_id,job_id,event_type,payload_json,occurred_at_ms) SELECT ?,workflow_id,?,'PUBLICATION_COMPLETED',?,? FROM coordinator_jobs WHERE job_id=?").run(randomUUID(),row.job_id,JSON.stringify({publication_id:row.publication_id,receipt_hash:hashCanonical(receipt)}),now,row.job_id);
   });finish.immediate();
 }
@@ -1163,15 +1453,15 @@ export function listJobQualityReceipts(db:Database.Database,jobId:string) {
 }
 
 type JobListInput={workflow_id?:string;status?:CoordinatorStatus;limit?:number;offset?:number;today_only?:boolean};
-function jobListFilter(input:JobListInput,now=Date.now(),includeStatus=true){
+function jobListFilter(input:JobListInput,now=Date.now(),includeStatus=true,channels=YOUTUBE_CHANNELS){
   const clauses:string[]=[],params:unknown[]=[];
   if(input.workflow_id){clauses.push("workflow_id=?");params.push(input.workflow_id);}
   if(includeStatus&&input.status){if(!COORDINATOR_STATUSES.includes(input.status))throw new Error("COORDINATOR_STATUS_INVALID");clauses.push("status=?");params.push(input.status);}
   if(input.today_only){
     if(input.workflow_id!==BBC_WORKFLOW_ID)throw new Error("COORDINATOR_TODAY_FILTER_WORKFLOW_INVALID");
     const {from,until}=youtubeDateBounds(resolveYoutubeDateRange("today",undefined,undefined,now),now);
-    clauses.push(`json_extract(checkpoint_json,'$.source_channel_id') IN (${YOUTUBE_CHANNELS.filter(c=>c.enabled).map(()=>"?").join(",")})`);
-    params.push(...YOUTUBE_CHANNELS.filter(c=>c.enabled).map(c=>c.id));
+    clauses.push(`json_extract(checkpoint_json,'$.source_channel_id') IN (${channels.filter(c=>c.enabled).map(()=>"?").join(",")})`);
+    params.push(...channels.filter(c=>c.enabled).map(c=>c.id));
     clauses.push("(json_extract(checkpoint_json,'$.live_status') IS NULL OR json_extract(checkpoint_json,'$.live_status') NOT IN ('is_live','is_upcoming','post_live'))");
     clauses.push("CAST(strftime('%s',json_extract(checkpoint_json,'$.published_at')) AS INTEGER)*1000>=? AND CAST(strftime('%s',json_extract(checkpoint_json,'$.published_at')) AS INTEGER)*1000<?");
     params.push(from,until);
@@ -1181,7 +1471,7 @@ function jobListFilter(input:JobListInput,now=Date.now(),includeStatus=true){
 export function listJobs(db: Database.Database, input: JobListInput = {}) {
   const limit = input.limit ?? 50, offset = input.offset ?? 0;
   if (!Number.isInteger(limit)||limit<1||limit>500||!Number.isInteger(offset)||offset<0) throw new Error("COORDINATOR_QUERY_LIMIT_INVALID");
-  const filter=jobListFilter(input);
+  const filter=jobListFilter(input,Date.now(),true,productionYoutubeChannels(db));
   return db.prepare(`SELECT * FROM coordinator_jobs ${filter.where} ORDER BY updated_at_ms DESC,job_id ASC LIMIT ? OFFSET ?`)
     .all(...filter.params,limit,offset).map(row=>decodeJob(row as Record<string,unknown>));
 }
@@ -1193,7 +1483,7 @@ export function listWorkflowJobPage(db:Database.Database,input:{workflow_id:stri
     for(const row of db.prepare("SELECT status,COUNT(*) AS count FROM coordinator_jobs WHERE workflow_id=? GROUP BY status").all(input.workflow_id) as Array<{status:CoordinatorStatus;count:number}>)
       status_counts[row.status]=row.count;
     const total_count=Object.values(status_counts).reduce((sum,count)=>sum+count,0);
-    const matching_count=input.today_only?Number((()=>{const filter=jobListFilter(input);return db.prepare(`SELECT COUNT(*) AS count FROM coordinator_jobs ${filter.where}`).get(...filter.params) as {count:number};})().count):input.status?status_counts[input.status]:total_count;
+    const matching_count=input.today_only?Number((()=>{const filter=jobListFilter(input,Date.now(),true,productionYoutubeChannels(db));return db.prepare(`SELECT COUNT(*) AS count FROM coordinator_jobs ${filter.where}`).get(...filter.params) as {count:number};})().count):input.status?status_counts[input.status]:total_count;
     const sources=input.workflow_id===BBC_WORKFLOW_ID?db.prepare("SELECT json_extract(checkpoint_json,'$.source_channel_id') AS channel_id,status,COUNT(*) AS count FROM coordinator_jobs WHERE workflow_id=? GROUP BY channel_id,status").all(input.workflow_id):[];
     return {jobs,source_counts:sources,offset:input.offset,limit:input.limit,next_offset:input.offset+jobs.length<matching_count?input.offset+jobs.length:null,
       summary:{total_count,matching_count,status_counts,pending_or_retryable:status_counts.PENDING+status_counts.RETRYABLE,

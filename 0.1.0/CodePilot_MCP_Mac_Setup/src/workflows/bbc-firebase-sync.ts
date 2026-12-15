@@ -4,7 +4,8 @@ import { chmodSync, closeSync, createReadStream, lstatSync, mkdirSync, openSync,
 import { basename, extname, join, relative, resolve, sep } from "node:path";
 import { Readable } from "node:stream";
 import { homedir } from "node:os";
-import { validateBbcArtifacts } from "./bbc-quality.js";
+import { validateBbcArtifacts, validateAudioLearningArtifacts } from "./bbc-quality.js";
+import { contentIdentity, type ContentIdentity } from "../publisher/content-identity.js";
 import { prepareContentCandidate, type ContentRef } from "../publisher/content-candidate.js";
 import { getDataDirectory } from "../storage.js";
 import type { BbcFirebaseTarget } from "../publisher/contract.js";
@@ -16,11 +17,13 @@ const HASH = /^[a-f0-9]{64}$/;
 
 type Config = BbcFirebaseTarget;
 type FirestoreDoc = { fields: Record<string, unknown>; updateTime?: string };
-export type BbcPublicationJob = {
-  video_id:string;title:string;category:string|null;media_path:string|null;subtitle_path:string|null;learning_content_path:string|null;
+type AudioPublicationFields = {
+  title:string;category:string|null;media_path:string|null;subtitle_path:string|null;learning_content_path:string|null;
   media_hash:string|null;subtitle_hash:string|null;learning_content_hash:string|null;quality_review_status:string|null;checkpoint_json:string;
 };
-export type BbcPublicationContext = {
+export type BbcPublicationJob=AudioPublicationFields&{video_id:string};
+export type ContentPublicationJob=AudioPublicationFields&{content_identity:ContentIdentity};
+type AudioPublicationContext<J extends AudioPublicationFields> = {
   target:BbcFirebaseTarget;
   requireCategory?:boolean;
   requireReadOnlyAtomicCategorySnapshot?:boolean;
@@ -28,11 +31,14 @@ export type BbcPublicationContext = {
   catalogProtocol?:2|3;
   publisherIdentity:{service:string;publication_id:string;generation:number};
   credentialProvider:()=>Promise<string>|string;
-  artifactProvider:{root:string;resolve:(job:BbcPublicationJob)=>Promise<{media_path:string;subtitle_path:string;learning_content_path:string}>};
+  artifactProvider:{root:string;resolve:(job:J)=>Promise<{media_path:string;subtitle_path:string;learning_content_path:string}>};
   // Shadow candidate only; no production caller enables this hook.
   contentCandidate?: { ref: ContentRef; accept: (candidate: ReturnType<typeof prepareContentCandidate>) => Promise<void> | void };
   hooks?:{afterStorageUploaded?:()=>Promise<void>|void;beforeFirestoreCommit?:()=>Promise<void>|void;afterFirestoreCommit?:()=>Promise<void>|void;afterFirebaseReadback?:()=>Promise<void>|void};
 };
+
+export type BbcPublicationContext=AudioPublicationContext<BbcPublicationJob>;
+export type ContentPublicationContext=AudioPublicationContext<ContentPublicationJob>;
 
 function config(): Config {
   const path = join(getDataDirectory(), "firebase-owner.json");
@@ -498,7 +504,9 @@ async function waitForCatalogV3Projection(client:FirebaseOwnerClient,uid:string,
   throw new Error("BBC_FIREBASE_V3_CATALOG_READBACK_REQUIRED");
 }
 
-export type BbcFirebaseSyncResult = { video_id: string; owner_uid: string; material_id: string; uploaded: string[]; skipped: string[]; readback: Record<string, string>; firebase_sync_status: "VERIFIED" };
+type AudioFirebaseSyncResult={owner_uid:string;material_id:string;uploaded:string[];skipped:string[];readback:Record<string,string>;firebase_sync_status:"VERIFIED"};
+export type BbcFirebaseSyncResult=AudioFirebaseSyncResult&{video_id:string};
+export type ContentFirebaseSyncResult=AudioFirebaseSyncResult&{content_ref:ContentRef};
 
 /** Optional, source-independent metadata; never manufacture dates from publication time. */
 export function publicationSourceMetadata(checkpoint:Record<string,unknown>,prior:Record<string,unknown>={}):Record<string,string>{
@@ -518,53 +526,91 @@ export function publicationSourceMetadata(checkpoint:Record<string,unknown>,prio
   return result;
 }
 
-/** Shared publication core. All targets, credentials and artifact paths are explicit. */
-export async function publishBbcArtifacts(job: BbcPublicationJob, context:BbcPublicationContext): Promise<BbcFirebaseSyncResult> {
-  if (job.quality_review_status !== "PASSED") throw new Error("BBC_FIREBASE_QUALITY_REVIEW_REQUIRED");
-  if(job.title.trim().length>80)throw new Error("BBC_FIREBASE_TITLE_TOO_LONG_FOR_ELP_LIBRARY_INDEX");
-  const checkpoint = JSON.parse(job.checkpoint_json) as Record<string, unknown>;
-  const gate = checkpoint.quality_gate as Record<string, unknown> | undefined;
-  if (!gate || gate.subtitle_reviewed !== true || gate.learning_reviewed !== true || gate.content_validation !== true) throw new Error("BBC_FIREBASE_QUALITY_GATE_REQUIRED");
-  if (!job.media_path || !job.subtitle_path || !job.learning_content_path) throw new Error("BBC_FIREBASE_ARTIFACT_PATHS_INCOMPLETE");
-  const supplied=await context.artifactProvider.resolve(job);
-  const media = checkedFile(supplied.media_path, MAX_MEDIA,context.artifactProvider.root), srt = checkedFile(supplied.subtitle_path, MAX_SMALL,context.artifactProvider.root), learning = checkedFile(supplied.learning_content_path, MAX_SMALL,context.artifactProvider.root);
-  for (const file of [media, srt, learning]) if (!basename(file.path).includes(`[${job.video_id}]`)) throw new Error("BBC_FIREBASE_VIDEO_ID_MISMATCH");
-  const extension = extname(media.path).toLowerCase();
-  const mediaType = extension === ".m4a" || extension === ".mp4" ? "audio/mp4" : extension === ".mp3" ? "audio/mpeg" : "";
-  if (!mediaType) throw new Error("BBC_FIREBASE_MEDIA_TYPE_UNSUPPORTED");
-  const nonEnglish = Array.isArray(checkpoint.non_english_cue_indexes) ? checkpoint.non_english_cue_indexes.filter(Number.isSafeInteger) as number[] : [];
-  const verified = await validateBbcArtifacts({ video_id: job.video_id, media_path: media.path, subtitle_path: srt.path, learning_content_path: learning.path, library_root:context.artifactProvider.root, media_hash: job.media_hash, subtitle_hash: job.subtitle_hash, learning_content_hash: job.learning_content_hash, non_english_cues: nonEnglish });
-  if (!verified.ok || verified.stale) throw new Error("BBC_FIREBASE_LOCAL_QUALITY_GATE_FAILED");
-  if (!job.media_hash || !job.subtitle_hash || !job.learning_content_hash || job.media_hash !== verified.hashes.media || job.subtitle_hash !== verified.hashes.subtitle || job.learning_content_hash !== verified.hashes.learning_content) throw new Error("BBC_FIREBASE_REVIEWED_HASHES_REQUIRED");
-  const cfg = context.target;
-  const client = new FirebaseOwnerClient(cfg, await context.credentialProvider());
-  let readBudgetResult:"success"|"failure"="failure";
-  try {
-  const useV3=context.catalogProtocol===3;
-  if(useV3)await requireCatalogV3(client,cfg.uid);
-  const mediaHash = verified.hashes.media!, subtitleHash = verified.hashes.subtitle!, reviewedLearningHash = verified.hashes.learning_content!;
-  const canonicalLearning = canonicalLearningPublication(readFileSync(learning.path), reviewedLearningHash);
-  const learningHash = canonicalLearning.sha256;
-  const mediaBytes = media.size, subtitleBytes = srt.size, learningBytes = canonicalLearning.bytes.length;
-  const uid = cfg.uid, materialId = `bbc_${job.video_id}`, assetId = `bbc_${job.video_id}_${mediaHash.slice(0, 20)}`;
+type AudioPaths={media_path:string;subtitle_path:string;learning_content_path:string};
+type AudioPublicationIdentity={materialId:string;sourceKey:string;legacyVideoId?:string;ref?:ContentRef};
+
+async function inspectAudioPublication(job:AudioPublicationFields,supplied:AudioPaths,root:string,checkpoint:Record<string,unknown>,legacyVideoId?:string){
+  const media=checkedFile(supplied.media_path,MAX_MEDIA,root),srt=checkedFile(supplied.subtitle_path,MAX_SMALL,root),learning=checkedFile(supplied.learning_content_path,MAX_SMALL,root);
+  if(legacyVideoId!==undefined)for(const file of [media,srt,learning])if(!basename(file.path).includes(`[${legacyVideoId}]`))throw Error("BBC_FIREBASE_VIDEO_ID_MISMATCH");
+  const extension=extname(media.path).toLowerCase();
+  const mediaType=extension===".m4a"||extension===".mp4"?"audio/mp4":extension===".mp3"?"audio/mpeg":"";
+  if(!mediaType)throw Error("BBC_FIREBASE_MEDIA_TYPE_UNSUPPORTED");
+  const nonEnglish=Array.isArray(checkpoint.non_english_cue_indexes)?checkpoint.non_english_cue_indexes.filter(Number.isSafeInteger) as number[]:[];
+  const input={media_path:media.path,subtitle_path:srt.path,learning_content_path:learning.path,library_root:root,media_hash:job.media_hash,subtitle_hash:job.subtitle_hash,learning_content_hash:job.learning_content_hash,non_english_cues:nonEnglish};
+  const verified=legacyVideoId===undefined?await validateAudioLearningArtifacts(input):await validateBbcArtifacts({...input,video_id:legacyVideoId});
+  if(!verified.ok||verified.stale)throw Error("BBC_FIREBASE_LOCAL_QUALITY_GATE_FAILED");
+  if(!job.media_hash||!job.subtitle_hash||!job.learning_content_hash||job.media_hash!==verified.hashes.media||job.subtitle_hash!==verified.hashes.subtitle||job.learning_content_hash!==verified.hashes.learning_content)throw Error("BBC_FIREBASE_REVIEWED_HASHES_REQUIRED");
+  const mediaHash=job.media_hash,subtitleHash=job.subtitle_hash,reviewedLearningHash=job.learning_content_hash;
+  const canonicalLearning=canonicalLearningPublication(readFileSync(learning.path),reviewedLearningHash);
+  return {media,srt,learning,mediaType,nonEnglish,verified,mediaHash,subtitleHash,reviewedLearningHash,canonicalLearning,learningHash:canonicalLearning.sha256,mediaBytes:media.size,subtitleBytes:srt.size,learningBytes:canonicalLearning.bytes.length};
+}
+function inspectedCandidate(job:AudioPublicationFields,ref:ContentRef,i:Awaited<ReturnType<typeof inspectAudioPublication>>){
+  return prepareContentCandidate({ref,title:job.title,subtitle:readFileSync(i.srt.path),subtitleSha256:i.subtitleHash,artifacts:[
+    {slot:"audio",kind:"audio",sha256:i.mediaHash,byteLength:i.mediaBytes,mediaType:i.mediaType,schemaVersion:1},
+    {slot:"learning",kind:"learning",sha256:i.learningHash,byteLength:i.learningBytes,mediaType:"application/json",schemaVersion:1}
+  ],nonEnglish:i.nonEnglish});
+}
+function checkedContentIdentity(job:ContentPublicationJob,checkpoint:Record<string,unknown>){
+  const identity=contentIdentity(job.content_identity);
+  if(contentIdentity(checkpoint.content_identity).jobKey!==identity.jobKey)throw Error("CONTENT_PUBLICATION_IDENTITY_MISMATCH");
+  return identity;
+}
+
+/** Source-neutral structural candidate only: no network or credential provider. */
+export async function prepareAudioContentCandidate(job:ContentPublicationJob,root:string){
+  const checkpoint=JSON.parse(job.checkpoint_json) as Record<string,unknown>;
+  const {ref,jobKey}=checkedContentIdentity(job,checkpoint);
+  if(!job.media_path||!job.subtitle_path||!job.learning_content_path)throw Error("BBC_ARTIFACT_PATHS_INCOMPLETE");
+  const inspected=await inspectAudioPublication(job,{media_path:job.media_path,subtitle_path:job.subtitle_path,learning_content_path:job.learning_content_path},root,checkpoint);
+  return {...inspectedCandidate(job,ref,inspected),ref,jobKey,hashes:inspected.verified.hashes,durationMs:inspected.verified.media.duration_ms,cueCount:inspected.verified.subtitles.cue_count,publicationAuthorized:false as const};
+}
+
+/** Existing YouTube identity and file checks remain unchanged. */
+export async function publishBbcArtifacts(job:BbcPublicationJob,context:BbcPublicationContext):Promise<BbcFirebaseSyncResult>{
+  const result=await publishAudioArtifactsCore(job,context,{materialId:"bbc_"+job.video_id,sourceKey:job.video_id,legacyVideoId:job.video_id});
+  return {video_id:job.video_id,...result};
+}
+/** Private source-neutral core; not registered with the production dispatcher.
+ * Coordinator admission and trusted native receipt are separate release gates. */
+export async function publishContentArtifacts(job:ContentPublicationJob,context:ContentPublicationContext):Promise<ContentFirebaseSyncResult>{
+  const checkpoint=JSON.parse(job.checkpoint_json) as Record<string,unknown>;
+  const {ref,jobKey}=checkedContentIdentity(job,checkpoint);
+  if(ref.scope!=="private"||ref.ownerId!==context.target.uid)throw Error("CONTENT_PUBLICATION_SCOPE_FORBIDDEN");
+  const gate=checkpoint.quality_gate as Record<string,unknown>|undefined;
+  if(gate?.native_validation!==true||typeof checkpoint.content_publication_manifest_sha256!=="string"||!HASH.test(checkpoint.content_publication_manifest_sha256))throw Error("CONTENT_PUBLICATION_REVIEW_REQUIRED");
+  if(context.target.project===FIREBASE_PROJECT&&(context.catalogProtocol!==3||!context.requireCategory||!context.requireReadOnlyAtomicCategorySnapshot))throw Error("CONTENT_PUBLICATION_PRODUCTION_POLICY_REQUIRED");
+  const result=await publishAudioArtifactsCore(job,context,{materialId:ref.materialId,sourceKey:jobKey,ref});
+  return {content_ref:ref,...result};
+}
+
+async function publishAudioArtifactsCore<J extends AudioPublicationFields>(job:J,context:AudioPublicationContext<J>,identity:AudioPublicationIdentity):Promise<AudioFirebaseSyncResult>{
+  if(job.quality_review_status!=="PASSED")throw Error("BBC_FIREBASE_QUALITY_REVIEW_REQUIRED");
+  if(job.title.trim().length>80)throw Error("BBC_FIREBASE_TITLE_TOO_LONG_FOR_ELP_LIBRARY_INDEX");
+  const checkpoint=JSON.parse(job.checkpoint_json) as Record<string,unknown>;
+  const gate=checkpoint.quality_gate as Record<string,unknown>|undefined;
+  if(!gate||gate.subtitle_reviewed!==true||gate.learning_reviewed!==true||gate.content_validation!==true)throw Error("BBC_FIREBASE_QUALITY_GATE_REQUIRED");
+  if(!job.media_path||!job.subtitle_path||!job.learning_content_path)throw Error("BBC_FIREBASE_ARTIFACT_PATHS_INCOMPLETE");
+  const inspected=await inspectAudioPublication(job,await context.artifactProvider.resolve(job),context.artifactProvider.root,checkpoint,identity.legacyVideoId);
+  const {media,srt,learning,mediaType,mediaHash,subtitleHash,reviewedLearningHash,canonicalLearning,learningHash,mediaBytes,subtitleBytes,learningBytes}=inspected;
+  const cfg=context.target,uid=cfg.uid,materialId=identity.materialId,assetId=materialId+"_"+mediaHash.slice(0,20);
+  if(identity.ref){
+    const candidate=inspectedCandidate(job,identity.ref,inspected);
+    if(candidate.manifestSha256!==checkpoint.content_publication_manifest_sha256)throw Error("CONTENT_PUBLICATION_MANIFEST_MISMATCH");
+  }
   if(context.contentCandidate){
     const ref=context.contentCandidate.ref;
-    // Legacy publisher target is private. Platform scope requires a separate
-    // authorized publication route; never infer sharing from the source.
-    if(ref.scope!=="private"||ref.ownerId!==uid||ref.materialId!==materialId)
-      throw Error("CONTENT_SHADOW_SCOPE_MISMATCH");
-    await context.contentCandidate.accept(prepareContentCandidate({
-      ref,title:job.title,subtitle:readFileSync(srt.path),subtitleSha256:subtitleHash,
-      artifacts:[
-        {slot:"audio",kind:"audio",sha256:mediaHash,byteLength:mediaBytes,mediaType,schemaVersion:1},
-        {slot:"learning",kind:"learning",sha256:learningHash,byteLength:learningBytes,mediaType:"application/json",schemaVersion:1}
-      ],nonEnglish
-    }));
+    if(ref.scope!=="private"||ref.ownerId!==uid||ref.materialId!==materialId||identity.ref&&ref.releaseId!==identity.ref.releaseId)throw Error("CONTENT_SHADOW_SCOPE_MISMATCH");
+    await context.contentCandidate.accept(inspectedCandidate(job,ref,inspected));
   }
+  const client=new FirebaseOwnerClient(cfg,await context.credentialProvider());
+  let readBudgetResult:"success"|"failure"="failure";
+  try{
+  const useV3=context.catalogProtocol===3;
+  if(useV3)await requireCatalogV3(client,cfg.uid);
   const identityRef = ["users", uid, "materialIdentities", mediaHash];
   const identityDocument = {schemaVersion:1,ownerId:uid,sha256:mediaHash,materialId};
-  const identity = await client.readDoc(identityRef);
-  if(identity && Object.entries(identityDocument).some(([key,value])=>identity.fields[key]!==value))
+  const priorIdentity = await client.readDoc(identityRef);
+  if(priorIdentity && Object.entries(identityDocument).some(([key,value])=>priorIdentity.fields[key]!==value))
     throw new Error("BBC_FIREBASE_MATERIAL_IDENTITY_CONFLICT");
   // Fail before any Storage upload if the existing ELP category cannot be resolved.
   // Re-resolve during readback to detect a concurrent folder change.
@@ -577,7 +623,7 @@ export async function publishBbcArtifacts(job: BbcPublicationJob, context:BbcPub
     :await planCategory(client,libraryChanges,uid,job.category,checkpoint.category_resolution,context.credentialProvider);
   if(context.requireReadOnlyAtomicCategorySnapshot&&destination?.provision)throw Error("BBC_FIREBASE_CATEGORY_SNAPSHOT_READ_ONLY");
   const folderId = destination?.id ?? null;
-  const opId = randomUUID(), payloadHash = hash(Buffer.from([job.video_id, mediaHash, subtitleHash, reviewedLearningHash].join("\n")));
+  const opId = randomUUID(), payloadHash = hash(Buffer.from([identity.sourceKey, mediaHash, subtitleHash, reviewedLearningHash].join("\n")));
   const uploaded: string[] = [], skipped: string[] = [];
   const mediaPath = `users/${uid}/assets/${assetId}/${mediaHash}`;
   const mediaMeta = { ownerId: uid, assetId, sha256: mediaHash, opId, payloadHash };
@@ -613,7 +659,7 @@ export async function publishBbcArtifacts(job: BbcPublicationJob, context:BbcPub
   // Include the unique identity in the same atomic commit as the material
   // and generation marker. Admin credentials bypass Rules, so the explicit
   // updateTime / exists:false precondition is mandatory even on retries.
-  writes.push({path:identityRef,fields:identityDocument,previous:identity});
+  writes.push({path:identityRef,fields:identityDocument,previous:priorIdentity});
 
   if(destination?.provision){
     // Create-only folder rows participate in the same atomic commit as materialFolders.
@@ -705,9 +751,9 @@ export async function publishBbcArtifacts(job: BbcPublicationJob, context:BbcPub
   checks.learning_document_id = canonicalLearning.documentId;
   await context.hooks?.afterFirebaseReadback?.();
   readBudgetResult="success";
-  return { video_id: job.video_id, owner_uid: uid, material_id: materialId, uploaded, skipped, readback: checks, firebase_sync_status: "VERIFIED" };
+  return { owner_uid: uid, material_id: materialId, uploaded, skipped, readback: checks, firebase_sync_status: "VERIFIED" };
   } finally {
-    console.info(JSON.stringify({event:"bbc_firebase_read_budget",operation:"publication",video_id:job.video_id,result:readBudgetResult,...client.readBudget()}));
+    console.info(JSON.stringify({event:"bbc_firebase_read_budget",operation:"publication",...(identity.legacyVideoId!==undefined?{video_id:identity.legacyVideoId}:{material_id:materialId}),result:readBudgetResult,...client.readBudget()}));
   }
 }
 

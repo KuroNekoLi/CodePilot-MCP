@@ -7,12 +7,13 @@ import { join, resolve } from "node:path";
 import { Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { createFirebaseServiceAccountTokenProvider } from "../coordinator/firebase-service-account.js";
-import { listBbcCategoryTaxonomy, publishBbcArtifacts, type BbcPublicationJob } from "../workflows/bbc-firebase-sync.js";
+import { listBbcCategoryTaxonomy, publishBbcArtifacts, publishContentArtifacts, type BbcPublicationJob, type ContentPublicationJob } from "../workflows/bbc-firebase-sync.js";
 import type { BbcFirebaseTarget } from "./contract.js";
+import { contentIdentity, type ContentIdentity } from "./content-identity.js";
 
 type WorkPackage={
  publication:{publication_id:string;job_id:string;manifest_hash:string;publication_generation:number;execution_attempt:number;state:string;reconciliation_required:boolean};
- job:{job_id:string;job_key:string;video_id:string;title:string;category:string|null;checkpoint:Record<string,unknown>};
+ job:{job_id:string;job_key:string;video_id?:string;content_identity?:ContentIdentity;title:string;category:string|null;checkpoint:Record<string,unknown>};
  target:BbcFirebaseTarget&{material_id:string};
  quality_receipt:{receipt_id:string;receipt_sha256:string;payload:Record<string,unknown>};
  artifacts:{media:{sha256:string;size_bytes:number};subtitle:{sha256:string;size_bytes:number};learning_content:{sha256:string;size_bytes:number}};
@@ -68,17 +69,24 @@ async function execute(work:WorkPackage){
  const renew=setInterval(()=>{void jsonRequest(`/api/v1/publisher/publications/${encodeURIComponent(publication.publication_id)}/renew`,{method:"POST",body:JSON.stringify({owner})}).catch(()=>{lost=true;});},30_000);renew.unref();
  try{
   if(work.target.project!==target.project||work.target.bucket!==target.bucket||work.target.uid!==target.uid)throw Error("FIREBASE_PUBLISHER_TARGET_MISMATCH");
-  const paths={media:join(temp,`[${job.video_id}].m4a`),subtitle:join(temp,`[${job.video_id}].srt`),learning_content:join(temp,`[${job.video_id}].learning.json`)};
+  const unified=job.content_identity===undefined?null:contentIdentity(job.content_identity);
+  if(unified){
+   const n=work.quality_receipt.payload;
+   if(!coordinatorUnifiedCanary||projectionMode!=="off"||job.video_id!==undefined||unified.ref.scope!=="private"||unified.ref.ownerId!==target.uid||unified.ref.materialId!==work.target.material_id||unified.jobKey!==job.job_key||job.checkpoint.content_publication_manifest_sha256!==publication.manifest_hash||contentIdentity(job.checkpoint.content_identity).jobKey!==job.job_key||n.source!=="coordinator-native-dart-v1"||n.status!=="PASSED"||n.media_sha256!==work.artifacts.media.sha256||n.subtitle_sha256!==work.artifacts.subtitle.sha256||n.learning_content_sha256!==work.artifacts.learning_content.sha256)throw Error("CONTENT_PUBLICATION_WORK_PACKAGE_INVALID");
+  }else if(coordinatorUnifiedCanary||typeof job.video_id!=="string"||! /^[A-Za-z0-9_-]{6,20}$/.test(job.video_id)||work.target.material_id!=="bbc_"+job.video_id)throw Error("FIREBASE_PUBLISHER_LEGACY_IDENTITY_INVALID");
+  const stem=unified?"content":`[${job.video_id}]`;
+  const paths={media:join(temp,stem+".m4a"),subtitle:join(temp,stem+".srt"),learning_content:join(temp,stem+".learning.json")};
   await Promise.all([
    downloadArtifact(publication.publication_id,work.artifacts.media.sha256,work.artifacts.media.size_bytes,paths.media),
    downloadArtifact(publication.publication_id,work.artifacts.subtitle.sha256,work.artifacts.subtitle.size_bytes,paths.subtitle),
    downloadArtifact(publication.publication_id,work.artifacts.learning_content.sha256,work.artifacts.learning_content.size_bytes,paths.learning_content)
   ]);
   if(lost)throw Error("COORDINATOR_PUBLISHER_OWNERSHIP_LOST");
-  const input:BbcPublicationJob={video_id:job.video_id,title:job.title,category:job.category,media_path:paths.media,subtitle_path:paths.subtitle,learning_content_path:paths.learning_content,
+  const input={title:job.title,category:job.category,media_path:paths.media,subtitle_path:paths.subtitle,learning_content_path:paths.learning_content,
    media_hash:work.artifacts.media.sha256,subtitle_hash:work.artifacts.subtitle.sha256,learning_content_hash:work.artifacts.learning_content.sha256,quality_review_status:"PASSED",checkpoint_json:JSON.stringify(job.checkpoint)};
-  const result=await publishBbcArtifacts(input,{target,requireCategory:true,requireReadOnlyAtomicCategorySnapshot:true,catalogProtocol,publisherIdentity:{service:"firebase-publisher",publication_id:publication.publication_id,generation:publication.publication_generation},credentialProvider,
-   artifactProvider:{root:temp,resolve:async()=>({media_path:paths.media,subtitle_path:paths.subtitle,learning_content_path:paths.learning_content})}});
+  const context={target,requireCategory:true,requireReadOnlyAtomicCategorySnapshot:true,catalogProtocol,publisherIdentity:{service:"firebase-publisher",publication_id:publication.publication_id,generation:publication.publication_generation},credentialProvider,
+   artifactProvider:{root:temp,resolve:async()=>({media_path:paths.media,subtitle_path:paths.subtitle,learning_content_path:paths.learning_content})}};
+  const result=unified?await publishContentArtifacts({...input,content_identity:unified.identity} satisfies ContentPublicationJob,context):await publishBbcArtifacts({...input,video_id:job.video_id!} satisfies BbcPublicationJob,context);
   if(lost)throw Error("COORDINATOR_PUBLISHER_OWNERSHIP_LOST");
   let projected:ProjectionReceipt|undefined;
   if(projectContent){
@@ -87,7 +95,7 @@ async function execute(work:WorkPackage){
    catch{throw Error("CONTENT_PROJECTION_RECONCILE");}
    if(lost)throw Error("COORDINATOR_PUBLISHER_OWNERSHIP_LOST");
   }
-  const receipt={schema_version:1,source:"coordinator-external-publisher",publication_id:publication.publication_id,publication_generation:publication.publication_generation,manifest_hash:publication.manifest_hash,
+  const receipt={schema_version:1,source:"coordinator-external-publisher",publication_id:publication.publication_id,publication_generation:publication.publication_generation,manifest_hash:publication.manifest_hash,...(unified?{execution_attempt:publication.execution_attempt}:{}),
    quality_receipt_id:work.quality_receipt.receipt_id,verified_at:new Date().toISOString(),publisher_revision:/^[a-f0-9]{40}$/.test(process.env.CODEPILOT_IMAGE_REVISION??"")?process.env.CODEPILOT_IMAGE_REVISION:null,result,...(projected?{content_projection:projected}:{})};
   await jsonRequest(`/api/v1/publisher/publications/${encodeURIComponent(publication.publication_id)}/complete`,{method:"POST",body:JSON.stringify({owner,receipt})});
   console.log(JSON.stringify({event:"firebase_publication_completed",publication_id:publication.publication_id,publication_generation:publication.publication_generation,manifest_hash:publication.manifest_hash,readback:result.readback}));
@@ -100,13 +108,13 @@ async function execute(work:WorkPackage){
 }
 async function tick(){
  if(stopping||active)return;active=true;
- try{if(!await checkCoordinator())throw Error("COORDINATOR_PUBLISHER_NOT_READY");const response=await jsonRequest<{publication:WorkPackage|null}>("/api/v1/publisher/claim",{method:"POST",body:JSON.stringify({owner,...(projectionMode==="enabled"?{content_projection_protocol:1}:{})})});if(response.publication)await execute(response.publication);}
+ try{if(!await checkCoordinator())throw Error("COORDINATOR_PUBLISHER_NOT_READY");const response=await jsonRequest<{publication:WorkPackage|null}>("/api/v1/publisher/claim",{method:"POST",body:JSON.stringify({owner,...(projectionMode==="enabled"?{content_projection_protocol:1}:{}),...(coordinatorUnifiedCanary?{unified_content_canary_protocol:1}:{})})});if(response.publication)await execute(response.publication);}
  catch(error){console.error(JSON.stringify({event:"firebase_publisher_poll_failed",error_code:error instanceof Error?error.message:"COORDINATOR_PUBLISHER_POLL_FAILED"}));}
  finally{active=false;if(!stopping)setTimeout(()=>void tick(),2_000).unref();}
 }
-let coordinatorReady=false;
+let coordinatorReady=false,coordinatorUnifiedCanary=false;
 function credentialReady(){try{const stat=lstatSync(credentialPath);if(!stat.isFile()||stat.isSymbolicLink())return false;const value=JSON.parse(readFileSync(credentialPath,"utf8")) as Record<string,unknown>;return value.type==="service_account"&&value.project_id===target.project&&typeof value.client_email==="string"&&typeof value.private_key==="string";}catch{return false;}}
-async function checkCoordinator(){try{if(!credentialReady()){coordinatorReady=false;return false;}const value=await jsonRequest<{status?:string;schema_version?:number;maintenance_protocol?:number;content_projection_protocol?:number;content_projection_required?:boolean;target?:BbcFirebaseTarget}>("/api/v1/publisher/readiness",{},5_000);coordinatorReady=value.status==="ready"&&value.schema_version===4&&value.maintenance_protocol===2&&value.target?.project===target.project&&value.target?.bucket===target.bucket&&value.target?.uid===target.uid&&(projectionMode==="enabled"?value.content_projection_protocol===1&&value.content_projection_required===true:value.content_projection_required!==true);return coordinatorReady;}catch{coordinatorReady=false;return false;}}
+async function checkCoordinator(){try{if(!credentialReady()){coordinatorReady=false;return false;}const value=await jsonRequest<{status?:string;schema_version?:number;maintenance_protocol?:number;content_projection_protocol?:number;content_projection_required?:boolean;unified_content_canary_protocol?:number;target?:BbcFirebaseTarget}>("/api/v1/publisher/readiness",{},5_000);coordinatorReady=value.status==="ready"&&value.schema_version===4&&value.maintenance_protocol===2&&value.target?.project===target.project&&value.target?.bucket===target.bucket&&value.target?.uid===target.uid&&(projectionMode==="enabled"?value.content_projection_protocol===1&&value.content_projection_required===true:value.content_projection_required!==true);coordinatorUnifiedCanary=coordinatorReady&&value.unified_content_canary_protocol===1&&projectionMode==="off";return coordinatorReady;}catch{coordinatorReady=false;coordinatorUnifiedCanary=false;return false;}}
 const server=createServer(async(req,res)=>{
  const path=new URL(req.url??"/","http://publisher.local").pathname;
  if(req.method==="GET"&&path==="/healthz"){res.writeHead(200,{"content-type":"application/json"}).end(JSON.stringify({status:"ok"}));return;}

@@ -46,9 +46,9 @@ export function resolveYoutubeDateRange(mode:"today"|"yesterday"|"range",start:s
   const range=mode==="range"?{start_date:start??"",end_date:end??""}:{start_date:day,end_date:day};
   youtubeDateBounds(range,now);return range;
 }
-export function isYoutubeDiscoveryInRange(checkpoint:Record<string,unknown>|undefined,now:number,range:YoutubeDateRange):boolean{
+export function isYoutubeDiscoveryInRange(checkpoint:Record<string,unknown>|undefined,now:number,range:YoutubeDateRange,channels:readonly YoutubeChannel[]=YOUTUBE_CHANNELS):boolean{
   const {from,until}=youtubeDateBounds(range,now);
-  const channel=YOUTUBE_CHANNELS.some(c=>c.enabled&&c.id===checkpoint?.source_channel_id);
+  const channel=channels.some(c=>c.enabled&&c.id===checkpoint?.source_channel_id);
   const date=checkpoint?.published_at;
   if(!channel||typeof date!=="string"||["is_live","is_upcoming","post_live"].includes(String(checkpoint?.live_status)))return false;
   const stamp=Date.parse(date);

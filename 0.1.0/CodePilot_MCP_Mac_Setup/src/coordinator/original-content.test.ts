@@ -1,0 +1,66 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { mkdtempSync,rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { contentIdentity,contentWorkflowDefinition } from "./content-core.js";
+import { topicSchema,verifyScript,ttsPayload,canonicalHash,TTS_MODEL } from "./original-content-contract.js";
+import { openCoordinatorDatabase,registerWorkflow,issueWorker,createJobs,claimNextJob,reportCheckpoint,registerArtifact,submitQualityReceipt,hashCanonical,startOriginalGeneration,finishOriginalGeneration,getJob } from "./store.js";
+const topic={topicId:"peru-20261214",title:"Peru studies Antarctica",sources:[{url:"https://example.org/news",publisher:"Test source",publishedAt:"2026-12-14T12:00:00Z",evidence:"Fixture only, not verified news."}],facts:[{id:"fact-1",text:"A ship leaves Peru.",sourceUrls:["https://example.org/news"]}]};
+const factSha="a".repeat(64);
+const script={level:"A1",title:"A ship",factSha256:factSha,turns:[{speaker:"Alex",text:"A ship left Peru.",factIds:["fact-1"]},{speaker:"Maya",text:"Where is it going?",factIds:[]}]};
+test("reviewed fact references, grade limits and native two-speaker request",()=>{
+ assert.equal(topicSchema.parse(topic).topicId,topic.topicId);
+ assert.throws(()=>topicSchema.parse({...topic,facts:[{...topic.facts[0],sourceUrls:["https://other.example.org"]}]}));
+ assert.deepEqual(verifyScript(topic,script,factSha,"A1"),script);
+ assert.throws(()=>verifyScript(topic,script,factSha,"A2"),/ORIGINAL_SCRIPT_FACT_MISMATCH/);
+ assert.throws(()=>verifyScript(topic,{...script,turns:[{...script.turns[0],factIds:["absent"]},script.turns[1]]},factSha,"A1"),/ORIGINAL_SCRIPT_FACT_MISMATCH/);
+ const payload=ttsPayload(script);
+ assert.equal(payload.contents[0]!.parts.length,2);
+ assert.equal(payload.contents[0]!.parts[1]!.speechMetadata.speaker,"Maya");
+ assert.equal(payload.generationConfig.speechConfig.multiSpeakerVoiceConfig.speakerVoiceConfigs.length,2);
+ assert.equal(canonicalHash(payload),canonicalHash(ttsPayload(script)));
+});
+test("central generation is one shot, requires reviewed script, completion hashes and live lease",()=>{
+ const dir=mkdtempSync(join(tmpdir(),"original-generation-"));
+ const path=join(dir,"state.sqlite");
+ const db=openCoordinatorDatabase(path);
+ const now=1_800_000_000_000, workflow="original-content-v1";
+ try{
+  registerWorkflow(db,contentWorkflowDefinition(workflow),now);
+  for(const id of ["w1","w2"])issueWorker(db,{worker_id:id,device_id:id,runtime_id:"codepilot",session_id:id,instance_id:id,platform:"win32",capabilities:["workflow."+workflow,"artifact.read","artifact.write","content.discover","content.fact.review","content.script.generate","content.audio.generate","content.align"]},now);
+  const i=contentIdentity({schemaVersion:1,sourceId:"elp",productionType:"ai_generated",acquisitionType:"tts",topicId:topic.topicId,languageLevel:"A1",revision:"v1",access:{scope:"private",ownerId:"owner"}});
+  const job=createJobs(db,workflow,[{job_key:i.jobKey,title:topic.title,checkpoint:{content_identity:i.identity}}],now).jobs[0]!;
+  const artifact=(lease:{worker_id:string;fencing_token:number},role:string,sha:string,time:number)=>registerArtifact(db,job.job_id,lease,{sha256:sha,size_bytes:123,artifact_type:role,storage_key:sha.slice(0,2)+"/"+sha},time);
+  const receipt=(lease:{worker_id:string;fencing_token:number},role:string,sha:string,time:number)=>{
+   const payload={approved:true,notes:"fixture"};
+   return submitQualityReceipt(db,job.job_id,lease,{receipt_type:role,receipt_sha256:hashCanonical(payload),dependency_hash:sha,validator_version:"fixture",payload},time);
+  };
+  const req={scriptSha256:"b".repeat(64),model:TTS_MODEL,requestSha256:canonicalHash(ttsPayload(script))};
+  const claim=(worker:string,time:number)=>claimNextJob(db,worker,workflow,30000,time,job.job_key,1)!;
+  let c=claim("w1",now),lease={worker_id:"w1",fencing_token:c.fencing_token};
+  assert.throws(()=>startOriginalGeneration(db,job.job_id,lease,req,now+1),/ORIGINAL_GENERATION_STAGE_INVALID/);
+  artifact(lease,"source_metadata","c".repeat(64),now+1);
+  reportCheckpoint(db,job.job_id,lease,{stage:c.stage,status:"PENDING",patch:{topic_sha256:"c".repeat(64)}},now+2);
+  c=claim("w1",now+3);lease={worker_id:"w1",fencing_token:c.fencing_token};
+  artifact(lease,"fact_sources",factSha,now+4);receipt(lease,"fact_review",factSha,now+4);
+  reportCheckpoint(db,job.job_id,lease,{stage:c.stage,status:"PENDING",patch:{fact_sha256:factSha}},now+5);
+  c=claim("w1",now+6);lease={worker_id:"w1",fencing_token:c.fencing_token};
+  artifact(lease,"script",req.scriptSha256,now+7);receipt(lease,"script_review",req.scriptSha256,now+7);
+  reportCheckpoint(db,job.job_id,lease,{stage:c.stage,status:"PENDING",patch:{script_sha256:req.scriptSha256}},now+8);
+  c=claim("w1",now+9);lease={worker_id:"w1",fencing_token:c.fencing_token};
+  assert.throws(()=>startOriginalGeneration(db,job.job_id,lease,{...req,scriptSha256:"e".repeat(64)},now+10),/ORIGINAL_SCRIPT_HASH_MISMATCH/);
+  assert.equal(startOriginalGeneration(db,job.job_id,lease,req,now+10).granted,true);
+  assert.throws(()=>startOriginalGeneration(db,job.job_id,lease,req,now+11),/ORIGINAL_GENERATION_RECONCILE_REQUIRED/);
+  const result={requestSha256:req.requestSha256,rawSha256:"d".repeat(64),mediaSha256:"e".repeat(64),usage:{promptTokens:100,audioTokens:150,textTokens:20,totalTokens:270}};
+  assert.throws(()=>finishOriginalGeneration(db,job.job_id,lease,result,now+11),/ORIGINAL_GENERATION_ARTIFACTS_REQUIRED/);
+  assert.throws(()=>reportCheckpoint(db,job.job_id,lease,{stage:c.stage,status:"PENDING",patch:{hashes:{media:result.mediaSha256}}},now+11),/ORIGINAL_GENERATION_INCOMPLETE/);
+  artifact(lease,"generated_audio",result.rawSha256,now+12);artifact(lease,"media",result.mediaSha256,now+12);
+  assert.equal(finishOriginalGeneration(db,job.job_id,lease,result,now+13).completed,true);
+  assert.equal(finishOriginalGeneration(db,job.job_id,lease,result,now+14).completed,true);
+  assert.throws(()=>startOriginalGeneration(db,job.job_id,lease,req,now+15),/ORIGINAL_GENERATION_ALREADY_COMPLETED/);
+  receipt(lease,"media_validation",result.mediaSha256,now+15);receipt(lease,"generation_usage",result.mediaSha256,now+15);
+  reportCheckpoint(db,job.job_id,lease,{stage:c.stage,status:"PENDING",patch:{hashes:{media:result.mediaSha256}}},now+16);
+  assert.equal(getJob(db,job.job_id)!.stage,"ALIGNMENT");
+ }finally{db.close();rmSync(dir,{recursive:true,force:true});}
+});

@@ -13,7 +13,7 @@ export async function runCoordinatorNativeValidation(config:NativeValidatorConfi
   if(hash(await readFile(input.subtitlePath))!==input.subtitleSha256||hash(await readFile(input.learningPath))!==input.learningSha256)throw Error("COORDINATOR_NATIVE_INPUT_HASH_MISMATCH");
   let output:string;
   try{
-    const result=await exec(config.python,[config.wrapper,"--bundle",config.bundle,"--expected-manifest-sha256",config.manifestSha256,"--srt",input.subtitlePath,"--learning",input.learningPath,"--dart",config.dart],{timeout:130000,maxBuffer:512*1024,env:{PATH:"/usr/bin:/bin",HOME:config.bundle,LANG:"C.UTF-8"}});
+    const result=await exec(config.python,[config.wrapper,"--bundle",config.bundle,"--expected-manifest-sha256",config.manifestSha256,"--srt",input.subtitlePath,"--learning",input.learningPath,"--dart",config.dart],{timeout:130000,maxBuffer:512*1024,env:{PATH:process.platform==="win32"?"":"/usr/bin:/bin",HOME:config.bundle,LANG:"C.UTF-8",PYTHONUTF8:"1",...(process.platform==="win32"&&process.env.SystemRoot?{SystemRoot:process.env.SystemRoot}:{})}});
     output=result.stdout;
   }catch{throw Error("COORDINATOR_NATIVE_EXECUTION_FAILED");}
   const evidence=JSON.parse(output);

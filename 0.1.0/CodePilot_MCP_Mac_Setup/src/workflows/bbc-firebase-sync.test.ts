@@ -6,7 +6,8 @@ import { copyFile, mkdir, mkdtemp, readFile, stat, rm, readFile as readFileAsync
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { after, before, test } from "node:test";
-import { canonicalLearningPublication, configureBbcFirebaseOwner, publishBbcArtifacts, syncBbcJobToFirebase, publicationProjectionPlan, requireCatalogV3, catalogV3ProjectionEvidence } from "./bbc-firebase-sync.js";
+import { canonicalLearningPublication, configureBbcFirebaseOwner, publishBbcArtifacts, publishContentArtifacts, prepareAudioContentCandidate, syncBbcJobToFirebase, publicationProjectionPlan, requireCatalogV3, catalogV3ProjectionEvidence } from "./bbc-firebase-sync.js";
+import {contentIdentity} from "../publisher/content-identity.js";
 
 const scratch = await mkdtemp(join(tmpdir(), "bbc-firebase-sync-"));
 const previousData = process.env.CODEPILOT_DATA_DIR;
@@ -52,19 +53,33 @@ test("Firebase sync rejects a job without substantive review before requesting A
   }), /BBC_FIREBASE_QUALITY_REVIEW_REQUIRED/);
 });
 
-test("Storage uploads enforce create-only generation preconditions and reject conflicts", async () => {
+for(const sourceKind of ["youtube","authentic","original"] as const)test("Storage uploads enforce create-only generation preconditions and reject conflicts: "+sourceKind, async () => {
   const sourceRoot = join(process.cwd(), "test", "fixtures", "coordinator-publication");
-  const fixtureRoot = join(scratch, "adapter-fixture");
+  const fixtureRoot = join(scratch, "adapter-fixture-"+sourceKind);
   await mkdir(fixtureRoot, { recursive: true });
   const videoId = "DemoBbc01AA";
-  const mediaPath = join(fixtureRoot, `BBC [${videoId}].m4a`);
-  const subtitlePath = join(fixtureRoot, `BBC [${videoId}].srt`);
-  const learningPath = join(fixtureRoot, `BBC [${videoId}].learning.json`);
-  execFileSync(process.env.FFMPEG_PATH ?? "ffmpeg", ["-nostdin", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=44100:duration=8", "-c:a", "aac", "-b:a", "64k", "-movflags", "+faststart", "-y", mediaPath]);
-  await Promise.all([
-    copyFile(join(sourceRoot, `${videoId}.srt`), subtitlePath),
-    copyFile(join(sourceRoot, `${videoId}.learning.json`), learningPath),
-  ]);
+  const stem=sourceKind==="youtube"?`BBC [${videoId}]`:"Source-neutral audio";
+  const mediaPath=join(fixtureRoot,stem+".m4a");
+  const subtitlePath=join(fixtureRoot,stem+".srt");
+  const learningPath=join(fixtureRoot,stem+".learning.json");
+  // Optional operator-provided real canary inputs. The HTTP backend below is
+  // always localhost, never a live Firebase project. CI retains synthetic fixtures.
+  const realRoot=sourceKind==="authentic"?process.env.AUTHENTIC_CANARY_FIXTURES:sourceKind==="original"?process.env.ORIGINAL_CANARY_FIXTURES:undefined;
+  if(realRoot){
+    const name=sourceKind==="authentic"?"voa-replica":"A1-peru-antarctica";
+    await Promise.all([
+      copyFile(join(realRoot,name+".m4a"),mediaPath),
+      copyFile(join(realRoot,name+".srt"),subtitlePath),
+      copyFile(join(realRoot,...(sourceKind==="authentic"?["deliverables"]:[]),name+".learning.json"),learningPath)
+    ]);
+    console.log("REAL_CANARY_ARTIFACTS "+sourceKind);
+  }else{
+    execFileSync(process.env.FFMPEG_PATH ?? "ffmpeg", ["-nostdin", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=44100:duration=8", "-c:a", "aac", "-b:a", "64k", "-movflags", "+faststart", "-y", mediaPath]);
+    await Promise.all([
+      copyFile(join(sourceRoot, `${videoId}.srt`), subtitlePath),
+      copyFile(join(sourceRoot, `${videoId}.learning.json`), learningPath),
+    ]);
+  }
   const fixtureBytes = await Promise.all([mediaPath, subtitlePath, learningPath].map((path) => readFileAsync(path)));
   const media = fixtureBytes[0]!, subtitle = fixtureBytes[1]!, learning = fixtureBytes[2]!;
   const digest = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
@@ -81,7 +96,10 @@ test("Storage uploads enforce create-only generation preconditions and reject co
   const snapshotSuffix="/syncV3/categoryTaxonomy";
   const db=new Map<string,{name:string;fields:Record<string,unknown>;updateTime:string}>();
   const batches:Array<Array<{update:{name:string;fields:Record<string,any>};currentDocument:{exists?:boolean;updateTime?:string}}>>=[];
-  const uid="adapter-test-owner",materialId="bbc_"+videoId,assetId=materialId+"_"+digest(media).slice(0,20);
+  const uid="adapter-test-owner";
+  const commonIdentity={schemaVersion:1,sourceId:"fixture",languageLevel:"A1",revision:"v1",access:{scope:"private",ownerId:uid}};
+  const unified=sourceKind==="youtube"?null:contentIdentity(sourceKind==="authentic"?{...commonIdentity,productionType:"authentic",acquisitionType:"rss",externalId:"fixture-episode"}:{...commonIdentity,productionType:"ai_generated",acquisitionType:"tts",topicId:"fixture-story"});
+  const materialId=unified?.ref.materialId??"bbc_"+videoId,assetId=materialId+"_"+digest(media).slice(0,20),releaseId=unified?.ref.releaseId??"shadow-r1";
   const objects=new Map([
     ["users/"+uid+"/assets/"+assetId+"/"+digest(media),{bytes:media,metadata:{ownerId:uid,assetId,sha256:digest(media)}}],
     ["users/"+uid+"/subtitles/"+materialId+"/"+digest(subtitle),{bytes:subtitle,metadata:{ownerId:uid,sha256:digest(subtitle)}}],
@@ -187,27 +205,20 @@ test("Storage uploads enforce create-only generation preconditions and reject co
   const base = `http://127.0.0.1:${address.port}`;
   try {
     const provider=()=>"adapter-test-token";
-    const publish = (category:string|null=null,decision?:unknown,requireCategory=false,requireReadOnlyAtomicCategorySnapshot=false,contentCandidate?:import("./bbc-firebase-sync.js").BbcPublicationContext["contentCandidate"]) => publishBbcArtifacts({
-      video_id: videoId,
-      title: "Synthetic BBC publication",
-      category,
-      media_path: mediaPath,
-      subtitle_path: subtitlePath,
-      learning_content_path: learningPath,
-      media_hash: digest(media),
-      subtitle_hash: digest(subtitle),
-      learning_content_hash: digest(learning),
-      quality_review_status: "PASSED",
-      checkpoint_json: JSON.stringify({ quality_gate: { subtitle_reviewed: true, learning_reviewed: true, content_validation: true },category_resolution:decision }),
-    }, {
-      target: { project: "adapter-test-project", bucket: "adapter-test-bucket", uid: "adapter-test-owner", firestoreBase: base, storageBase: base, storageUploadBase: base },
-      requireCategory,
-      requireReadOnlyAtomicCategorySnapshot,
-      ...(contentCandidate?{contentCandidate}:{}),
-      publisherIdentity: { service: "adapter-test", publication_id: "adapter-test-publication", generation: 1 },
-      credentialProvider: provider,
-      artifactProvider: { root: fixtureRoot, resolve: async () => ({ media_path: mediaPath, subtitle_path: subtitlePath, learning_content_path: learningPath }) },
-    });
+    const commonJob={title:"Synthetic BBC publication",category:null,media_path:mediaPath,subtitle_path:subtitlePath,learning_content_path:learningPath,media_hash:digest(media),subtitle_hash:digest(subtitle),learning_content_hash:digest(learning),quality_review_status:"PASSED"};
+    const candidate=unified?await prepareAudioContentCandidate({...commonJob,content_identity:unified.identity,checkpoint_json:JSON.stringify({content_identity:unified.identity})},fixtureRoot):null;
+    if(candidate){assert.equal(candidate.publicationAuthorized,false);assert.equal(candidate.ref.materialId,materialId);}
+    const publish=(category:string|null=null,decision?:unknown,requireCategory=false,requireReadOnlyAtomicCategorySnapshot=false,contentCandidate?:import("./bbc-firebase-sync.js").BbcPublicationContext["contentCandidate"])=>{
+      // These are explicitly synthetic reviews in an isolated HTTP adapter test.
+      const job={...commonJob,category,checkpoint_json:JSON.stringify({quality_gate:{subtitle_reviewed:true,learning_reviewed:true,content_validation:true,...(unified?{native_validation:true}:{})},category_resolution:decision,...(unified?{content_identity:unified.identity,content_publication_manifest_sha256:candidate!.manifestSha256}:{})})};
+      const context={
+        target:{project:"adapter-test-project",bucket:"adapter-test-bucket",uid,firestoreBase:base,storageBase:base,storageUploadBase:base},
+        requireCategory,requireReadOnlyAtomicCategorySnapshot,...(contentCandidate?{contentCandidate}:{}),
+        publisherIdentity:{service:"adapter-test",publication_id:"adapter-test-publication",generation:1},
+        credentialProvider:provider,artifactProvider:{root:fixtureRoot,resolve:async()=>({media_path:mediaPath,subtitle_path:subtitlePath,learning_content_path:learningPath})}
+      };
+      return unified?publishContentArtifacts({...job,content_identity:unified.identity},context):publishBbcArtifacts({...job,video_id:videoId},context);
+    };
     existingIdentity = true;
     await assert.rejects(publish(), /BBC_FIREBASE_MATERIAL_IDENTITY_CONFLICT/);
     assert.equal(Boolean(uploadUrl), false, "Conflicting canonical material is rejected before Storage upload");
@@ -263,12 +274,12 @@ test("Storage uploads enforce create-only generation preconditions and reject co
     assert.equal(categoryQueries,beforePublication,"strict atomic mode never uses fallback taxonomy query");
     let shadow:ReturnType<typeof import("../publisher/content-candidate.js").prepareContentCandidate>|undefined;
     await assert.rejects(publish(decision.category,decision,false,false,{
-      ref:{scope:"platform",ownerId:null,materialId,releaseId:"shadow-r1"},
+      ref:{scope:"platform",ownerId:null,materialId,releaseId},
       accept:()=>{throw Error("unexpected shadow callback");}
     }),/CONTENT_SHADOW_SCOPE_MISMATCH/);
     assert.equal(categoryQueries,beforePublication,"wrong scope must fail before catalog query");
     const first=await publish(decision.category,decision,false,false,{
-      ref:{scope:"private",ownerId:uid,materialId,releaseId:"shadow-r1"},
+      ref:{scope:"private",ownerId:uid,materialId,releaseId},
       accept:candidate=>{shadow=candidate;}
     });
     assert.ok(shadow,"actual Publisher core emitted a content candidate");
