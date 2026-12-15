@@ -102,6 +102,10 @@ function syntaxContext(source:string,path:string){
  function typeOnly(n:ts.TypeNode):boolean{
   if([ts.SyntaxKind.StringKeyword,ts.SyntaxKind.NumberKeyword,ts.SyntaxKind.BooleanKeyword,ts.SyntaxKind.UnknownKeyword,ts.SyntaxKind.NeverKeyword,ts.SyntaxKind.UndefinedKeyword].includes(n.kind))return true;
   if(ts.isArrayTypeNode(n))return typeOnly(n.elementType);
+  // Function type annotations declare a runtime interface, not a stored value.
+  // Accept only recursively recognized types; no defaults or literal types.
+  if(ts.isFunctionTypeNode(n))return !n.typeParameters?.length&&
+    n.parameters.every(p=>ts.isIdentifier(p.name)&&!p.initializer&&!!p.type&&typeOnly(p.type))&&typeOnly(n.type);
   if(ts.isParenthesizedTypeNode(n))return typeOnly(n.type);
   if(ts.isUnionTypeNode(n)||ts.isIntersectionTypeNode(n))return n.types.every(typeOnly);
   return ts.isTypeReferenceNode(n)&&ts.isIdentifier(n.typeName)&&['Array','ReadonlyArray','Readonly','Promise'].includes(n.typeName.text)&&n.typeArguments?.length===1&&typeOnly(n.typeArguments[0]!);

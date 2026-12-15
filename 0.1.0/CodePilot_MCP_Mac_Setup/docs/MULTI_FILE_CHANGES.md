@@ -48,3 +48,7 @@ The fix deduplicates endpoints inside each operation before recording ownership 
 Implementation: `src/patch/change-sets.ts`, `src/index.ts`; regressions: `src/patch/change-sets.test.ts`. The separate recording/Skill development remains paused in the original worktree.
 
 Validation completed: **104/104** full regression tests passed. Actual Mac Secure Tunnel preview/apply/readback succeeded for an update+delete fixture; an actual duplicate returned the path and operations 1/2, with no file changes from rejected preview. Production Full Trust remained enabled. See [committed live evidence](validation/CHANGE_SET_PATHS_2026-11-06.json).
+
+## Source-aware development workflow
+
+Use the registered project and its exact source path for all normal file edits. Prefer code_change_set for complete files and code_patch for small hash-checked edits. Use computer_shell for build, tests and command execution, not as the normal file editor. Provider authentication must stay inside the approved SDK or local credential provider. No credential values in tool inputs or source. A rejected security review is a blocker: report the category and investigate the reviewed source in an isolated fixture. Do not retransmit rejected payloads through a different transport. File paths, content hashes, diff review and authorization are still mandatory.

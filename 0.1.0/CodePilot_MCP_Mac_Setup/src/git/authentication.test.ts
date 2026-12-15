@@ -13,6 +13,13 @@ test("system helper allowlist restores native Windows and Mac credentials withou
 test("native errors are categorized without returning remote text or credential content",()=>{
   const cases=[["fatal: could not read Username for 'https://example.test': terminal prompts disabled","GIT_AUTHENTICATION_REQUIRED"],["Authentication failed","GIT_AUTHENTICATION_REQUIRED"],["[rejected] (non-fast-forward)","GIT_NON_FAST_FORWARD"],["GH013: repository rule violations","GIT_REMOTE_POLICY_REJECTED"],["HTTP 403","GIT_REMOTE_ACCESS_DENIED"],["Could not resolve host","GIT_NETWORK_FAILED"]];
   for(const [msg,code] of cases){assert.equal(classifyGitFailure(msg!,""),code);assert.ok(gitRecoveryMessage(code!));}
+  for(const destination of ["C:/fixture/PUSH-DISABLED","/tmp/fixture/PUSH-DISABLED"]){
+    const detail="fatal: "+destination+" does not exist\nfatal: Could not read from remote repository.";
+    assert.equal(classifyGitFailure(detail,""),"GIT_REMOTE_PUSH_DISABLED");
+  }
+  assert.equal(classifyGitFailure("fatal: remote does not appear to be a git repository",""),"GIT_REMOTE_DESTINATION_UNAVAILABLE");
+  assert.equal(classifyGitFailure("Permission denied (publickey)\nfatal: Could not read from remote repository.",""),"GIT_AUTHENTICATION_REQUIRED");
+  for(const code of ["GIT_REMOTE_PUSH_DISABLED","GIT_REMOTE_DESTINATION_UNAVAILABLE"])assert.ok(gitRecoveryMessage(code));
   assert.equal(classifyGitFailure("unknown confidential response",""),"GIT_WRITE_FAILED_REVIEW_STATE");
   assert.equal(classifyGitFailure("","","ETIMEDOUT"),"GIT_NETWORK_TIMEOUT");
 });
