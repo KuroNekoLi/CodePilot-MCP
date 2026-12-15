@@ -1,0 +1,80 @@
+name: Shared Memory Immutable Image Release
+on:
+  workflow_dispatch:
+    inputs:
+      revision:
+        description: Full SHA of a main revision with all four push CI workflows successful
+        required: true
+        type: string
+permissions:
+  contents: read
+  actions: read
+  packages: write
+concurrency:
+  group: shared-memory-image-release
+  cancel-in-progress: false
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/main' && github.repository == 'KuroNekoLi/CodePilot-MCP'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      REVISION: ${{ inputs.revision }}
+      IMAGE: ghcr.io/kuronekoli/codepilot-shared-memory
+    steps:
+      - name: Require exact verified main revision
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$REVISION" =~ ^[a-f0-9]{40}$ ]]
+          for workflow in memory-v3-ci.yml memory-history-ci.yml coordinator-cicd.yml shared-memory-image-ci.yml; do
+            gh api "repos/$GITHUB_REPOSITORY/actions/workflows/$workflow/runs?head_sha=$REVISION&branch=main&event=push&per_page=100" |
+              jq -e --arg sha "$REVISION" '
+                [.workflow_runs[] | select(.head_sha == $sha and .head_branch == "main" and .event == "push")]
+                | max_by(.run_number)
+                | .status == "completed" and .conclusion == "success"
+              ' >/dev/null
+            echo "Verified $workflow at $REVISION"
+          done
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ inputs.revision }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify ancestry and checkout identity
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$REVISION"
+          git merge-base --is-ancestor "$REVISION" refs/remotes/origin/main
+      - name: Build and verify exact release image
+        working-directory: 0.1.0/CodePilot_MCP_Mac_Setup
+        run: |
+          set -euo pipefail
+          docker build --platform linux/amd64 -f Dockerfile.shared-memory --build-arg VCS_REF="$REVISION" -t shared-memory:release .
+          test "$(docker image inspect shared-memory:release --format '{{index .Config.Labels "org.opencontainers.image.revision"}}')" = "$REVISION"
+          docker run --rm --network none shared-memory:release node --input-type=module -e "await import('./dist/memory/shared/central-store.js'); await import('./dist/memory/shared/owner-bootstrap.js');"
+          set +e
+          output=$(docker run --rm --network none shared-memory:release 2>&1)
+          status=$?
+          set -e
+          test "$status" -ne 0
+          grep -q SHARED_MEMORY_SERVER_DISABLED <<< "$output"
+      - name: Publish verified image and record immutable digest
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          # Built-in, job-scoped package identity. No VPS or device credentials.
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          trap 'docker logout ghcr.io >/dev/null 2>&1 || true' EXIT
+          tag="$IMAGE:sha-$REVISION"
+          docker tag shared-memory:release "$tag"
+          docker push "$tag"
+          digest=$(docker buildx imagetools inspect "$tag" --format '{{json .Manifest}}' | jq -er .digest)
+          [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+          pinned="$IMAGE@$digest"
+          docker pull "$pinned"
+          test "$(docker image inspect "$pinned" --format '{{index .Config.Labels "org.opencontainers.image.revision"}}')" = "$REVISION"
+          printf 'Revision: %s\nImage: %s\n' "$REVISION" "$pinned" >> "$GITHUB_STEP_SUMMARY"
+          echo "VERIFIED_SHARED_MEMORY_IMAGE=$pinned"
