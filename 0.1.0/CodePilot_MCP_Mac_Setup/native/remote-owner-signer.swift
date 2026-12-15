@@ -94,7 +94,10 @@ private func group() throws -> String {
           let team = appID.split(separator: ".").first, !team.isEmpty
     else { throw OwnerError.unavailable }
     let wanted = String(team)+groupSuffix
-    guard groups == [wanted] else { throw OwnerError.unavailable }
+    guard appID == wanted, groups == [wanted],
+          SecTaskCopyValueForEntitlement(task, "com.apple.security.get-task-allow" as CFString, nil) as? Bool != true,
+          SecTaskCopyValueForEntitlement(task, "get-task-allow" as CFString, nil) as? Bool != true
+    else { throw OwnerError.unavailable }
     return wanted
 }
 
