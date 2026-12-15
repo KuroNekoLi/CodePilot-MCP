@@ -1,1 +1,1 @@
-{"extends":"./tsconfig.json","include":[],"files":["src/memory/shared/service-main.ts","src/memory/shared/owner-bootstrap-main.ts"]}
+{"extends":"./tsconfig.json","include":[],"files":["src/memory/shared/service-main.ts","src/memory/shared/owner-bootstrap-main.ts","src/memory/shared/delegated-owner.ts"]}

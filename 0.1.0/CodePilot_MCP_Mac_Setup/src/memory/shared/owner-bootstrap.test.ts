@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { generateKeyPairSync, sign } from "node:crypto";
+import { issueOwnerChallenge, acceptOwnerApproval, verifyOwnerChallengeForApproval, ownerApprovalBytes, type DelegationPolicy } from "./delegated-owner.js";
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, mkdirSync, chmodSync, writeFileSync, readFileSync, existsSync, realpathSync, rmSync } from "node:fs";
 import { join } from "node:path";
@@ -62,4 +64,67 @@ test("owner plan rejects changed repository authority, shared device certificate
   await assert.rejects(initializeOwnerBootstrap(f.home,changed,f.verify,plan.plan_sha256,f.now),/PLAN_CHANGED/);
   assert.equal(existsSync(join(f.home,"state")),false);
  }finally{rmSync(f.home,{recursive:true,force:true});}
+});
+
+// Disposable test-only key: never a production Owner signing implementation.
+function delegateFixture(f:ReturnType<typeof fixture>){
+  const pair=generateKeyPairSync("ec",{namedCurve:"prime256v1"});
+  const policy:DelegationPolicy={audience:"fixture-vps",image_digest:"sha256:"+"a".repeat(64),account_id:"42",tenant_id:"tenant",
+    issuer_public_key:pair.publicKey,scope:[
+      {repository:"owner/repo",repository_id:"123",device_id:"mac",access:"write",reviewer:true},
+      {repository:"owner/repo",repository_id:"123",device_id:"win",access:"write",reviewer:true}
+    ]};
+  f.input.devices[1]!.access="write";f.input.devices[1]!.reviewer=true;
+  return {policy,pair};
+}
+test("delegated owner: explicit signed scope initializes equal reviewer grants exactly once",{skip:!opensslAvailable},async()=>{
+  const f=fixture();try{
+    const {policy,pair}=delegateFixture(f);
+    const challenge=await issueOwnerChallenge(f.home,f.input,policy,f.now);
+    assert.equal(existsSync(join(f.home,"state")),false);
+    assert.equal(challenge.grants.length,2);assert.ok(challenge.grants.every(g=>g.access==="write"&&g.reviewer));
+    const reviewed=await verifyOwnerChallengeForApproval(challenge,f.verify,f.now);
+    const approval={challenge_sha256:reviewed.challenge_sha256,signature:sign("sha256",reviewed.bytes,pair.privateKey).toString("base64")};
+    const receipt=await acceptOwnerApproval(f.home,f.input,policy,approval,f.now);
+    assert.equal(receipt.status,"INITIALIZED");assert.equal(receipt.grants,2);assert.equal(receipt.service_started,false);
+    assert.ok(existsSync(join(f.home,"delegated-owner","consumed-"+challenge.nonce+".json")));
+    const store=new CentralMemoryStore(join(f.home,"state","memory.sqlite3"),()=>f.now);
+    try{
+      const plan=challenge.grants[0]!;
+      const config=JSON.parse(readFileSync(join(f.home,"state","server.json"),"utf8"));
+      const repo=config.bindings[0].repository_key;
+      for(const binding of config.bindings){
+        const principal=binding.principal;
+        assert.equal(store.changes(principal,repo).high_water,0);
+        assert.equal(store.candidates(principal,repo).items.length,0);
+      }
+      assert.equal(plan.reviewer,true);
+    }finally{store.close();}
+    await assert.rejects(acceptOwnerApproval(f.home,f.input,policy,approval,f.now),/DELEGATED_OWNER_REPLAY/);
+  }finally{rmSync(f.home,{recursive:true,force:true});}
+});
+test("delegated owner: reject foreign signer, wrong target, expired approval and modified plan",{skip:!opensslAvailable},async()=>{
+  const f=fixture();try{
+    const {policy,pair}=delegateFixture(f);
+    const challenge=await issueOwnerChallenge(f.home,f.input,policy,f.now);
+    const reviewed=await verifyOwnerChallengeForApproval(challenge,f.verify,f.now);
+    const approval={challenge_sha256:reviewed.challenge_sha256,signature:sign("sha256",reviewed.bytes,pair.privateKey).toString("base64")};
+    const foreign=generateKeyPairSync("ec",{namedCurve:"prime256v1"});
+    const forged={...approval,signature:sign("sha256",reviewed.bytes,foreign.privateKey).toString("base64")};
+    await assert.rejects(acceptOwnerApproval(f.home,f.input,policy,forged,f.now),/SIGNATURE_DENIED/);
+    await assert.rejects(acceptOwnerApproval(f.home,f.input,{...policy,audience:"other-vps"},approval,f.now),/AUDIENCE_DENIED/);
+    await assert.rejects(acceptOwnerApproval(f.home,f.input,{...policy,image_digest:"sha256:"+"b".repeat(64)},approval,f.now),/AUDIENCE_DENIED/);
+    await assert.rejects(acceptOwnerApproval(f.home,f.input,policy,approval,challenge.expires_at),/EXPIRED/);
+    const changed=structuredClone(f.input);changed.port=18444;
+    await assert.rejects(acceptOwnerApproval(f.home,changed,policy,approval,f.now),/PLAN_CHANGED/);
+    const expanded=structuredClone(f.input);expanded.devices[1]!.repository="other/repo";
+    await assert.rejects(acceptOwnerApproval(f.home,expanded,policy,approval,f.now),/SCOPE_DENIED/);
+    assert.equal(existsSync(join(f.home,"state")),false);
+    assert.equal(existsSync(join(f.home,"delegated-owner","consumed-"+challenge.nonce+".json")),false);
+    // Modifying the visible grants changes the canonical signed bytes.
+    const tampered={...challenge,grants:challenge.grants.map((g,i)=>i===1?{...g,reviewer:false}:g)};
+    assert.notDeepEqual(ownerApprovalBytes(tampered),reviewed.bytes);
+    await assert.rejects(verifyOwnerChallengeForApproval(challenge,async full_name=>({account_id:"42",repository_id:"123",full_name,admin:false}),f.now),/PROVIDER_DENIED/);
+    await assert.rejects(issueOwnerChallenge(f.home,f.input,policy,f.now),/EEXIST/);
+  }finally{rmSync(f.home,{recursive:true,force:true});}
 });
