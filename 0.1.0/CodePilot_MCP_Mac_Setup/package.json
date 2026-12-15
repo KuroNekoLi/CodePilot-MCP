@@ -53,6 +53,7 @@
     "trust:accept": "npm run build && node scripts/accept-unified-trust.mjs",
     "oracle:setup": "node scripts/setup-oracle.mjs",
     "test:oracle": "npm run build && node --test --test-concurrency=1 dist/oracle/oracle.test.js",
+    "test:memory-history": "node --test scripts/memory-history-ingestion.test.mjs scripts/memory-history-extraction.test.mjs scripts/memory-history-reconciliation.test.mjs scripts/memory-history-bulk-review.test.mjs",
     "benchmark:memory": "node scripts/memory-benchmark.mjs",
     "benchmark:memory:semantic": "node scripts/memory-semantic-benchmark.mjs",
     "benchmark:memory:evidence": "node scripts/memory-evidence-benchmark.mjs",
