@@ -1,0 +1,40 @@
+name: Engineering Memory V3 CI
+on:
+  pull_request:
+    paths:
+      - '0.1.0/CodePilot_MCP_Mac_Setup/src/memory/shared/**'
+      - '0.1.0/CodePilot_MCP_Mac_Setup/src/index.ts'
+      - '0.1.0/CodePilot_MCP_Mac_Setup/package.json'
+      - '.github/workflows/memory-v3-ci.yml'
+  push:
+    branches: [main]
+    paths:
+      - '0.1.0/CodePilot_MCP_Mac_Setup/src/memory/shared/**'
+      - '0.1.0/CodePilot_MCP_Mac_Setup/src/index.ts'
+      - '0.1.0/CodePilot_MCP_Mac_Setup/package.json'
+      - '.github/workflows/memory-v3-ci.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: 0.1.0/CodePilot_MCP_Mac_Setup
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: 0.1.0/CodePilot_MCP_Mac_Setup/package-lock.json
+      - run: npm ci
+      - run: npx tsc -p tsconfig.json
+      - run: npm run test:memory-v3
+      - run: npm run test:memory-history
