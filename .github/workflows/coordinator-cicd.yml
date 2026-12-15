@@ -66,6 +66,7 @@ jobs:
           bash -n scripts/install-coordinator-ci-deployment-identity.sh
           bash -n scripts/install-projection-owner-activation.sh
           python3 -B scripts/test_projection_owner_activation.py
+          python3 -B scripts/test_owner_production_activation.py
           bash scripts/deploy-coordinator-ci-command.test.sh
           bash -n scripts/configure-coordinator-ghcr-auth.sh
           bash -n scripts/coordinator-deployment-state.sh

@@ -26,7 +26,22 @@ function select(name){
 function output(value){console.log(JSON.stringify(value,null,2));}
 try{
  const [operation="catalog",name,...rest]=process.argv.slice(2);
- if(operation==="catalog"&&!name){
+ if(operation==="activation"&&name){
+  const allowed=new Set(["status","plan","apply","verify","recover","publish"]);
+  if(!allowed.has(name))throw Error("UNKNOWN_ACTIVATION_OPERATION");
+  const entry="/usr/local/libexec/codepilot-r2-owner-production-activation-v1/owner-production-activation.py";
+  const args=["python3",entry,name,...rest];
+  if(process.platform!=="linux"||process.getuid?.()!==0){
+   output({state:"OWNER_NATIVE_REQUIRED",native_command:args,production_verified:false});
+  }else{
+   const r=spawnSync(args[0],args.slice(1),{encoding:"utf8",timeout:7200000,maxBuffer:4*1024*1024,stdio:["ignore","pipe","pipe"]});
+   if(r.error||r.status!==0){
+    const code=(r.stderr??"").trim();
+    throw Error(/^[A-Z0-9_]{1,100}$/.test(code)?code:"OWNER_NATIVE_OPERATION_FAILED");
+   }
+   output(JSON.parse(r.stdout));
+  }
+ }else if(operation==="catalog"&&!name){
   output({schema:1,repository,services,notes:["Only existing protected deployment and image release workflows are supported.","Image publication is not host deployment. No host installation, new privileges, or arbitrary commands."]});
  }else if(operation==="status"&&name&&!rest.length){
   const service=select(name);

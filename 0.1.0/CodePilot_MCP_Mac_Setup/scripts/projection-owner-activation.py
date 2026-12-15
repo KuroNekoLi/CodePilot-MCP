@@ -29,6 +29,8 @@ ACTIVATION_FILES = (
     "publisher-first-activation.py",
     "publisher-activation-preflight.py",
     "coordinator-deployment-v2.py",
+    "owner-production-activation.py",
+    "muse-native-validate.py",
 )
 FILES_MANIFEST = "projection-owner-activation.files"
 RELEASE_MANIFEST = "projection-owner-activation.release.json"

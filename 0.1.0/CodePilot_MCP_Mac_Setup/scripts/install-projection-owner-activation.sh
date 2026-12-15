@@ -12,7 +12,7 @@ source_commit="$3"
 files_manifest="$source_dir/projection-owner-activation.files"
 [[ -f "$files_manifest" && ! -L "$files_manifest" ]] || { echo "Activation file manifest is missing or unsafe." >&2; exit 1; }
 mapfile -t files < "$files_manifest"
-[[ "${#files[@]}" -eq 8 ]] || { echo "Activation file manifest is incomplete." >&2; exit 1; }
+[[ "${#files[@]}" -eq 10 ]] || { echo "Activation file manifest is incomplete." >&2; exit 1; }
 for file in "${files[@]}"; do
   [[ "$file" =~ ^[a-z][a-z0-9_-]*\.py$ && -f "$source_dir/$file" && ! -L "$source_dir/$file" ]] || {
     echo "Activation source dependency is missing or unsafe." >&2; exit 1;
@@ -33,7 +33,7 @@ trap 'rm -rf -- "$stage"' EXIT
 install -o root -g root -m 0644 "$files_manifest" "$stage/projection-owner-activation.files"
 for file in "${files[@]}"; do
   mode=0644
-  [[ "$file" == "projection-owner-activation.py" ]] && mode=0755
+  [[ "$file" == "projection-owner-activation.py" || "$file" == "owner-production-activation.py" ]] && mode=0755
   install -o root -g root -m "$mode" "$source_dir/$file" "$stage/$file"
 done
 
@@ -45,7 +45,8 @@ commit = sys.argv[2]
 files = root.joinpath("projection-owner-activation.files").read_text(encoding="utf-8").splitlines()
 expected = ["projection-owner-activation.py", "projection-native-host.py", "projection_native_config.py",
             "projection_config_delta.py", "projection_cutover_evidence.py", "publisher-first-activation.py",
-            "publisher-activation-preflight.py", "coordinator-deployment-v2.py"]
+            "publisher-activation-preflight.py", "coordinator-deployment-v2.py",
+            "owner-production-activation.py", "muse-native-validate.py"]
 if files != expected:
     raise SystemExit("PROJECTION_RELEASE_FILE_LIST_INVALID")
 release = {"schemaVersion": 1, "sourceCommit": commit,
@@ -60,7 +61,7 @@ PY
 
 for file in "${files[@]}"; do
   mode=0644
-  [[ "$file" == "projection-owner-activation.py" ]] && mode=0755
+  [[ "$file" == "projection-owner-activation.py" || "$file" == "owner-production-activation.py" ]] && mode=0755
   install -o root -g root -m "$mode" "$stage/$file" "$release_dir/$file"
 done
 install -o root -g root -m 0644 "$stage/projection-owner-activation.files" "$release_dir/projection-owner-activation.files"

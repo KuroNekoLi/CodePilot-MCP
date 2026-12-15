@@ -6,3 +6,5 @@ projection_cutover_evidence.py
 publisher-first-activation.py
 publisher-activation-preflight.py
 coordinator-deployment-v2.py
+owner-production-activation.py
+muse-native-validate.py
