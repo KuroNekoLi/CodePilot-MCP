@@ -1,0 +1,217 @@
+import importlib.util
+import pathlib
+import unittest
+from unittest.mock import patch
+
+HERE = pathlib.Path(__file__).resolve().parent
+spec = importlib.util.spec_from_file_location("owner_activation", HERE / "owner-production-activation.py")
+a = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(a)
+
+
+class FakeHost:
+    def __init__(self):
+        self.wrapper = "/protected/muse-native-validate.py"
+        self.base = HERE
+        self.calls = []
+        self.value = {
+            "coordinator_health_ready": True, "coordinator_revision": "a" * 40, "publisher_revision": "b" * 40,
+            "config_sha256": "c" * 64, "native": {"configured": False},
+            "projection": {"required": "false", "legacy_canary": "", "publisher_mode": "off", "private_mode": "off"},
+            "coordinator": {"status": "ready", "publisher_projection_required": False, "publisher_projection_canary": False},
+            "publisher": {"status": "ready", "coordinator_ready": True, "content_projection_mode": "off"},
+            "original": {"enabled": False, "material_id": ""}, "maintenance": "OPEN",
+            "deployment_lock": "FREE", "recovery": "NONE", "unresolved_publisher": 0}
+        self.canary = {"ref": {"materialId": "content_" + "d" * 64, "releaseId": "release_" + "e" * 64},
+                       "jobKey": "content:test", "requestHash": "f" * 64, "jobId": None,
+                       "budget": {"canGenerate": True},
+                       "blockers": ["ORIGINAL_GENERATION_DISABLED", "ORIGINAL_CANARY_NATIVE_NOT_READY",
+                                    "ORIGINAL_CANARY_MATERIAL_NOT_ENABLED"]}
+
+    def status(self):
+        self.calls.append("status")
+        return self.value
+
+    def admin(self, op, body=None, id=None):
+        self.calls.append(op)
+        if op != "plan":
+            raise AssertionError("unexpected write")
+        return self.canary
+
+
+class ActivationTests(unittest.TestCase):
+    def setUp(self):
+        # Host mutation is mocked in these tests on Windows.
+        p = patch.object(a.os, "O_NOFOLLOW", getattr(a.os, "O_NOFOLLOW", 0), create=True)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def request(self):
+        return {"bundle": "/opt/muse-elp", "dart_root": "/opt/dart-sdk",
+                "manifest_sha256": "1" * 64, "elp_revision": "2" * 40,
+                "workerId": "worker", "topicId": "topic", "title": "Peru studies Antarctica", "revision": "r1"}
+
+    def plan(self, host):
+        with patch.object(a, "verify_bundle"), patch.object(a, "verify_dart"), \
+             patch.object(a, "preview_configuration", return_value=(b"next", {"target_config_sha256": "3" * 64})), \
+             patch("projection_native_config.read_regular", return_value=b"compose"):
+            return a.build_plan(host, "all", self.request(), 1000)
+
+    def test_status_and_plan_read_only(self):
+        h = FakeHost()
+        p = self.plan(h)
+        self.assertEqual(h.calls, ["status", "plan"])
+        self.assertFalse(p["blocking_reasons"])
+        self.assertIn("MOUNT_NATIVE_BUNDLE", p["operations"])
+        self.assertNotIn("activate", h.calls)
+
+    def test_stale_and_tampered_plan_rejected(self):
+        h = FakeHost()
+        p = self.plan(h)
+        with self.assertRaisesRegex(RuntimeError, "PLAN_EXPIRED"):
+            a.validate_plan(h, p)
+        p["created_at_ms"] = 0
+        with self.assertRaisesRegex(RuntimeError, "PLAN_INTEGRITY_MISMATCH"):
+            a.validate_plan(h, p)
+
+    def test_foreign_lock_and_journal_block(self):
+        h = FakeHost()
+        h.value.update(deployment_lock="HELD", recovery="REQUIRED")
+        self.assertIn("PRODUCTION_BUSY_OR_RECOVERY_REQUIRED", self.plan(h)["blocking_reasons"])
+
+    def test_foreign_projection_blocks(self):
+        h = FakeHost()
+        h.value["projection"].update(required="true", legacy_canary="another", publisher_mode="enabled")
+        self.assertIn("LEGACY_CANARY_SCOPE_MISMATCH", self.plan(h)["blocking_reasons"])
+
+    def test_completed_native_is_skipped(self):
+        h = FakeHost()
+        h.value["native"] = {"self_test": "PASS", "mount_readonly": True, "manifest_sha256": "1" * 64,
+                             "elp_revision": "2" * 40}
+        self.assertNotIn("MOUNT_NATIVE_BUNDLE", self.plan(h)["operations"])
+
+    def test_manifest_mismatch_fails_closed(self):
+        with patch.object(a, "verify_bundle", side_effect=RuntimeError("BUNDLE_MANIFEST_MISMATCH")):
+            with self.assertRaisesRegex(RuntimeError, "BUNDLE_MANIFEST_MISMATCH"):
+                a.build_plan(FakeHost(), "native-bundle", self.request())
+
+    def test_changed_config_rejected(self):
+        h = FakeHost()
+        p = self.plan(h)
+        h.value["config_sha256"] = "9" * 64
+        with patch.object(a.time, "time", return_value=1), patch.object(a, "verify_bundle"), \
+             patch.object(a, "verify_dart"), patch.object(a, "preview_configuration", return_value=(b"next", {})), \
+             patch("projection_native_config.read_regular", return_value=b"compose"):
+            with self.assertRaisesRegex(RuntimeError, "PLAN_STATE_CHANGED"):
+                a.validate_plan(h, p)
+
+    def test_repeated_activation_does_not_write(self):
+        h = FakeHost()
+        p = self.plan(h)
+        h.value["native"] = {"self_test": "PASS", "mount_readonly": True, "manifest_sha256": "1" * 64,
+                             "elp_revision": "2" * 40}
+        h.value["original"] = {"enabled": True, "material_id": h.canary["ref"]["materialId"]}
+        h.canary["jobId"] = "job-1"
+        self.assertEqual(a.apply_plan(h, p)["state"], "ALREADY_APPLIED")
+        self.assertNotIn("activate", h.calls)
+
+    def test_projection_and_original_gate(self):
+        h = FakeHost()
+        h.value["publisher"]["content_projection_mode"] = "enabled"
+        self.assertFalse(a.compatible(h.value))
+        with self.assertRaisesRegex(RuntimeError, "REVIEW_INPUT_INVALID"):
+            a.publish(h, self.plan(h), {"job_id": "job"})
+
+    def test_delta_rejects_unrelated_changes(self):
+        before = {"services": {"coordinator": {"environment": {"X": "old"}}, "other": {"image": "one"}}}
+        after = {"services": {"coordinator": {"environment": {"X": "new"}}, "other": {"image": "two"}}}
+        with self.assertRaisesRegex(RuntimeError, "COMPOSE_UNEXPECTED_DELTA"):
+            a.verify_delta(before, after, "coordinator", {"X": "new"}, [])
+
+    def test_render_preserves_other_services(self):
+        raw = b"services:\n  coordinator:\n    image: example\n    environment:\n      X: old\n  other:\n    image: other\n"
+        rendered = a.render_service(raw, {"X": "new", "Y": "value"}, [("/opt/a", "/opt/b")], "coordinator")
+        self.assertIn(b'X: "new"', rendered)
+        self.assertIn(b'Y: "value"', rendered)
+        self.assertTrue(rendered.endswith(b"  other:\n    image: other\n"))
+
+    def test_failed_recreate_uses_only_its_own_recovery(self):
+        import json
+        import re
+        import sys
+        import types
+        from unittest.mock import Mock
+        h = FakeHost()
+        d = Mock()
+        h.d = d
+        d.SHA = re.compile("[a-f0-9]{40}")
+        d.IMAGE = re.compile("image")
+        d.inspect.side_effect = lambda fmt: "image" if fmt == "{{.Config.Image}}" else "a" * 40
+        d.main.side_effect = RuntimeError("RECREATE_FAILED")
+        d.STATE.exists.return_value = True
+        d.STATE.read_bytes.return_value = json.dumps({"activation": {"backup_id": "own"}}).encode()
+        d.SERVICE = "coordinator"
+        h.config = lambda: {"services": {d.SERVICE: {"volumes": []}}}
+        config = types.SimpleNamespace(backup_id="own")
+        lock = types.SimpleNamespace(flock=Mock(), LOCK_EX=2, LOCK_NB=4)
+        with patch.dict(sys.modules, {"fcntl": lock}), patch.object(a.os, "open", return_value=9), \
+             patch.object(a.os, "close"), patch.object(a, "Configuration", return_value=config), \
+             patch.object(a, "recover") as recover:
+            expected = a.digest(a.canonical(h.config()))
+            with self.assertRaisesRegex(RuntimeError, "RECREATE_FAILED"):
+                a.configure(h, {}, [], expected)
+            recover.assert_called_once_with(h, expected_backup_id="own")
+
+    def test_foreign_recovery_is_never_started(self):
+        import json
+        import re
+        import sys
+        import types
+        from unittest.mock import Mock
+        h = FakeHost()
+        d = Mock()
+        h.d = d
+        d.SHA = re.compile("[a-f0-9]{40}")
+        d.IMAGE = re.compile("image")
+        d.inspect.side_effect = lambda fmt: "image" if fmt == "{{.Config.Image}}" else "a" * 40
+        d.main.side_effect = RuntimeError("RECREATE_FAILED")
+        d.STATE.exists.return_value = True
+        d.STATE.read_bytes.return_value = json.dumps({"activation": {"backup_id": "foreign"}}).encode()
+        d.SERVICE = "coordinator"
+        h.config = lambda: {"services": {d.SERVICE: {"volumes": []}}}
+        lock = types.SimpleNamespace(flock=Mock(), LOCK_EX=2, LOCK_NB=4)
+        with patch.dict(sys.modules, {"fcntl": lock}), patch.object(a.os, "open", return_value=9), \
+             patch.object(a.os, "close"), patch.object(a, "Configuration", return_value=types.SimpleNamespace(backup_id="own")), \
+             patch.object(a, "recover") as recover:
+            with self.assertRaisesRegex(RuntimeError, "RECREATE_FAILED"):
+                a.configure(h, {}, [], a.digest(a.canonical(h.config())))
+            recover.assert_not_called()
+
+    def test_compose_resolved_delta(self):
+        import json
+        import shutil
+        import subprocess
+        if not shutil.which("docker"):
+            self.skipTest("Docker Compose is unavailable")
+        version = subprocess.run(["docker", "compose", "version"], capture_output=True)
+        if version.returncode:
+            self.skipTest("Docker Compose is unavailable")
+        raw = b"services:\n  coordinator:\n    image: example\n    environment:\n      X: old\n  other:\n    image: other\n"
+        def resolve(data):
+            result = subprocess.run(["docker", "compose", "--project-name", "activation-test", "-f", "-",
+                                     "config", "--format", "json"], input=data, capture_output=True, check=True)
+            return json.loads(result.stdout)
+        mounts = [("/opt/fixture", "/opt/native")]
+        target = a.render_service(raw, {"X": "new", "Y": "value"}, mounts, "coordinator")
+        a.verify_delta(resolve(raw), resolve(target), "coordinator", {"X": "new", "Y": "value"}, mounts)
+
+    def test_missing_owner_apply_never_writes(self):
+        h = FakeHost()
+        p = self.plan(h)
+        with self.assertRaisesRegex(RuntimeError, "PLAN_EXPIRED"):
+            a.apply_plan(h, p)
+        self.assertNotIn("activate", h.calls)
+
+
+if __name__ == "__main__":
+    unittest.main()
