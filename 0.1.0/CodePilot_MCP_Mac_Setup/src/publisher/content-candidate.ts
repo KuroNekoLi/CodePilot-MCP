@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { validateBbcSrt } from "../workflows/bbc-quality.js";
-export type ContentRef = {scope:"platform";ownerId:null;materialId:string;releaseId:string} |
-  {scope:"private";ownerId:string;materialId:string;releaseId:string};
+import type { ContentRef } from "./contract.js";
+export type { ContentRef } from "./contract.js";
 export type Descriptor={slot:string;kind:string;sha256:string;byteLength:number;mediaType:string;schemaVersion:number};
 export type Occurrence={lemma:string;segmentId:string;startMs:number;endMs:number};
 export const digest=(v:string|Uint8Array)=>createHash("sha256").update(v).digest("hex");

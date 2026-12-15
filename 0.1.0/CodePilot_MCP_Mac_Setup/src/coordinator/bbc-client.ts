@@ -1,5 +1,7 @@
 import { isYoutubeDiscoveryInRange, youtubeDateBounds, type YoutubeDateRange, YOUTUBE_CHANNELS, isRecentBbcDiscovery, youtubeDiscoveryDays, type YoutubeChannel } from "./bbc-retention.js";
 import { bbcVideoId } from "./job-key.js";
+import type {DiscoveryRegistry,DiscoveryCandidate,previewDiscovery} from "./discovery-registry.js";
+import {youtubeCandidateAllowed,type ProductionYoutubeChannel} from "./youtube-admission.js";
 import { validateAgentSlot, type WorkerPoolSnapshot } from "./worker-pool.js";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
@@ -82,8 +84,34 @@ async function metadata(channel:YoutubeChannel,limit: number,start=1): Promise<M
   return {entries,raw_count:rawEntries.length};
 }
 
+/** Explicit metadata-only exploration. No discovery sweep, enqueue, media download or paid call. */
+export async function previewYoutubeSourcesRemote(config:RemoteConfig,options:{limit?:number;perChannel?:number;sourceIds?:string[];todayOnly?:boolean;sourceOffset?:number}={},readMetadata:(channel:YoutubeChannel,limit:number,start?:number)=>MetadataPage|Promise<MetadataPage>=metadata){
+ const route="/workflows/bbc-pipeline-v1/source-discovery";
+ const registry=await coordinatorRequest<DiscoveryRegistry>(config,route);
+ const limit=options.limit??10,perChannel=options.perChannel??5;
+ if(!Number.isInteger(limit)||limit<1||limit>50||!Number.isInteger(perChannel)||perChannel<1||perChannel>5)throw Error("DISCOVERY_PREVIEW_LIMIT_INVALID");
+ const requested=options.sourceIds;
+ if(requested&&(!requested.length||requested.length>12||new Set(requested).size!==requested.length||requested.some(id=>!registry.sources.some(s=>s.sourceId===id&&s.adapter==="youtube"&&s.enabled))))throw Error("DISCOVERY_SOURCE_INVALID");
+ const all=registry.sources.filter(s=>s.adapter==="youtube"&&s.enabled&&(!requested||requested.includes(s.sourceId)));
+ const offset=options.sourceOffset??0;
+ if(!Number.isInteger(offset)||offset<0||offset>all.length||requested&&offset!==0)throw Error("DISCOVERY_PREVIEW_OFFSET_INVALID");
+ const sources=all.slice(offset,offset+12);
+ const candidates:DiscoveryCandidate[]=[],sourceResults:Array<{sourceId:string;listed:number;status:string}>=[];
+ for(const s of sources){
+  if(s.adapter!=="youtube")continue;
+  if(candidates.length>=500)break;
+  try{
+   const page=await readMetadata({id:s.channelId,name:s.name,handle:s.handle,enabled:true},perChannel,1);
+   const entries=page.entries.filter(x=>x.source_channel_id===s.channelId).slice(0,Math.min(perChannel,500-candidates.length));
+   for(const x of entries)candidates.push({sourceId:s.sourceId,externalId:x.id,title:x.title,publishedAt:x.published_at??null,liveStatus:x.live_status==="is_live"||x.live_status==="is_upcoming"||x.live_status==="post_live"||x.live_status==="was_live"?x.live_status:"none",captionHint:"unknown"});
+   sourceResults.push({sourceId:s.sourceId,listed:entries.length,status:"OK"});
+  }catch{sourceResults.push({sourceId:s.sourceId,listed:0,status:"UNAVAILABLE"});}
+ }
+ const result=await coordinatorRequest<ReturnType<typeof previewDiscovery>>(config,route,{method:"POST",body:JSON.stringify({revision:registry.revision,limit,candidates,todayOnly:options.todayOnly??false})});
+ return {...result,sourceResults,unscannedSourceCount:all.length-sourceResults.length,nextSourceOffset:offset+sources.length<all.length?offset+sources.length:null};
+}
 export async function beginDiscoverySweep(config:RemoteConfig){
-  return coordinatorRequest<{acquired:boolean;reason?:string;phase:string;sweep_id?:string;lease_until_ms?:number;active_pending_or_retryable?:number;active_running?:number;discovery_policy?:{version:number;retention_days:number;date_range_version?:number}}>(config,"/workflows/bbc-pipeline-v1/discovery-sweeps",{
+  return coordinatorRequest<{acquired:boolean;reason?:string;phase:string;sweep_id?:string;lease_until_ms?:number;active_pending_or_retryable?:number;active_running?:number;discovery_policy?:{version:number;retention_days:number;date_range_version?:number};production_channels?:ProductionYoutubeChannel[]}>(config,"/workflows/bbc-pipeline-v1/discovery-sweeps",{
     method:"POST",headers:{"idempotency-key":`bbc-discovery-begin-${randomUUID()}`},body:JSON.stringify({}),
   });
 }
@@ -101,7 +129,7 @@ export async function finishDiscoverySweep(config:RemoteConfig,sweepId:string,sc
 export type RemoteDiscoveryResult={listed:number;raw_count:number;ignored_entry_count:number;created_or_known:number;newly_created_count:number;new_video_ids:string[];scanned_video_ids:string[];scan_complete:boolean;source:string;authority:string;phase:string;reason?:string;date_range?:YoutubeDateRange;target_scan_complete?:boolean;channels?:Array<{channel_id:string;raw_count:number;scan_complete:boolean;error?:string}>};
 export async function discoverRemote(config:RemoteConfig,limit:number,readMetadata:(channel:YoutubeChannel,limit:number,start?:number)=>MetadataPage|Promise<MetadataPage>=metadata,sourceChannelId?:string,dateRange?:YoutubeDateRange):Promise<RemoteDiscoveryResult> {
   if(!Number.isInteger(limit)||limit<1||limit>200)throw new Error("BBC_DISCOVERY_LIMIT_INVALID");
-  if(sourceChannelId&&!YOUTUBE_CHANNELS.some(c=>c.enabled&&c.id===sourceChannelId))throw Error("BBC_SOURCE_CHANNEL_INVALID");
+  if(sourceChannelId&&!/^UC[A-Za-z0-9_-]{22}$/.test(sourceChannelId))throw Error("BBC_SOURCE_CHANNEL_INVALID");
   if(dateRange)youtubeDateBounds(dateRange,Date.now());
   const sweep=await beginDiscoverySweep(config);
   if(!sweep.acquired||!sweep.sweep_id)return {listed:0,raw_count:0,ignored_entry_count:0,created_or_known:0,newly_created_count:0,new_video_ids:[],scanned_video_ids:[],scan_complete:false,source:"discovery sweep not acquired",authority:"vps-coordinator",phase:sweep.phase,reason:sweep.reason??"DISCOVERY_SWEEP_UNAVAILABLE"};
@@ -114,7 +142,9 @@ export async function discoverRemote(config:RemoteConfig,limit:number,readMetada
     const days=youtubeDiscoveryDays(sweep.discovery_policy.retention_days);
     const now=Date.now();
     // Round-robin pages prevent a prolific source from delaying the other sources.
-    const states=YOUTUBE_CHANNELS.filter(x=>x.enabled&&(!sourceChannelId||x.id===sourceChannelId)).map(channel=>({channel,start:1,raw:0,done:false,complete:false,error:undefined as string|undefined}));
+    const productionChannels=sweep.production_channels??YOUTUBE_CHANNELS;
+    if(sourceChannelId&&!productionChannels.some(c=>c.enabled&&c.id===sourceChannelId))throw Error("BBC_SOURCE_CHANNEL_INVALID");
+    const states=productionChannels.filter(x=>x.enabled&&(!sourceChannelId||x.id===sourceChannelId)).map(channel=>({channel,start:1,raw:0,done:false,complete:false,error:undefined as string|undefined}));
     while(states.some(x=>!x.done)){
       for(const state of states){
         if(state.done)continue;
@@ -122,7 +152,7 @@ export async function discoverRemote(config:RemoteConfig,limit:number,readMetada
         let page:MetadataPage;
         try{page=await readMetadata(state.channel,limit,state.start);}
         catch{state.done=true;state.error="BBC_DISCOVERY_SOURCE_UNAVAILABLE";continue;}
-        const listed=page.entries.filter(x=>x.source_channel_id===state.channel.id&&(dateRange?isYoutubeDiscoveryInRange(x,now,dateRange):isRecentBbcDiscovery(x,now,days)));
+        const listed=page.entries.filter(x=>youtubeCandidateAllowed(state.channel,x,x.id,now,days,dateRange));
         const cutoff=dateRange?youtubeDateBounds(dateRange,now).from:now-days*86400000;
         const oldBoundary=page.entries.length===page.raw_count&&page.raw_count>0&&page.entries.every(x=>x.published_at&&Date.parse(x.published_at)<cutoff-86400000);
         state.raw+=page.raw_count;rawCount+=page.raw_count;ignoredCount+=page.raw_count-listed.length;
@@ -134,7 +164,7 @@ export async function discoverRemote(config:RemoteConfig,limit:number,readMetada
           listedCount+=listed.length;knownCount+=result.jobs.length;videoIds.push(...listed.map(x=>x.id));
           newVideoIds.push(...(result.newly_created_job_keys??[]));
         }
-        if(page.raw_count===0||(oldBoundary&&state.raw>=100)){state.done=true;state.complete=true;}
+        if(page.raw_count===0||(!("policy" in state.channel)&&oldBoundary&&state.raw>=100)){state.done=true;state.complete=true;}
         else if(page.raw_count<limit||state.raw>=500){state.done=true;}
         else state.start+=page.raw_count;
       }
@@ -162,12 +192,12 @@ function verifyClaimSlot(config:RemoteConfig,job:Record<string,unknown>|null) {
 export async function runRemote(config:RemoteConfig,limit:number,requestedJobKey?:string,discover=discoverRemote,allowDiscovery=true,sourceChannelId?:string,requestId?:string) {
   await requireRemotePool(config);
   if(sourceChannelId){
-    if(!YOUTUBE_CHANNELS.some(c=>c.enabled&&c.id===sourceChannelId))throw Error("BBC_SOURCE_CHANNEL_INVALID");
+    if(!/^UC[A-Za-z0-9_-]{22}$/.test(sourceChannelId))throw Error("BBC_SOURCE_CHANNEL_INVALID");
     if((await listRemote(config,1)).youtube_pipeline_version!==1)throw Error("YOUTUBE_COORDINATOR_UPDATE_REQUIRED");
   }
   const request=requestId??`claim-${crypto.randomUUID()}`;
   const claim=async(jobKey:string|undefined,phase:"initial"|"after-discovery")=>coordinatorRequest<{job:Record<string,unknown>|null}>(config,`/workflows/${WORKFLOW_ID}/jobs/claim`,{
-    method:"POST",headers:{"idempotency-key":`claim-${config.workerId}-${request}-${jobKey??"any"}-${phase}`},body:JSON.stringify({lease_ms:300_000,...(config.agentSlot!==undefined?{agent_slot:config.agentSlot}:{}),...(jobKey?{job_key:jobKey}:{}),...(sourceChannelId?{source_channel_id:sourceChannelId}:{})}),
+    method:"POST",headers:{"idempotency-key":`claim-${config.workerId}-${request}-${jobKey??"any"}-${phase}`},body:JSON.stringify({lease_ms:300_000,source_admission_protocol:1,...(config.agentSlot!==undefined?{agent_slot:config.agentSlot}:{}),...(jobKey?{job_key:jobKey}:{}),...(sourceChannelId?{source_channel_id:sourceChannelId}:{})}),
   });
   let result:{job:Record<string,unknown>|null}={job:null};
   let discovery:RemoteDiscoveryResult={listed:0,raw_count:0,ignored_entry_count:0,created_or_known:0,newly_created_count:0,new_video_ids:[],scanned_video_ids:[],scan_complete:false,source:"existing Coordinator jobs first; discovery skipped",authority:"vps-coordinator",phase:"unknown"};
@@ -209,13 +239,13 @@ export async function listQualityReceiptsRemote(config:RemoteConfig,jobId:string
 }
 export async function claimRemote(config:RemoteConfig,jobKey:string,requestId?:string) {
   await requireRemotePool(config);
-  const result=await coordinatorRequest<{job:Record<string,unknown>|null}>(config,`/workflows/bbc-pipeline-v1/jobs/claim`,{method:"POST",headers:{"idempotency-key":`resume-${config.workerId}-${requestId??crypto.randomUUID()}-${jobKey}`},body:JSON.stringify({lease_ms:300_000,job_key:jobKey,...(config.agentSlot!==undefined?{agent_slot:config.agentSlot}:{})})});
+  const result=await coordinatorRequest<{job:Record<string,unknown>|null}>(config,`/workflows/bbc-pipeline-v1/jobs/claim`,{method:"POST",headers:{"idempotency-key":`resume-${config.workerId}-${requestId??crypto.randomUUID()}-${jobKey}`},body:JSON.stringify({lease_ms:300_000,source_admission_protocol:1,job_key:jobKey,...(config.agentSlot!==undefined?{agent_slot:config.agentSlot}:{})})});
   verifyClaimSlot(config,result.job);return result;
 }
 
 export async function claimRecoveryRemote(config:RemoteConfig,jobId:string,expectedStatus:"REVIEW_REQUIRED"|"FAILED"|"BLOCKED",requestId?:string) {
   await requireRemotePool(config);
-  const result=await coordinatorRequest<{job:Record<string,unknown>|null}>(config,`/jobs/${encodeURIComponent(jobId)}/recovery-claim`,{method:"POST",headers:{"idempotency-key":`recovery-${config.workerId}-${requestId??randomUUID()}`},body:JSON.stringify({expected_status:expectedStatus,lease_ms:300_000,...(config.agentSlot!==undefined?{agent_slot:config.agentSlot}:{})})});
+  const result=await coordinatorRequest<{job:Record<string,unknown>|null}>(config,`/jobs/${encodeURIComponent(jobId)}/recovery-claim`,{method:"POST",headers:{"idempotency-key":`recovery-${config.workerId}-${requestId??randomUUID()}`},body:JSON.stringify({expected_status:expectedStatus,lease_ms:300_000,source_admission_protocol:1,...(config.agentSlot!==undefined?{agent_slot:config.agentSlot}:{})})});
   verifyClaimSlot(config,result.job);return {...result,claimed:result.job,agent_slot:config.agentSlot??1};
 }
 export async function recoverRemote(config:RemoteConfig) {

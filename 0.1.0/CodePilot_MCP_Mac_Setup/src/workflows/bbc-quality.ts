@@ -119,10 +119,21 @@ export async function canonicalBbcValidationPaths(input:{video_id:string;library
   }catch(e){rmSync(dir,{recursive:true,force:true});throw e;}
 }
 
-export async function validateBbcArtifacts(input: { video_id: string; media_path: string | null; subtitle_path: string | null; learning_content_path: string | null; media_hash: string | null; subtitle_hash: string | null; learning_content_hash: string | null; non_english_cues?: number[]; library_root?: string; signal?:AbortSignal }): Promise<BbcArtifactValidation> {
+export type AudioLearningValidationInput={media_path:string|null;subtitle_path:string|null;learning_content_path:string|null;media_hash:string|null;subtitle_hash:string|null;learning_content_hash:string|null;non_english_cues?:number[];library_root?:string;signal?:AbortSignal};
+export type AudioLearningValidation=Omit<BbcArtifactValidation,"video_id">;
+
+/** Shared native validator: an audio file, bilingual SRT and ELP learning sidecar.
+ * Identity and provenance are checked by the workflow, not inferred from filenames. */
+export async function validateAudioLearningArtifacts(input:AudioLearningValidationInput):Promise<AudioLearningValidation>{
+  return validateAudioLearningCore(input);
+}
+export async function validateBbcArtifacts(input:AudioLearningValidationInput&{video_id:string}):Promise<BbcArtifactValidation>{
+  return {video_id:input.video_id,...await validateAudioLearningCore(input,input.video_id)};
+}
+async function validateAudioLearningCore(input:AudioLearningValidationInput,videoId?:string):Promise<AudioLearningValidation>{
   if (!input.media_path || !input.subtitle_path || !input.learning_content_path) throw new Error("BBC_ARTIFACT_PATHS_INCOMPLETE");
   const mediaPath = assertBbcLibraryPath(input.media_path,input.library_root), subtitlePath = assertBbcLibraryPath(input.subtitle_path,input.library_root), learningPath = assertBbcLibraryPath(input.learning_content_path,input.library_root);
-  for (const path of [mediaPath, subtitlePath, learningPath]) if (!basename(path).includes(`[${input.video_id}]`)) throw new Error("BBC_VIDEO_ID_PATH_MISMATCH");
+  if(videoId!==undefined)for (const path of [mediaPath, subtitlePath, learningPath]) if (!basename(path).includes(`[${videoId}]`)) throw new Error("BBC_VIDEO_ID_PATH_MISMATCH");
   const {stdout:formatRaw} = await exec(process.env.FFPROBE_PATH ?? "ffprobe", ["-v", "error", "-show_entries", "format=duration,format_name", "-show_entries", "stream=codec_type", "-of", "json", mediaPath], { env:safeEnvironment(),encoding: "utf8", timeout: 60_000, maxBuffer: 1024 * 1024, windowsHide: true,...(input.signal?{signal:input.signal}:{}) });
   const probe = JSON.parse(formatRaw) as { format?: { duration?: string; format_name?: string }; streams?: Array<{codec_type?: string}> };
   const durationMs = Math.round(Number(probe.format?.duration) * 1000);
@@ -131,12 +142,12 @@ export async function validateBbcArtifacts(input: { video_id: string; media_path
   const mediaHash = await sha256(mediaPath), subtitleHash = await sha256(subtitlePath);
   const subtitleText = readFileSync(subtitlePath, "utf8");
   const subtitles = validateBbcSrt(subtitleText, durationMs, input.non_english_cues ?? []);
-  if (!subtitles.ok) return { ok: false, video_id: input.video_id, media: { decoded: true, duration_ms: durationMs, format: probe.format?.format_name ?? null }, subtitles: subtitleSummary(subtitles), learning_content: { status: "not_run_due_to_subtitle_errors" }, hashes: { media: mediaHash, subtitle: subtitleHash, learning_content: null }, stale: (input.media_hash !== null && input.media_hash !== mediaHash) || (input.subtitle_hash !== null && input.subtitle_hash !== subtitleHash) };
+  if (!subtitles.ok) return { ok: false, media: { decoded: true, duration_ms: durationMs, format: probe.format?.format_name ?? null }, subtitles: subtitleSummary(subtitles), learning_content: { status: "not_run_due_to_subtitle_errors" }, hashes: { media: mediaHash, subtitle: subtitleHash, learning_content: null }, stale: (input.media_hash !== null && input.media_hash !== mediaHash) || (input.subtitle_hash !== null && input.subtitle_hash !== subtitleHash) };
   const content = await validateBbcLearningSidecar(subtitlePath, learningPath,input.library_root,input.signal);
   const hashes = { media: mediaHash, subtitle: content.srt_sha256 as string, learning_content: content.learning_content_sha256 as string };
   const mismatches = [input.media_hash && input.media_hash !== hashes.media, input.subtitle_hash && input.subtitle_hash !== hashes.subtitle, input.learning_content_hash && input.learning_content_hash !== hashes.learning_content];
   const stale = mismatches.some(Boolean);
-  return { ok: !stale, video_id: input.video_id, media: { decoded: true, duration_ms: durationMs, format: probe.format?.format_name ?? null }, subtitles: subtitleSummary(subtitles),
+  return { ok: !stale, media: { decoded: true, duration_ms: durationMs, format: probe.format?.format_name ?? null }, subtitles: subtitleSummary(subtitles),
     learning_content: content, hashes, stale };
 }
 

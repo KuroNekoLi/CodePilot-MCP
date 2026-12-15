@@ -1,0 +1,4 @@
+# Original Content Worker V1
+Worker stage helpers accept reviewed topic/fact/script artifacts, validate identity, register hashes, request central one-shot audio admission, and persist raw audio, normalized M4A and usage before advancing to ALIGNMENT.
+The Gemini provider uses Google Auth ADC via an isolated Python environment. Install requirements.txt in the Worker environment; set PYTHON_PATH and FFmpeg/FFprobe paths as needed. No provider credentials in source, tool input, Job or Artifact. No automated retries of uncertain generation. An existing STARTED record requires reconciliation.
+Review notes and structural checks are not automatic fact-checking or CEFR certification. Agents supply reviewed facts and graded dialogue. Native media tools are checked before a paid call. Production publication remains disabled; real alignment and publication are separate gates.

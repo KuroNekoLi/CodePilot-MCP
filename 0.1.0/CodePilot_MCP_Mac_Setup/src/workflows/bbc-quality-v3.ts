@@ -110,7 +110,7 @@ async function runV3Operation(config:RemoteConfig,input:V3Input){
       await exec(process.env.PYTHON_PATH??(process.platform==="win32"?"python":"python3"),[fileURLToPath(new URL("../../scripts/bbc-quality-v3.py",import.meta.url)),request,out],{env,signal:leaseHeartbeat.signal,timeout:90_000,maxBuffer:1024*1024,windowsHide:true});
       const data=readJson(out);
       if(data.video_id!==video)throw Error("YOUTUBE_SOURCE_ID_MISMATCH");
-      if(data.status==="READY"&&(!YOUTUBE_CHANNELS.some(c=>c.enabled&&c.id===data.channel_id)||(cp.source_channel_id&&cp.source_channel_id!==data.channel_id))){
+      if(data.status==="READY"&&((!cp.source_channel_id&&!YOUTUBE_CHANNELS.some(c=>c.enabled&&c.id===data.channel_id))||(cp.source_channel_id&&cp.source_channel_id!==data.channel_id))){
         data.status="BLOCKED";data.reason="SOURCE_CHANNEL_MISMATCH";
       }
       const hint={...data,source_state:data.status==="READY"?data.source_state:"UNKNOWN"};

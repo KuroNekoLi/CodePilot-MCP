@@ -1,0 +1,41 @@
+// Local-only continuation of the real Phase 4 audio canary. No TTS or Firebase.
+import assert from "node:assert/strict";
+import {randomBytes} from "node:crypto";
+import {readFile,writeFile} from "node:fs/promises";
+import {join,resolve} from "node:path";
+import {createCoordinatorServer} from "../dist/coordinator/server.js";
+import {contentIdentity} from "../dist/publisher/content-identity.js";
+import {coordinatorRequest,getRemoteJob,listArtifactsRemote,listQualityReceiptsRemote,checkpointRemote} from "../dist/coordinator/bbc-client.js";
+import {recordCommonAlignment,recordCommonSubtitle,reviewCommonSubtitle,recordCommonLearning,prepareCommonContentValidation} from "../dist/workflows/common-content.js";
+import {validateBbcSrt} from "../dist/workflows/bbc-quality.js";
+const root=process.env.PHASE5_ROOT,run=process.env.PHASE5_RUN;
+if(process.argv[2]!=="--local-existing"||!root||!run||resolve(root)===resolve(run))throw Error("LOCAL_CANARY_OPT_IN_REQUIRED");
+const identity=contentIdentity({schemaVersion:1,sourceId:"elp-original-canary",productionType:"ai_generated",acquisitionType:"tts",topicId:"peru-antar-20261214",languageLevel:"A1",revision:"v1",access:{scope:"private",ownerId:"canary-owner"}});
+const admin=randomBytes(32).toString("hex");
+const server=createCoordinatorServer({databasePath:join(run,"db.sqlite"),artifactDirectory:join(run,"artifacts"),adminToken:admin});
+process.env.BBC_WORKFLOW_ARTIFACT_DIRECTORY=join(run,"cache");
+await new Promise(r=>server.listen(0,"127.0.0.1",r));
+try{
+ const baseUrl="http://127.0.0.1:"+server.address().port;
+ const workerId="common-canary-"+randomBytes(6).toString("hex");
+ const r=await fetch(baseUrl+"/api/v1/admin/workers",{method:"POST",headers:{"content-type":"application/json","x-coordinator-admin-token":admin,"idempotency-key":randomBytes(16).toString("hex")},body:JSON.stringify({worker_id:workerId,device_id:workerId,runtime_id:"local-canary",session_id:workerId,instance_id:workerId,platform:"win32",capabilities:["workflow.original-content-v1","artifact.read","artifact.write","content.align","content.subtitle.generate","content.subtitle.review","content.learning.generate","content.validate"]})});
+ assert.equal(r.status,201);const provision=await r.json();
+ const remote={baseUrl,workerId,token:provision.token,timeoutMs:30000};
+ const claim=async stage=>{const {job}=await coordinatorRequest(remote,"/workflows/original-content-v1/jobs/claim",{method:"POST",headers:{"idempotency-key":randomBytes(16).toString("hex")},body:JSON.stringify({job_key:identity.jobKey,lease_ms:300000})});assert.ok(job,"claim failed: "+stage);assert.equal(job.stage,stage);return [job.job_id,job.fencing_token];};
+ const review={approved:true,reviewer:"agent-canary-review",notes:"ASR text compared to reviewed script, numbers normalized. Agent review, not independent listening or human certification."};
+ await recordCommonAlignment(remote,...await claim("ALIGNMENT"),review,{windows:[await readFile(join(root,"asr-window.json"))]});
+ const srt=validateBbcSrt((await readFile(join(root,"A1-peru-antarctica.srt"))).toString("utf8"),20480);
+ assert.ok(srt.ok);
+ await recordCommonSubtitle(remote,...await claim("SUBTITLE_GENERATION"),srt.cues.map(c=>c.text.split("\n")[1]));
+ await reviewCommonSubtitle(remote,...await claim("SUBTITLE_REVIEW"),{...review,notes:"Agent reviewed zh-TW translations against ASR transcript."});
+ await recordCommonLearning(remote,...await claim("LEARNING_CONTENT_GENERATION"),await readFile(join(root,"A1-peru-antarctica.learning.json")),{...review,notes:"Agent reviewed five learning items and ELP Kit validated their source anchors."});
+ const lease=await claim("CONTENT_VALIDATION");
+ const candidate=await prepareCommonContentValidation(remote,...lease);
+ assert.equal(candidate.manifestSha256,"41d32bc2020acf216c8eaf62591b0d93b28a11dc5d01b3d48c101251e139c227");
+ const {job}=await getRemoteJob(remote,...lease);
+ const {artifacts}=await listArtifactsRemote(remote,...lease);
+ const {receipts}=await listQualityReceiptsRemote(remote,...lease);
+ await assert.rejects(()=>checkpointRemote(remote,...lease,{stage:"CONTENT_VALIDATION",status:"PENDING"}),/CONTENT_REVIEW_CHAIN_INVALID|NATIVE/);
+ const result={status:"PASS",stage:job.stage,artifactCount:artifacts.length,receiptCount:receipts.length,manifestSha256:candidate.manifestSha256,nativeGate:"REQUIRED_NOT_CONFIGURED",publicationAuthorized:false};
+ await writeFile(join(run,"common-canary-receipt.json"),JSON.stringify(result,null,2));console.log(JSON.stringify(result));
+}finally{await new Promise(r=>server.close(r));}
