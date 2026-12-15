@@ -1,0 +1,21 @@
+# Dedicated isolated service. Same locked Node ABI as Coordinator; no Firebase or Coordinator configuration.
+FROM docker.io/library/node@sha256:7d44e1134e45410e9d513b5b0ca605e0d5b2140eee40fcf77e85f3dded87e4ce AS build
+WORKDIR /app
+RUN apt-get update && apt-get install -y --no-install-recommends python3 make g++ && rm -rf /var/lib/apt/lists/*
+COPY package.json package-lock.json ./
+RUN npm ci --ignore-scripts && npm rebuild better-sqlite3
+COPY tsconfig.json tsconfig.shared-memory.json ./
+COPY src/memory/shared ./src/memory/shared
+COPY src/memory/retrieval/redaction.ts ./src/memory/retrieval/redaction.ts
+RUN ./node_modules/.bin/tsc -p tsconfig.shared-memory.json && npm prune --omit=dev --ignore-scripts
+FROM docker.io/library/node@sha256:7d44e1134e45410e9d513b5b0ca605e0d5b2140eee40fcf77e85f3dded87e4ce
+WORKDIR /app
+ENV NODE_ENV=production
+COPY package.json ./
+COPY --from=build /app/node_modules ./node_modules
+COPY --from=build /app/dist ./dist
+USER node
+RUN node --input-type=module -e "await import('./dist/memory/shared/central-store.js'); await import('./dist/memory/shared/transport-auth.js');"
+ARG VCS_REF=unknown
+LABEL org.opencontainers.image.revision=$VCS_REF org.opencontainers.image.source="https://github.com/KuroNekoLi/CodePilot-MCP"
+CMD ["node","dist/memory/shared/service-main.js"]

@@ -1,0 +1,50 @@
+name: Shared Memory Deployment Package CI
+on:
+  pull_request:
+    paths:
+      - '0.1.0/CodePilot_MCP_Mac_Setup/src/memory/shared/**'
+      - '0.1.0/CodePilot_MCP_Mac_Setup/Dockerfile.shared-memory'
+      - '0.1.0/CodePilot_MCP_Mac_Setup/docker-compose.shared-memory.yml'
+      - '0.1.0/CodePilot_MCP_Mac_Setup/tsconfig.shared-memory.json'
+      - '.github/workflows/shared-memory-image-ci.yml'
+  push:
+    branches: [main]
+    paths:
+      - '0.1.0/CodePilot_MCP_Mac_Setup/src/memory/shared/**'
+      - '0.1.0/CodePilot_MCP_Mac_Setup/Dockerfile.shared-memory'
+      - '0.1.0/CodePilot_MCP_Mac_Setup/docker-compose.shared-memory.yml'
+      - '0.1.0/CodePilot_MCP_Mac_Setup/tsconfig.shared-memory.json'
+      - '.github/workflows/shared-memory-image-ci.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify-image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: 0.1.0/CodePilot_MCP_Mac_Setup
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Build isolated shared memory image
+        run: docker build -f Dockerfile.shared-memory --build-arg VCS_REF="$GITHUB_SHA" -t shared-memory:ci .
+      - name: Verify disabled-by-default service and native module loading
+        run: |
+          set -euo pipefail
+          docker run --rm --network none shared-memory:ci node --input-type=module -e "await import('./dist/memory/shared/central-store.js'); await import('./dist/memory/shared/owner-bootstrap.js');"
+          set +e
+          output=$(docker run --rm --network none shared-memory:ci 2>&1)
+          status=$?
+          set -e
+          test "$status" -ne 0
+          grep -q SHARED_MEMORY_SERVER_DISABLED <<< "$output"
+      - name: Validate isolated owner-enabled Compose contract
+        env:
+          SHARED_MEMORY_IMAGE: shared-memory:ci
+          SHARED_MEMORY_UID: '1000'
+          SHARED_MEMORY_GID: '1000'
+          SHARED_MEMORY_HOME: /var/lib/codepilot-shared-memory
+        run: docker compose -f docker-compose.shared-memory.yml --profile owner-enabled config --quiet
