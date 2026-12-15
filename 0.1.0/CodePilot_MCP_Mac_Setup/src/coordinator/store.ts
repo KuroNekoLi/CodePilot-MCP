@@ -263,6 +263,7 @@ export function openCoordinatorDatabase(path: string): Database.Database {
   initOriginalBudget(db);
   initDiscoveryRegistry(db);
   initYoutubeAdmission(db);
+  db.exec("CREATE TABLE IF NOT EXISTS coordinator_original_canary_activation (material_id TEXT PRIMARY KEY,release_id TEXT NOT NULL,job_id TEXT NOT NULL UNIQUE REFERENCES coordinator_jobs(job_id),worker_id TEXT NOT NULL REFERENCES coordinator_workers(worker_id),request_hash TEXT NOT NULL,created_at_ms INTEGER NOT NULL) STRICT;");
   db.pragma("user_version = 5");
   return db;
 }
@@ -1433,6 +1434,58 @@ export function emergencyMaintenanceRevoke(db:Database.Database,actor:Principal,
  }).immediate();
 }
 
+/** Administrator-owned single-release activation. The owner is never supplied by a Worker. */
+export const ORIGINAL_CANARY_CAPABILITIES=[
+ "workflow.original-content-v1","artifact.read","artifact.write","content.discover",
+ "content.fact.review","content.script.generate","content.audio.generate","content.align",
+ "content.subtitle.generate","content.subtitle.review","content.learning.generate","content.validate"
+] as const;
+type OriginalCanaryInput={workerId:string;topicId:string;title:string;revision:string};
+type OriginalCanaryPolicy={target?:{project:string;bucket:string;uid:string};materialId?:string;generationEnabled:boolean;publisherConfigured:boolean;nativeReady:boolean;projectionConflict:boolean};
+export function planOriginalCanary(db:Database.Database,input:OriginalCanaryInput,policy:OriginalCanaryPolicy,now=Date.now()){
+ if(!policy.target)throw Error("ORIGINAL_CANARY_OWNER_NOT_CONFIGURED");
+ const identity=contentIdentity({schemaVersion:1,sourceId:"elp-original",productionType:"ai_generated",acquisitionType:"tts",topicId:input.topicId,languageLevel:"A1",revision:input.revision,access:{scope:"private",ownerId:policy.target.uid}});
+ const worker=db.prepare("SELECT worker_id,platform,capabilities_json,revoked_at_ms FROM coordinator_workers WHERE worker_id=?").get(input.workerId) as {worker_id:string;platform:string;capabilities_json:string;revoked_at_ms:number|null}|undefined;
+ const prior=db.prepare("SELECT * FROM coordinator_original_canary_activation WHERE material_id=?").get(identity.ref.materialId) as {material_id:string;release_id:string;job_id:string;worker_id:string;request_hash:string}|undefined;
+ const requestHash=hashCanonical({input,ref:identity.ref,project:policy.target.project,bucket:policy.target.bucket});
+ const budget=originalBudgetStatus(db,now),blockers:string[]=[];
+ if(!worker||worker.platform!=="win32"||worker.revoked_at_ms!==null||!hasBbcWorkflowAccess(JSON.parse(worker.capabilities_json)))blockers.push("ORIGINAL_CANARY_WORKER_NOT_ELIGIBLE");
+ if(!policy.generationEnabled)blockers.push("ORIGINAL_GENERATION_DISABLED");
+ if(!policy.publisherConfigured||policy.projectionConflict)blockers.push("ORIGINAL_CANARY_PUBLISHER_NOT_READY");
+ if(!policy.nativeReady)blockers.push("ORIGINAL_CANARY_NATIVE_NOT_READY");
+ if(policy.materialId!==identity.ref.materialId)blockers.push("ORIGINAL_CANARY_MATERIAL_NOT_ENABLED");
+ if(!prior&&!budget.canGenerate)blockers.push("ORIGINAL_BUDGET_EXHAUSTED");
+ if(effectiveSession(db)||activeSession(db,{type:"PUBLISHER",id:"PUBLISHER"}))blockers.push("ORIGINAL_CANARY_MAINTENANCE_HOLD");
+ if(prior&&(prior.release_id!==identity.ref.releaseId||prior.worker_id!==input.workerId||prior.request_hash!==requestHash))blockers.push("ORIGINAL_CANARY_ACTIVATION_CONFLICT");
+ return {identity,requestHash,budget,blockers,prior,workerCapabilities:worker?JSON.parse(worker.capabilities_json) as string[]:[]};
+}
+export function activateOriginalCanary(db:Database.Database,input:OriginalCanaryInput,policy:OriginalCanaryPolicy,expectedRequestHash:string,now=Date.now()){
+ return db.transaction(()=>{
+  const plan=planOriginalCanary(db,input,policy,now);
+  if(plan.requestHash!==expectedRequestHash)throw Error("ORIGINAL_CANARY_PLAN_MISMATCH");
+  if(plan.blockers.length)throw Error(plan.blockers[0]);
+  if(plan.prior){
+   if(!ORIGINAL_CANARY_CAPABILITIES.every(c=>plan.workerCapabilities.includes(c)))throw Error("ORIGINAL_CANARY_WORKER_GRANT_CHANGED");
+   const job=getJob(db,plan.prior.job_id);
+   if(!job||job.job_key!==plan.identity.jobKey)throw Error("ORIGINAL_CANARY_JOB_CONFLICT");
+   return {job,created:false,budget:plan.budget};
+  }
+  if(db.prepare("SELECT 1 FROM coordinator_jobs WHERE workflow_id=? AND job_key=?").get(plan.identity.workflowId,plan.identity.jobKey))throw Error("ORIGINAL_CANARY_JOB_CONFLICT");
+  registerWorkflow(db,contentWorkflowDefinition(plan.identity.workflowId),now);
+  const created=createJobs(db,plan.identity.workflowId,[{job_key:plan.identity.jobKey,title:input.title,checkpoint:{content_identity:plan.identity.identity}}],now);
+  const job=created.jobs[0];
+  if(!job||created.newly_created_job_keys.length!==1)throw Error("ORIGINAL_CANARY_JOB_CONFLICT");
+  db.prepare("INSERT INTO coordinator_original_canary_activation VALUES(?,?,?,?,?,?)").run(plan.identity.ref.materialId,plan.identity.ref.releaseId,job.job_id,input.workerId,plan.requestHash,now);
+  updateWorkerCapabilities(db,input.workerId,[...plan.workerCapabilities,...ORIGINAL_CANARY_CAPABILITIES],now);
+  event(db,{workflow_id:job.workflow_id,job_id:job.job_id,worker_id:input.workerId,event_type:"ORIGINAL_CANARY_ACTIVATED",payload:{materialId:plan.identity.ref.materialId,releaseId:plan.identity.ref.releaseId,requestHash:plan.requestHash},now});
+  return {job,created:true,budget:plan.budget};
+ }).immediate();
+}
+export function originalCanaryAssignment(db:Database.Database,materialId:string|undefined,workerId:string){
+ if(!materialId)return null;
+ const row=db.prepare("SELECT a.job_id,j.job_key FROM coordinator_original_canary_activation a JOIN coordinator_jobs j ON j.job_id=a.job_id WHERE a.material_id=? AND a.worker_id=? AND j.workflow_id='original-content-v1'").get(materialId,workerId) as {job_id:string;job_key:string}|undefined;
+ return row??null;
+}
 export function getJob(db: Database.Database, jobId: string) {
   const row = db.prepare("SELECT * FROM coordinator_jobs WHERE job_id=?").get(jobId) as Record<string,unknown>|undefined;
   return row ? decodeJob(row) : null;

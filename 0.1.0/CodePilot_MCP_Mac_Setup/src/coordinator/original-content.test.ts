@@ -3,6 +3,9 @@ import assert from "node:assert/strict";
 import { mkdtempSync,rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { createCoordinatorServer } from "./server.js";
+import { planOriginalCanary,activateOriginalCanary,originalCanaryAssignment } from "./store.js";
+import { updateOriginalBudget } from "./original-budget.js";
 import { contentIdentity,contentWorkflowDefinition } from "./content-core.js";
 import { topicSchema,verifyScript,ttsPayload,canonicalHash,TTS_MODEL } from "./original-content-contract.js";
 import { openCoordinatorDatabase,registerWorkflow,issueWorker,createJobs,claimNextJob,reportCheckpoint,registerArtifact,submitQualityReceipt,hashCanonical,startOriginalGeneration,finishOriginalGeneration,getJob } from "./store.js";
@@ -63,4 +66,72 @@ test("central generation is one shot, requires reviewed script, completion hashe
   reportCheckpoint(db,job.job_id,lease,{stage:c.stage,status:"PENDING",patch:{hashes:{media:result.mediaSha256}}},now+16);
   assert.equal(getJob(db,job.job_id)!.stage,"ALIGNMENT");
  }finally{db.close();rmSync(dir,{recursive:true,force:true});}
+});
+
+const activationInput={workerId:"windows-canary",topicId:"canary-fixture",title:"A science story",revision:"v1"};
+const activationTarget={project:"fixture-project",bucket:"fixture-bucket",uid:"fixture-owner"};
+const activationIdentity=contentIdentity({schemaVersion:1,sourceId:"elp-original",productionType:"ai_generated",acquisitionType:"tts",topicId:activationInput.topicId,languageLevel:"A1",revision:activationInput.revision,access:{scope:"private",ownerId:activationTarget.uid}});
+const activationPolicy={target:activationTarget,materialId:activationIdentity.ref.materialId,generationEnabled:true,publisherConfigured:true,nativeReady:true,projectionConflict:false};
+test("activation binds the configured owner, exact release and budget without reserving or charging",()=>{
+ const dir=mkdtempSync(join(tmpdir(),"original-activation-")),db=openCoordinatorDatabase(join(dir,"db.sqlite"));
+ try{
+  issueWorker(db,{worker_id:activationInput.workerId,device_id:"fixture",runtime_id:"fixture",session_id:"fixture",instance_id:"fixture",platform:"win32",capabilities:["bbc.pipeline"]});
+  const plan=planOriginalCanary(db,activationInput,activationPolicy);
+  assert.deepEqual(plan.blockers,[]);
+  assert.equal(plan.identity.ref.ownerId,activationTarget.uid);
+  assert.equal(plan.budget.monthlyLimitCents,10000);
+  assert.equal(plan.budget.reservedCents,0);
+  assert.throws(()=>activateOriginalCanary(db,activationInput,{...activationPolicy,generationEnabled:false},plan.requestHash),/GENERATION_DISABLED/);
+  assert.throws(()=>activateOriginalCanary(db,activationInput,{...activationPolicy,materialId:"content_"+"f".repeat(64)},plan.requestHash),/MATERIAL_NOT_ENABLED/);
+  assert.throws(()=>activateOriginalCanary(db,activationInput,activationPolicy,"0".repeat(64)),/PLAN_MISMATCH/);
+  assert.equal(originalCanaryAssignment(db,activationIdentity.ref.materialId,activationInput.workerId),null);
+  updateOriginalBudget(db,{expectedRevision:plan.budget.revision,monthlyLimitCents:0});
+  assert.throws(()=>activateOriginalCanary(db,activationInput,activationPolicy,plan.requestHash),/BUDGET_EXHAUSTED/);
+  updateOriginalBudget(db,{expectedRevision:plan.budget.revision+1,monthlyLimitCents:10000});
+  const a=activateOriginalCanary(db,activationInput,activationPolicy,plan.requestHash);
+  assert.equal(a.created,true);assert.equal(a.job.stage,"TOPIC_DISCOVERY");
+  assert.equal(a.budget.reservedCents,0);
+  assert.equal(originalCanaryAssignment(db,activationIdentity.ref.materialId,activationInput.workerId)?.job_id,a.job.job_id);
+  assert.equal(originalCanaryAssignment(db,activationIdentity.ref.materialId,"other-worker"),null);
+  const again=activateOriginalCanary(db,activationInput,activationPolicy,plan.requestHash);
+  assert.equal(again.created,false);assert.equal(again.job.job_id,a.job.job_id);
+  const changed={...activationInput,revision:"v2"};
+  const next=planOriginalCanary(db,changed,activationPolicy);
+  assert.ok(next.blockers.includes("ORIGINAL_CANARY_ACTIVATION_CONFLICT"));
+  assert.throws(()=>activateOriginalCanary(db,changed,activationPolicy,next.requestHash),/ACTIVATION_CONFLICT/);
+  assert.equal((db.prepare("SELECT COUNT(*) AS n FROM coordinator_original_canary_activation").get() as {n:number}).n,1);
+ }finally{db.close();rmSync(dir,{recursive:true,force:true});}
+});
+test("production activation HTTP authorization: no worker self-grant or arbitrary creation or claims",async()=>{
+ const dir=mkdtempSync(join(tmpdir(),"original-activation-http-")),path=join(dir,"db.sqlite"),admin="a".repeat(48),publisher="p".repeat(48);
+ const server=createCoordinatorServer({databasePath:path,artifactDirectory:join(dir,"artifacts"),adminToken:admin,publisherToken:publisher,publisherBaseUrl:"http://127.0.0.1:1",publisherTarget:activationTarget,originalGenerationEnabled:true,unifiedContentCanaryMaterialId:activationIdentity.ref.materialId,museNativeValidator:{python:"fixture",wrapper:"fixture",bundle:"fixture",dart:"fixture",manifestSha256:"a".repeat(64)}});
+ await new Promise<void>(r=>server.listen(0,"127.0.0.1",r));
+ try{
+  const addr=server.address();assert.ok(addr&&typeof addr!=="string");
+  const base="http://127.0.0.1:"+addr.port+"/api/v1",ah={"x-coordinator-admin-token":admin};
+  const post=async(route:string,body:unknown,headers:Record<string,string>={})=>{
+   const r=await fetch(base+route,{method:"POST",headers:{"content-type":"application/json","x-maintenance-protocol":"2","idempotency-key":crypto.randomUUID(),...headers},body:JSON.stringify(body)});
+   return {status:r.status,body:await r.json() as any};
+  };
+  const grant=async(id:string)=>post("/admin/workers",{worker_id:id,device_id:id,runtime_id:"fixture",session_id:id,instance_id:id,platform:"win32",capabilities:["bbc.pipeline"]},ah);
+  const w=await grant(activationInput.workerId),other=await grant("other-worker");assert.equal(w.status,201);assert.equal(other.status,201);
+  const wh={authorization:"Bearer "+w.body.token},oh={authorization:"Bearer "+other.body.token};
+  const planRoute="/admin/original-canary/plan",activateRoute="/admin/original-canary/activate";
+  assert.equal((await post(planRoute,activationInput,wh)).status,401);
+  const plan=await post(planRoute,activationInput,ah);assert.equal(plan.status,200,JSON.stringify(plan.body));assert.equal(plan.body.activationReady,true);
+  assert.equal(plan.body.ref.ownerId,activationTarget.uid);
+  assert.equal((await post(activateRoute,{...activationInput,expectedRequestHash:plan.body.requestHash},wh)).status,401);
+  const active=await post(activateRoute,{...activationInput,expectedRequestHash:plan.body.requestHash},ah);
+  assert.equal(active.status,201,JSON.stringify(active.body));
+  const route="/workflows/original-content-v1/jobs";
+  assert.equal((await post(route,{jobs:[{job_key:activationIdentity.jobKey,title:"Another",checkpoint:{content_identity:activationIdentity.identity}}]},wh)).status,403);
+  assert.equal((await post(route+"/claim",{lease_ms:300000},wh)).status,403);
+  assert.equal((await post(route+"/claim",{job_key:activationIdentity.jobKey},oh)).status,403);
+  const claim=await post(route+"/claim",{job_key:activationIdentity.jobKey,lease_ms:300000},wh);
+  assert.equal(claim.status,200,JSON.stringify(claim.body));assert.equal(claim.body.job.job_id,active.body.job.job_id);
+  assert.equal(claim.body.job.checkpoint.content_identity.access.ownerId,activationTarget.uid);
+  const db=openCoordinatorDatabase(path);
+  try{assert.equal((db.prepare("SELECT COUNT(*) AS n FROM coordinator_original_generation").get() as {n:number}).n,0);}
+  finally{db.close();}
+ }finally{await new Promise<void>(r=>server.close(()=>r()));rmSync(dir,{recursive:true,force:true});}
 });
