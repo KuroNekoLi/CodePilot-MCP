@@ -27,9 +27,14 @@ test("Coordinator production dependencies precede source compilation",()=>{
   assert.match(coordinator,/COPY --from=production-dependencies \/app\/node_modules/);
   assert.ok(coordinator.indexOf("COPY --from=production-dependencies")<coordinator.indexOf("COPY --from=build /app/dist"));
 });
-test("Publisher remains dependency-free at runtime",()=>{
+test("Publisher carries only its explicitly allowlisted lockfile-pinned runtime dependency",()=>{
   const runtime=publisher.split(" AS runtime\n")[1];
-  assert.doesNotMatch(runtime,/node_modules/);
+  const pkg=JSON.parse(read("package-lock.json")).packages["node_modules/zod"];
+  assert.ok(pkg&&!pkg.dev&&pkg.version);
+  assert.deepEqual(pkg.dependencies??{},{});
+  assert.deepEqual(runtime.split("\n").filter(line=>line.includes("node_modules")),["COPY --from=build --chown=node:node /app/node_modules/zod ./node_modules/zod"]);
+  assert.ok(runtime.indexOf("/app/node_modules/zod")<runtime.indexOf("/app/dist/publisher"));
+  assert.match(runtime,/USER node\n[^\n]*\nRUN node --input-type=module -e "await import\('\.\/dist\/publisher\/content-identity\.js'\); await import\('\.\/dist\/workflows\/bbc-firebase-sync\.js'\);"/);
   assert.match(runtime,/EXPOSE 8091/);
   assert.match(coordinator,/EXPOSE 8090/);
 });

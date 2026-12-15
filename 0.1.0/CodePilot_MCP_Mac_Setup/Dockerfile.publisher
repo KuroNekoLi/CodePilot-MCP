@@ -23,6 +23,8 @@ WORKDIR /app
 RUN mkdir -p /app/skills/learning-content/chatgpt-learning-kit /var/lib/workflow-publisher \
     && chown -R node:node /app /var/lib/workflow-publisher
 COPY --from=build --chown=node:node /app/skills/learning-content/chatgpt-learning-kit ./skills/learning-content/chatgpt-learning-kit
+# Copy only the lockfile-pinned, dependency-free production package needed by content identity.
+COPY --from=build --chown=node:node /app/node_modules/zod ./node_modules/zod
 COPY --from=build --chown=node:node /app/dist/publisher ./dist/publisher
 COPY --from=build --chown=node:node /app/dist/coordinator/firebase-service-account.js ./dist/coordinator/firebase-service-account.js
 COPY --from=build --chown=node:node /app/dist/workflows/bbc-firebase-sync.js ./dist/workflows/bbc-firebase-sync.js
@@ -34,6 +36,8 @@ COPY --from=build /app/dist/publisher/content-candidate.js /opt/elp-private-proj
 COPY --from=build /app/dist/workflows/bbc-quality.js /opt/elp-private-projection/builder/workflows/bbc-quality.js
 RUN printf '{"type":"module","private":true}\n' > /opt/elp-private-projection/builder/package.json && chmod -R a+rX /opt/elp-private-projection
 USER node
+# Resolve production imports before publishing an immutable image; no network or Firebase access.
+RUN node --input-type=module -e "await import('./dist/publisher/content-identity.js'); await import('./dist/workflows/bbc-firebase-sync.js');"
 EXPOSE 8091
 CMD ["node","dist/publisher/main.js"]
 ARG VCS_REF=unknown
