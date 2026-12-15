@@ -218,3 +218,21 @@ test('Node stdin distinguishes parsed runtime references from static values',()=
  ];
  for(const sample of negative)assert.equal(inspectNativeShellStdin(sample,'node.exe',['-']).blocked,true);
 });
+
+test('source-only callback type declarations preserve literal and stdin protection',()=>{
+ const field=['access','Token'].join('');
+ const examples=[
+  'function create('+field+':()=>Promise<string>) {}',
+  'type Options = { '+field+':()=>Promise<string> };',
+  'type Options = { '+field+':(scope:string)=>Promise<string> };',
+ ];
+ for(const example of examples){
+  assert.deepEqual(inspectSecretText(example,src),{blocked:false,rule:null});
+  assert.equal(inspectNativeShellStdin(JSON.stringify({file:example}),'python.exe',['-c','writer']).blocked,true);
+ }
+ for(const example of [
+  'type Options = { '+field+':()=>Promise<'+lit(arbitrary)+'> };',
+  examples[0]+' const '+name+' = '+lit(arbitrary)+';',
+  examples[0]+' const marker = '+lit(['gh','p_','Z'.repeat(36)].join(''))+';'
+ ])assert.equal(inspectSecretText(example,src).blocked,true);
+});

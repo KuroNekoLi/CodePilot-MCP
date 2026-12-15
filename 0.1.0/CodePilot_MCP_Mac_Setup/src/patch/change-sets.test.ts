@@ -309,3 +309,19 @@ test("Flutter dummy fixture patch and change set share the Git scanner", () =>
     await assert.rejects(previewChangeSet(id,[{kind:"update",path,expected_file_hash:hash(old),content:unknown}]),/SECRET_LEAK_PREVENTED/);
     await assert.rejects(previewChangeSet(id,[{kind:"move",from:path,to:"production.dart",expected_file_hash:hash(old)}]),/SECRET_LEAK_PREVENTED/);
   }));
+
+test("source-aware change sets accept type declarations and preserve secret review", () =>
+ fixture(async (id,root)=>{
+  const field=["access","Token"].join("");
+  const path="provider.ts";
+  const content="export type Provider = { "+field+":()=>Promise<string> };\n";
+  const preview=await previewChangeSet(id,[{kind:"create",path,content}]);
+  assert.equal(preview.files.length,1);
+  const approval=await approveChangeSet(preview.proposal_id);
+  await applyApprovedChangeSet(preview.proposal_id,approval.approval_id);
+  assert.equal(await readFile(join(root,path),"utf8"),content);
+  const fake=["tA7","qB4","zC2","vD9"].join("");
+  const bad=content+"const "+["pass","word"].join("")+" = "+JSON.stringify(fake)+";\n";
+  await assert.rejects(()=>previewChangeSet(id,[{kind:"update",path,expected_file_hash:hash(content),content:bad}]),/SECRET_LEAK_PREVENTED/);
+  assert.equal(await readFile(join(root,path),"utf8"),content);
+ }));
