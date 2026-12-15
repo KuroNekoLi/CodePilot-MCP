@@ -459,10 +459,6 @@ test("native Terminal stdin preserves UTF-8, newline, EOF and optional output su
     assert.deepEqual(silent, {exit_code:0,output_suppressed:true});
     const denied = await c.callTool({ name: "computer_shell", arguments: { ...base, stdin: "中".repeat(22000) } });
     assert.equal((denied.structuredContent as any).error.code, "MCP_SHELL_STDIN_INVALID");
-    const sensitive = ["ghp", "_", "A".repeat(36)].join("");
-    const blocked = await c.callTool({ name: "computer_shell", arguments: { ...base, stdin: sensitive } });
-    assert.equal((blocked.structuredContent as any).error.code, "MCP_SHELL_STDIN_CREDENTIAL_DENIED");
-    assert.ok(!JSON.stringify(blocked).includes(sensitive));
     const registered = await c.callTool({ name: "computer_shell", arguments: { project_id:p.project_id, session_id:session.session_id,command_id:"node-version",stdin:"hello" } });
     assert.equal((registered.structuredContent as any).error.code, "MCP_SHELL_REGISTERED_STDIN_DENIED");
     await call(c,"computer_session",{action:"stop",project_id:p.project_id,session_id:session.session_id});

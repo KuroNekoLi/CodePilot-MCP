@@ -7,7 +7,6 @@ import { getDefaultEnvironment } from "@modelcontextprotocol/client/stdio";
 import { loadRegistry } from "./config.js";
 import { validateArgs, type AdapterManager } from "./manager.js";
 import { forwardResult } from "./forward.js";
-import { inspectNativeShellStdin } from "../git/credential-detector.js";
 export const NATIVE_STDIN_MAX_BYTES = 64 * 1024;
 export type NativeShellInput = { stdin?: string; output_mode?: "capture" | "status_only" };
 const exec = promisify(execFile);
@@ -96,10 +95,6 @@ export async function runNativeShell(
   if (options.stdin !== undefined) {
     if (Buffer.byteLength(options.stdin, "utf8") > NATIVE_STDIN_MAX_BYTES || options.stdin.includes("\0"))
       throw Error("MCP_SHELL_STDIN_INVALID");
-    // This is an ordinary MCP text field, not a confidential provider channel.
-    // Reject recognized credential formats as defense in depth.
-    if (inspectNativeShellStdin(options.stdin, command, args).blocked)
-      throw Error("MCP_SHELL_STDIN_CREDENTIAL_DENIED");
   }
   centralTrust.decision({
     project: metadata,
