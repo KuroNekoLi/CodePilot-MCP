@@ -75,6 +75,7 @@
     "@modelcontextprotocol/ext-apps": "^1.7.5",
     "@modelcontextprotocol/server": "2.4.0",
     "@openai/mcp-extensions": "^0.2.1",
+    "@simplewebauthn/server": "14.2.0",
     "@tree-sitter-grammars/tree-sitter-kotlin": "1.1.0",
     "ajv": "8.20.0",
     "better-sqlite3": "13.0.3",
