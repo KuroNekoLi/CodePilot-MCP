@@ -1,0 +1,25 @@
+# Owner-managed, separately authorized deployment. Linux host networking is
+# used solely so the listener can remain on 127.0.0.1. No public port mapping.
+services:
+  shared-memory:
+    profiles: [owner-enabled]
+    image: ${SHARED_MEMORY_IMAGE:?reviewed immutable image digest required}
+    user: "${SHARED_MEMORY_UID:?owner uid required}:${SHARED_MEMORY_GID:?owner gid required}"
+    network_mode: host
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 192m
+    pids_limit: 64
+    restart: "no"
+    environment:
+      CODEPILOT_SHARED_MEMORY_SERVER_ENABLED: "1"
+      CODEPILOT_SHARED_MEMORY_SERVER_CONFIG: ${SHARED_MEMORY_HOME:?absolute owner home required}/state/server.json
+    volumes:
+      - type: bind
+        source: ${SHARED_MEMORY_HOME}/tls
+        target: ${SHARED_MEMORY_HOME}/tls
+        read_only: true
+      - type: bind
+        source: ${SHARED_MEMORY_HOME}/state
+        target: ${SHARED_MEMORY_HOME}/state
