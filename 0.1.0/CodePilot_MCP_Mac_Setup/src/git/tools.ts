@@ -1,6 +1,6 @@
 import { COMMIT_MESSAGE_INSTRUCTIONS } from "./commit-policy.js";
 import { executeGitMutation } from "./execute.js";
-import { gitRecoveryMessage } from "./authentication.js";
+import { gitErrorSource, gitRecoveryMessage } from "./authentication.js";
 import { McpServer } from "@modelcontextprotocol/server";
 import {
   registerAppResource,
@@ -56,6 +56,35 @@ export function registerGitTools(
         : {}),
     });
   }
+  server.registerTool("git_inspect", {
+    title: "Inspect a local Git repository",
+    description: "Read repository status, staged and unstaged diffs, recent commits or branches. Uses the same repository access checks as git_manage. Does not stage, commit or contact a remote.",
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    inputSchema: {
+      project_id: z.string().min(1).max(100).optional(),
+      repository_path: z.string().min(1).max(4096).optional(),
+      action: z.enum(["status", "diff", "log", "branches"]),
+      ref: z.string().max(300).optional(),
+      limit: z.number().int().min(1).max(100).optional(),
+      skip: z.number().int().min(0).max(1000000).optional(),
+    },
+  }, async ({ project_id, repository_path, action, ref, limit, skip }) => {
+    const project = project_id ?? null;
+    const path = repository_path ?? ".";
+    try {
+      const data = action === "status" ? await gitStatus(project, path)
+        : action === "diff" ? await gitDiff(project, path)
+        : action === "branches" ? await gitOverview(project, "branches", path)
+        : await gitLog(project, { ...(ref ? { ref } : {}), ...(limit ? { limit } : {}), ...(skip !== undefined ? { skip } : {}) }, path);
+      const result = { ok: true, data };
+      return { content: [{ type: "text", text: JSON.stringify(result) }], structuredContent: result };
+    } catch (error) {
+      const code = error instanceof Error && /^(TRUST_|GIT_|PROJECT_|INVALID_|SENSITIVE_|NOT_A_GIT)[A-Z_]+$/.test(error.message)
+        ? error.message : "GIT_OPERATION_FAILED";
+      const result = { ok: false, error: { code, source: gitErrorSource(code) } };
+      return { content: [{ type: "text", text: JSON.stringify(result) }], structuredContent: result, isError: true };
+    }
+  });
   const uri = "ui://codepilot/git-approval-v2.html";
   registerAppResource(
     server as never,
@@ -144,6 +173,7 @@ export function registerGitTools(
           ok: false,
           error: {
             code,
+            source: gitErrorSource(code),
             message:
               gitRecoveryMessage(code) ?? "Inspect Git status before retrying. No approval can be reused.",
           },

@@ -41,6 +41,7 @@ export function registerVpsTool(server: McpServer) {
   server.registerTool("vps_coordinator_status", {
     title:"Read production Coordinator deployment status",
     description:"Read status using a fixed, owner-installed remote helper. Requires existing SSH authorization and native Terminal Full Trust. No enrollment, arbitrary commands, or deployment.",
+    annotations:{readOnlyHint:true,destructiveHint:false,idempotentHint:true,openWorldHint:true},
     inputSchema:targetSchema,
   },async({project_id,identity_file,...target},context)=>{
     const project=await getApprovedProject(project_id);

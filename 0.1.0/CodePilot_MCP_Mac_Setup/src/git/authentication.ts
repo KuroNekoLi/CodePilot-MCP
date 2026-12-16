@@ -41,3 +41,12 @@ export function gitRecoveryMessage(code:string):string|undefined{
     default:return undefined;
   }
 }
+
+/** Identify the component reporting a failure without exposing Git output. */
+export function gitErrorSource(code:string):"codepilot"|"git"|"remote"|"network"|"unknown" {
+  if (["GIT_WRITE_FAILED_REVIEW_STATE","GIT_OPERATION_FAILED","GIT_WORKER_OUTPUT_INVALID"].includes(code)) return "unknown";
+  if (/^GIT_(REMOTE_|AUTHENTICATION_REQUIRED|NON_FAST_FORWARD)/.test(code)) return "remote";
+  if (/^GIT_NETWORK_/.test(code)) return "network";
+  if (/^(TRUST_|PROJECT_|GIT_(PROPOSAL_|STATE_|REPOSITORY_|CURRENT_BRANCH_|COMMIT_MESSAGE_POLICY_|OPERATION_BUSY|FILTERS_REQUIRE_|GLOBAL_))/.test(code)) return "codepilot";
+  return "git";
+}
