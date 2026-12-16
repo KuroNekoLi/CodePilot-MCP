@@ -2,3 +2,21 @@
 # Stable supervisor entrypoints are verified against exact Git blobs.
 0.1.0/CodePilot_MCP_Mac_Setup/scripts/runtime-auto-update.mjs -text
 0.1.0/CodePilot_MCP_Mac_Setup/scripts/runtime-supervisor-bootstrap.mjs -text
+
+# Keep original-content MVP and Linux CI inputs canonical across Windows checkouts.
+.github/workflows/coordinator-cicd.yml text eol=lf
+0.1.0/CodePilot_MCP_Mac_Setup/Dockerfile.coordinator text eol=lf
+0.1.0/CodePilot_MCP_Mac_Setup/docs/ORIGINAL_ON_DEMAND_MVP.md text eol=lf
+0.1.0/CodePilot_MCP_Mac_Setup/scripts/build-original-catalog-learning.py text eol=lf
+0.1.0/CodePilot_MCP_Mac_Setup/scripts/run-original-linux.mjs text eol=lf
+0.1.0/CodePilot_MCP_Mac_Setup/skills/original-content/test_vertex_text.py text eol=lf
+0.1.0/CodePilot_MCP_Mac_Setup/skills/original-content/vertex_text.py text eol=lf
+0.1.0/CodePilot_MCP_Mac_Setup/src/coordinator/main.ts text eol=lf
+0.1.0/CodePilot_MCP_Mac_Setup/src/coordinator/original-catalog.ts text eol=lf
+0.1.0/CodePilot_MCP_Mac_Setup/src/coordinator/server.ts text eol=lf
+0.1.0/CodePilot_MCP_Mac_Setup/src/coordinator/store.ts text eol=lf
+0.1.0/CodePilot_MCP_Mac_Setup/src/publisher/main.ts text eol=lf
+0.1.0/CodePilot_MCP_Mac_Setup/src/workflows/common-content.ts text eol=lf
+0.1.0/CodePilot_MCP_Mac_Setup/src/workflows/original-content-mcp.ts text eol=lf
+0.1.0/CodePilot_MCP_Mac_Setup/src/workflows/original-linux-runtime.ts text eol=lf
+0.1.0/CodePilot_MCP_Mac_Setup/tsconfig.coordinator-tests.json text eol=lf
