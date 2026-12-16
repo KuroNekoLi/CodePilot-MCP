@@ -1,6 +1,7 @@
 import { COMMIT_MESSAGE_INSTRUCTIONS } from "./commit-policy.js";
 import { executeGitMutation } from "./execute.js";
 import { gitErrorSource, gitRecoveryMessage } from "./authentication.js";
+import { classifyErrorSource } from "../error-attribution.js";
 import { McpServer } from "@modelcontextprotocol/server";
 import {
   registerAppResource,
@@ -56,32 +57,147 @@ export function registerGitTools(
         : {}),
     });
   }
+  const readActions = [
+    "status",
+    "diff",
+    "secret_review",
+    "log",
+    "show",
+    "commit_files",
+    "file_diff",
+    "compare",
+    "file_show",
+    "blame",
+    "branches",
+    "tags",
+    "remotes",
+    "reflog",
+    "stash_list",
+  ] as const;
+  type GitReadAction = (typeof readActions)[number];
+  async function runGitReadAction(
+    project: string | null,
+    repositoryPath: string,
+    action: GitReadAction,
+    input: {
+      ref?: string | undefined;
+      base_ref?: string | undefined;
+      path?: string | undefined;
+      parent?: number | undefined;
+      limit?: number | undefined;
+      skip?: number | undefined;
+      offset?: number | undefined;
+      max_chars?: number | undefined;
+      start_line?: number | undefined;
+      end_line?: number | undefined;
+    },
+  ): Promise<unknown> {
+    switch (action) {
+      case "status":
+        return gitStatus(project, repositoryPath);
+      case "diff":
+        return gitDiff(project, repositoryPath);
+      case "secret_review":
+        if (!input.path) throw new Error("GIT_PATH_REQUIRED");
+        return gitSecretReview(project, input.path, repositoryPath);
+      case "log":
+        return gitLog(
+          project,
+          {
+            ...(input.ref ? { ref: input.ref } : {}),
+            ...(input.path ? { path: input.path } : {}),
+            ...(input.limit ? { limit: input.limit } : {}),
+            ...(input.skip !== undefined ? { skip: input.skip } : {}),
+          },
+          repositoryPath,
+        );
+      case "show":
+      case "commit_files":
+      case "file_diff":
+        if (action === "file_diff" && !input.path)
+          throw new Error("GIT_PATH_REQUIRED");
+        return gitShow(
+          project,
+          {
+            ...(input.ref ? { ref: input.ref } : {}),
+            ...(input.path ? { path: input.path } : {}),
+            ...(input.parent ? { parent: input.parent } : {}),
+            ...(input.offset !== undefined ? { offset: input.offset } : {}),
+            ...(input.max_chars ? { max_chars: input.max_chars } : {}),
+            include_diff: action !== "commit_files",
+          },
+          repositoryPath,
+        );
+      case "compare":
+        if (!input.base_ref || !input.ref)
+          throw new Error("GIT_COMPARE_REFS_REQUIRED");
+        return gitCompare(
+          project,
+          input.base_ref,
+          input.ref,
+          input.path,
+          input.offset,
+          input.max_chars,
+          repositoryPath,
+        );
+      case "file_show":
+        if (!input.path) throw new Error("GIT_PATH_REQUIRED");
+        return gitFile(project, input.ref ?? "HEAD", input.path, repositoryPath);
+      case "blame":
+        if (!input.path) throw new Error("GIT_PATH_REQUIRED");
+        return gitBlame(
+          project,
+          input.path,
+          input.ref,
+          input.start_line,
+          input.end_line,
+          repositoryPath,
+        );
+      case "branches":
+      case "tags":
+      case "remotes":
+      case "stash_list":
+      case "reflog":
+        return gitOverview(project, action, repositoryPath);
+    }
+  }
   server.registerTool("git_inspect", {
     title: "Inspect a local Git repository",
-    description: "Read repository status, staged and unstaged diffs, recent commits or branches. Uses the same repository access checks as git_manage. Does not stage, commit or contact a remote.",
+    description: "Read-only local Git inspection: status, diff, secret_review (path required), log, show, commit_files, file_diff, compare (base_ref and ref), file_show, blame, branches, tags, remotes (names only), reflog, and stash_list. Uses the same repository access checks as git_manage. Does not stage, commit, mutate repository state, or contact a remote.",
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     inputSchema: {
       project_id: z.string().min(1).max(100).optional(),
       repository_path: z.string().min(1).max(4096).optional(),
-      action: z.enum(["status", "diff", "log", "branches"]),
+      action: z.enum(readActions),
       ref: z.string().max(300).optional(),
+      base_ref: z.string().max(300).optional(),
+      path: z.string().max(4096).optional(),
+      parent: z.number().int().min(1).optional(),
       limit: z.number().int().min(1).max(100).optional(),
       skip: z.number().int().min(0).max(1000000).optional(),
+      offset: z.number().int().min(0).optional(),
+      max_chars: z.number().int().min(1).max(200000).optional(),
+      start_line: z.number().int().min(1).optional(),
+      end_line: z.number().int().min(1).optional(),
     },
-  }, async ({ project_id, repository_path, action, ref, limit, skip }) => {
-    const project = project_id ?? null;
-    const path = repository_path ?? ".";
+  }, async (input) => {
+    const project = input.project_id ?? null;
+    const path = input.repository_path ?? ".";
     try {
-      const data = action === "status" ? await gitStatus(project, path)
-        : action === "diff" ? await gitDiff(project, path)
-        : action === "branches" ? await gitOverview(project, "branches", path)
-        : await gitLog(project, { ...(ref ? { ref } : {}), ...(limit ? { limit } : {}), ...(skip !== undefined ? { skip } : {}) }, path);
-      const result = { ok: true, data };
+      if (project === null && !isAbsolute(path))
+        throw new Error("GIT_ABSOLUTE_REPOSITORY_PATH_REQUIRED");
+      const data = await runGitReadAction(project, path, input.action, input);
+      const result = {
+        ok: true,
+        project_id: project,
+        ...(project === null ? { repository_path: path } : {}),
+        data,
+      };
       return { content: [{ type: "text", text: JSON.stringify(result) }], structuredContent: result };
     } catch (error) {
-      const code = error instanceof Error && /^(TRUST_|GIT_|PROJECT_|INVALID_|SENSITIVE_|NOT_A_GIT)[A-Z_]+$/.test(error.message)
+      const code = error instanceof Error && /^(TRUST_|GIT_|PROJECT_|NOT_A_GIT|SENSITIVE_|INVALID_|SYMLINK_|PATH_)[A-Z_]+$/.test(error.message)
         ? error.message : "GIT_OPERATION_FAILED";
-      const result = { ok: false, error: { code, source: gitErrorSource(code) } };
+      const result = { ok: false, error: { code, ...classifyErrorSource(code, { domain: "git" }) } };
       return { content: [{ type: "text", text: JSON.stringify(result) }], structuredContent: result, isError: true };
     }
   });
@@ -131,10 +247,12 @@ export function registerGitTools(
           structuredContent: data,
         };
       } catch (e) {
+        const code = e instanceof Error ? e.message : "GIT_APPROVAL_SHOW_FAILED";
         const data = {
           ok: false,
           error: {
-            code: e instanceof Error ? e.message : "GIT_APPROVAL_SHOW_FAILED",
+            code,
+            ...classifyErrorSource(code, { domain: "git" }),
           },
         };
         return {
@@ -151,6 +269,12 @@ export function registerGitTools(
     {
       title: "Approve or deny Git operation",
       description: "App-only, single-use approval; expires in ten minutes.",
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: false,
+        openWorldHint: true,
+      },
       inputSchema: {
         approval_request_id: z.string().uuid(),
         decision: z.enum(["approve", "deny"]),
@@ -173,6 +297,7 @@ export function registerGitTools(
           ok: false,
           error: {
             code,
+            ...classifyErrorSource(code, { domain: "git" }),
             source: gitErrorSource(code),
             message:
               gitRecoveryMessage(code) ?? "Inspect Git status before retrying. No approval can be reused.",
@@ -189,9 +314,15 @@ export function registerGitTools(
   server.registerTool(
     "git_manage",
     {
-      title: "Read Git history, compare commits and manage changes",
+      title: "Manage local Git changes and remote sync",
       description:
-        "READ: status, diff, secret_review (path required; redacted risk classification only, cannot authorize writes), log (paginated), show (full message/author/dates/parents + files + paginated full binary diff), commit_files, file_diff (path required), compare (base_ref to ref), file_show, blame, branches, tags, remotes (names only), reflog, stash_list. Merge show defaults to parent=1; root commits compare to the empty tree. Follow next_offset until null; output over 2 MiB is rejected explicitly, never silently truncated. WRITE: stage_preview/stage_apply, commit (direct without commit preflight), commit_preview/commit_apply (legacy); operation_preview/operation_apply for unstage, branch_create/switch/delete, tag_create/delete, stash_push/apply/drop, fetch, pull_ff, push. With global Full Trust, pass an absolute repository root as repository_path and omit project_id; no project registration is needed. Use the same target for preview and apply. With a registered project, repository_path can be relative to its root. Full Trust authorizes scoped writes without approval cards. Restricted writes require effective project write access plus the Git MCP App Allow/Deny card; reopen a pending card with git_approval_show. Use explicit remote and branch name for remote operations. No force push, hard reset, rebase, arbitrary commands or automatic conflict resolution. Hooks/signing disabled; restore operations with custom filters require local review. Read-only calls do not change repository state. " + COMMIT_MESSAGE_INSTRUCTIONS,
+        "Prefer git_inspect for read-only inspection (also supported here for compatibility). WRITE: stage_preview/stage_apply, commit (direct without commit preflight), commit_preview/commit_apply (legacy), and operation_preview/operation_apply for unstage, branch_create/switch/delete, tag_create/delete, stash_push/apply/drop, fetch, pull_ff, push. Pass an absolute repository_path and omit project_id under global Full Trust; otherwise use a registered project_id. Full Trust authorizes scoped writes without approval cards; Restricted mode requires project write access and the Git approval card (reopen with git_approval_show). No force push, hard reset, rebase, arbitrary commands, hooks, or signing. " + COMMIT_MESSAGE_INSTRUCTIONS,
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: false,
+        openWorldHint: true,
+      },
       inputSchema: {
         project_id: z.string().min(1).max(100).optional().describe("Approved project ID. Omit it when using an absolute repository path with global Full Trust."),
         repository_path: z.string().min(1).max(4096).optional().describe("Absolute repository root with global Full Trust, or path relative to the approved project. Defaults to the project root when project_id is provided."),
@@ -261,72 +392,21 @@ export function registerGitTools(
         let data: unknown;
         switch (action) {
           case "status":
-            data = await gitStatus(project, repositoryPath);
-            break;
           case "diff":
-            data = await gitDiff(project, repositoryPath);
-            break;
           case "secret_review":
-            if (!input.path) throw new Error("GIT_PATH_REQUIRED");
-            data = await gitSecretReview(project, input.path, repositoryPath);
-            break;
           case "log":
-            data = await gitLog(project, {
-              ...(input.ref ? { ref: input.ref } : {}),
-              ...(input.path ? { path: input.path } : {}),
-              ...(input.limit ? { limit: input.limit } : {}),
-              ...(input.skip !== undefined ? { skip: input.skip } : {}),
-            }, repositoryPath);
-            break;
           case "show":
           case "commit_files":
-          case "file_diff": {
-            if (action === "file_diff" && !input.path)
-              throw new Error("GIT_PATH_REQUIRED");
-            data = await gitShow(project, {
-              ...(input.ref ? { ref: input.ref } : {}),
-              ...(input.path ? { path: input.path } : {}),
-              ...(input.parent ? { parent: input.parent } : {}),
-              ...(input.offset !== undefined ? { offset: input.offset } : {}),
-              ...(input.max_chars ? { max_chars: input.max_chars } : {}),
-              include_diff: action !== "commit_files",
-            }, repositoryPath);
-            break;
-          }
+          case "file_diff":
           case "compare":
-            if (!input.base_ref || !input.ref)
-              throw new Error("GIT_COMPARE_REFS_REQUIRED");
-            data = await gitCompare(
-              project,
-              input.base_ref,
-              input.ref,
-              input.path,
-              input.offset,
-              input.max_chars,
-              repositoryPath,
-            );
-            break;
           case "file_show":
-            if (!input.path) throw new Error("GIT_PATH_REQUIRED");
-            data = await gitFile(project, input.ref ?? "HEAD", input.path, repositoryPath);
-            break;
           case "blame":
-            if (!input.path) throw new Error("GIT_PATH_REQUIRED");
-            data = await gitBlame(
-              project,
-              input.path,
-              input.ref,
-              input.start_line,
-              input.end_line,
-              repositoryPath,
-            );
-            break;
           case "branches":
           case "tags":
           case "remotes":
           case "stash_list":
           case "reflog":
-            data = await gitOverview(project, action, repositoryPath);
+            data = await runGitReadAction(project, repositoryPath, action, input);
             break;
           case "stage_preview": {
             if (!input.paths) throw new Error("GIT_PATHS_REQUIRED");
@@ -457,6 +537,7 @@ export function registerGitTools(
           project_id: project,
           error: {
             code,
+            ...classifyErrorSource(code, { domain: "git" }),
             message:
               code === "PROJECT_READ_ONLY"
                 ? "Request read/write access to this project through its project access App."
@@ -517,7 +598,7 @@ export function registerGitTools(
             command: args[0] ?? null,
             code,
           });
-          const result = { ok: false, error: { code } };
+          const result = { ok: false, error: { code, ...classifyErrorSource(code, { domain: "git" }) } };
           return {
             content: [{ type: "text", text: JSON.stringify(result) }],
             structuredContent: result,

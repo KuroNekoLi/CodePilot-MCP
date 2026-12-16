@@ -9,6 +9,7 @@ import { startTrustUi } from "./local-ui.js";
 import { spawn } from "node:child_process";
 import { discoverTrustAccounts } from "./connected-accounts.js";
 import { discoverOracleProfile } from "../oracle/profile.js";
+import { classifyErrorSource } from "../error-attribution.js";
 export function registerTrustTools(
   server: McpServer,
   adapters: AdapterManager,
@@ -21,11 +22,63 @@ export function registerTrustTools(
     );
   };
   server.registerTool(
+    "trust_status",
+    {
+      title: "Inspect centralized trust status and audit log",
+      description:
+        "Read-only query of the persistent local central trust mode, active scope, and metadata-only audit events. Never modifies trust grants, revokes access, or opens local UI.",
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+      inputSchema: z.strictObject({
+        action: z.enum(["status", "audit"]).default("status"),
+        after: z.number().int().min(0).default(0),
+        limit: z.number().int().min(1).max(200).default(100),
+      }),
+    },
+    async ({ action, after, limit }) => {
+      try {
+        const data = action === "audit" ? centralTrust.audit(after, limit) : centralTrust.query();
+        return {
+          content: [
+            { type: "text" as const, text: JSON.stringify({ ok: true, data }) },
+          ],
+          structuredContent: { ok: true, data },
+        };
+      } catch (e) {
+        const code =
+          e instanceof Error && /^TRUST_[A-Z_]+$/.test(e.message)
+            ? e.message
+            : "TRUST_MANAGEMENT_FAILED";
+        const error = { code, ...classifyErrorSource(code, { domain: "trust" }) };
+        return {
+          content: [
+            {
+              type: "text" as const,
+              text: JSON.stringify({ ok: false, error }),
+            },
+          ],
+          structuredContent: { ok: false, error },
+          isError: true,
+        };
+      }
+    },
+  );
+  server.registerTool(
     "trust_manage",
     {
       title: "Centralized trust and Emergency Stop",
       description:
-        "Query the one persistent local device/user/account-bound authority shared by Workspace, Postman, Git, Terminal, Chrome, Computer Use and adapters; inspect metadata-only audit, revoke or emergency-stop. Global Full Trust covers all current and future local projects and connected services, without per-operation approval. Legacy scoped Full Trust remains scoped. Enable/expand/resume is ONLY available through the trusted local UI with native owner authentication, never an MCP argument. Revocation invalidates old pending approvals and running leases. Native service/OS authentication still applies. " + nativeFileWriteInstructions,
+        "Manage the persistent local device/user/account-bound authority shared by Workspace, Postman, Git, Terminal, Chrome, Computer Use and adapters; revoke, trigger emergency-stop, or open the local owner Trust UI (prefer trust_status for read-only checks, also supported here for compatibility). Global Full Trust covers local projects and connected services without per-operation approval; enable/expand/resume requires the local UI with native owner authentication, never an MCP argument. Revocation invalidates pending approvals and running leases. " + nativeFileWriteInstructions,
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: false,
+        openWorldHint: false,
+      },
       inputSchema: z.strictObject({
         action: z.enum([
           "status",
@@ -85,14 +138,15 @@ export function registerTrustTools(
           e instanceof Error && /^TRUST_[A-Z_]+$/.test(e.message)
             ? e.message
             : "TRUST_MANAGEMENT_FAILED";
+        const error = { code, ...classifyErrorSource(code, { domain: "trust" }) };
         return {
           content: [
             {
               type: "text" as const,
-              text: JSON.stringify({ ok: false, error: { code } }),
+              text: JSON.stringify({ ok: false, error }),
             },
           ],
-          structuredContent: { ok: false, error: { code } },
+          structuredContent: { ok: false, error },
           isError: true,
         };
       }

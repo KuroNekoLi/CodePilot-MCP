@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import {approvedSystemCredentialHelpers,classifyGitFailure,gitRecoveryMessage} from "./authentication.js";
+import {approvedSystemCredentialHelpers,classifyGitFailure,gitErrorSource,gitRecoveryMessage} from "./authentication.js";
 test("system helper allowlist restores native Windows and Mac credentials without enabling arbitrary config",()=>{
   assert.deepEqual(approvedSystemCredentialHelpers("manager\r\n","win32"),["manager"]);
   assert.deepEqual(approvedSystemCredentialHelpers("osxkeychain\n","darwin"),["osxkeychain"]);
@@ -22,4 +22,18 @@ test("native errors are categorized without returning remote text or credential 
   for(const code of ["GIT_REMOTE_PUSH_DISABLED","GIT_REMOTE_DESTINATION_UNAVAILABLE"])assert.ok(gitRecoveryMessage(code));
   assert.equal(classifyGitFailure("unknown confidential response",""),"GIT_WRITE_FAILED_REVIEW_STATE");
   assert.equal(classifyGitFailure("","","ETIMEDOUT"),"GIT_NETWORK_TIMEOUT");
+});
+test("gitErrorSource maps Git error codes to canonical attribution categories without guessing",()=>{
+  assert.equal(gitErrorSource("TRUST_GLOBAL_FULL_TRUST_REQUIRED"),"codepilot_policy");
+  assert.equal(gitErrorSource("GIT_COMMIT_MESSAGE_POLICY_INVALID"),"codepilot_policy");
+  assert.equal(gitErrorSource("GIT_NOT_AVAILABLE"),"local_os");
+  assert.equal(gitErrorSource("GIT_DIFF_TOO_LARGE"),"local_os");
+  assert.equal(gitErrorSource("NOT_A_GIT_REPOSITORY"),"git");
+  assert.equal(gitErrorSource("GIT_COMMAND_FAILED"),"git");
+  assert.equal(gitErrorSource("GIT_AUTHENTICATION_REQUIRED"),"remote_service");
+  assert.equal(gitErrorSource("GIT_REMOTE_POLICY_REJECTED"),"remote_service");
+  assert.equal(gitErrorSource("GIT_NETWORK_TIMEOUT"),"network");
+  assert.equal(gitErrorSource("GIT_WRITE_FAILED_REVIEW_STATE"),"unknown");
+  assert.equal(gitErrorSource("GIT_OPERATION_FAILED"),"unknown");
+  assert.equal(gitErrorSource("GIT_WORKER_OUTPUT_INVALID"),"unknown");
 });

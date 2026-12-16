@@ -1,8 +1,10 @@
 import { appendTrustAudit } from "./store.js";
 import type { McpServer } from "@modelcontextprotocol/server";
 import { centralTrust } from "./manager.js";
+import { attachErrorAttribution, classifyErrorSource } from "../error-attribution.js";
 const control = new Set([
   "hello",
+  "trust_status",
   "trust_manage",
   "workspace_trusted_mode",
   "workspace_approval_decide",
@@ -21,7 +23,7 @@ export function instrumentTrust(server: McpServer) {
             operation: name,
             revision: centralTrust.state().revision,
           });
-          return result;
+          return attachErrorAttribution(result);
         } catch (e) {
           appendTrustAudit({
             event: "control_tool_failed",
@@ -32,24 +34,26 @@ export function instrumentTrust(server: McpServer) {
         }
       }
       try {
-        return await centralTrust.instrument(
+        const result = await centralTrust.instrument(
           name,
           () => callback(input, context),
           typeof input?.project_id === "string" ? input.project_id : undefined,
         );
+        return attachErrorAttribution(result);
       } catch (e) {
         const code =
           e instanceof Error && /^(TRUST|PROJECT|BBC)_[A-Z0-9_]+$/.test(e.message)
             ? e.message
             : "TRUST_TOOL_FAILED";
+        const error = { code, ...classifyErrorSource(code) };
         return {
           content: [
             {
               type: "text" as const,
-              text: JSON.stringify({ ok: false, error: { code } }),
+              text: JSON.stringify({ ok: false, error }),
             },
           ],
-          structuredContent: { ok: false, error: { code } },
+          structuredContent: { ok: false, error },
           isError: true,
         };
       }

@@ -25,6 +25,8 @@ export type ProtocolDiagnostic = {
   connection_generation: string;
   rpc_request_id: string | number | null;
   method: string | null;
+  tool_name?: string;
+  error_source?: "mcp_protocol_transport";
   initialization_state_before: InitializationState;
   initialization_state_after: InitializationState;
   response_error_code: number | string | null;
@@ -78,6 +80,14 @@ function requestMethod(message: JSONRPCMessage): string | null {
     : null;
 }
 
+function requestToolName(message: JSONRPCMessage, method: string | null): string | undefined {
+  if (method !== "tools/call" || !("params" in message)) return undefined;
+  const params = message.params;
+  if (!params || typeof params !== "object" || Array.isArray(params)) return undefined;
+  const name = (params as Record<string, unknown>).name;
+  return typeof name === "string" && name.length > 0 && name.length <= 128 ? name : undefined;
+}
+
 function isResponse(message: JSONRPCMessage) {
   return "id" in message && !("method" in message);
 }
@@ -89,7 +99,7 @@ export class ProtocolDiagnosticTransport implements Transport {
   private state: InitializationState = "not_initialized";
   private readonly pendingMethods = new Map<
     string,
-    { method: string; stateBefore: InitializationState }
+    { method: string; toolName?: string; stateBefore: InitializationState }
   >();
 
   constructor(
@@ -106,7 +116,7 @@ export class ProtocolDiagnosticTransport implements Transport {
       this.onmessage?.(message, extra);
     };
     inner.onerror = (error) => {
-      this.record("transport_error", null, null, null, this.state, this.state);
+      this.record("transport_error", null, null, null, this.state, this.state, undefined, undefined, "mcp_protocol_transport");
       this.onerror?.(error);
     };
     inner.onclose = () => {
@@ -168,12 +178,14 @@ export class ProtocolDiagnosticTransport implements Transport {
       this.state,
       false,
       error.name || "Error",
+      "mcp_protocol_transport",
     );
   }
 
   private observeIncoming(message: JSONRPCMessage) {
     const before = this.state;
     const method = requestMethod(message);
+    const toolName = requestToolName(message, method);
     const id = messageId(message);
     let preInitializationRequest = false;
 
@@ -185,7 +197,11 @@ export class ProtocolDiagnosticTransport implements Transport {
     } else if (method === "notifications/initialized") {
       this.state = "initialized";
     } else if (method && id !== null) {
-      this.pendingMethods.set(String(id), { method, stateBefore: before });
+      this.pendingMethods.set(String(id), {
+        method,
+        ...(toolName ? { toolName } : {}),
+        stateBefore: before,
+      });
       preInitializationRequest = this.state !== "initialized";
     }
 
@@ -201,6 +217,9 @@ export class ProtocolDiagnosticTransport implements Transport {
       before,
       this.state,
       preInitializationRequest,
+      undefined,
+      undefined,
+      toolName,
     );
   }
 
@@ -213,6 +232,7 @@ export class ProtocolDiagnosticTransport implements Transport {
     const method = pending
       ? pending.method
       : requestMethod(message);
+    const toolName = pending?.toolName;
     const errorCode = responseErrorCode(message);
 
     if (isResponse(message) && id !== null) {
@@ -226,7 +246,18 @@ export class ProtocolDiagnosticTransport implements Transport {
       this.pendingMethods.delete(String(id));
     }
 
-    this.record("rpc_sent", id, method, errorCode, before, this.state);
+    this.record(
+      "rpc_sent",
+      id,
+      method,
+      errorCode,
+      before,
+      this.state,
+      undefined,
+      undefined,
+      errorCode !== null ? "mcp_protocol_transport" : undefined,
+      toolName,
+    );
   }
 
   private record(
@@ -238,6 +269,8 @@ export class ProtocolDiagnosticTransport implements Transport {
     after: InitializationState,
     preInitializationRequest?: boolean,
     protocolErrorName?: string,
+    errorSource?: "mcp_protocol_transport",
+    toolName?: string,
   ) {
     this.write({
       timestamp: new Date().toISOString(),
@@ -247,6 +280,8 @@ export class ProtocolDiagnosticTransport implements Transport {
       connection_generation: this.connectionGeneration,
       rpc_request_id: rpcRequestId,
       method,
+      ...(toolName ? { tool_name: toolName } : {}),
+      ...(errorSource ? { error_source: errorSource } : {}),
       initialization_state_before: before,
       initialization_state_after: after,
       response_error_code: errorCode,

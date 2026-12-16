@@ -52,14 +52,23 @@ export async function runShell(
     command_id: id,
     exit_code,
   });
+  const payload = {
+    command_id: id,
+    stdout,
+    stderr,
+    exit_code,
+    ...(exit_code !== 0
+      ? { error_source: "local_os" as const, error_source_label: "Local OS" }
+      : {}),
+  };
   return forwardResult({
     content: [
       {
         type: "text",
-        text: JSON.stringify({ command_id: id, stdout, stderr, exit_code }),
+        text: JSON.stringify(payload),
       },
     ],
-    structuredContent: { command_id: id, stdout, stderr, exit_code },
+    structuredContent: payload,
     isError: exit_code !== 0,
   });
 }
@@ -115,9 +124,12 @@ export async function runNativeShell(
     ...(options.output_mode === "status_only" ? { discardOutput: true } : {}),
   });
   await manager.sessions.require(project, sessionId, "interactive");
-  const response = options.output_mode === "status_only"
+  const base = options.output_mode === "status_only"
     ? { exit_code: result.exit_code, output_suppressed: true }
     : result;
+  const response = result.exit_code !== 0
+    ? { ...base, error_source: "local_os" as const, error_source_label: "Local OS" }
+    : base;
   return forwardResult({
     content: [{ type: "text", text: JSON.stringify(response) }],
     structuredContent: response,

@@ -166,7 +166,7 @@ export function registerOracleTools(
   server.registerTool("oracle_observation_get",{
     title:"Inspect an existing Oracle observation receipt",
     description:"Read digest-only observation metadata and its baseline link. Does not connect to Oracle or certify current database state.",
-    annotations:{readOnlyHint:true,destructiveHint:false},
+    annotations:{readOnlyHint:true,destructiveHint:false,idempotentHint:true,openWorldHint:false},
     inputSchema:z.strictObject({project_id,observation_id:z.string().uuid()})
   },async({project_id,observation_id})=>{
     try{
@@ -178,7 +178,7 @@ export function registerOracleTools(
   server.registerTool("oracle_verify_evidence",{
     title:"Capture or reverify a live Oracle observation",
     description:"Explicit SELECT-only live evidence capture or comparison against a previous observation_id. Reuses normal Oracle authorization and identity assertion. Baseline binds exact query template, parameters, project approval, profile and account. Stores private digest-only receipt; no raw result or automatic Memory promotion. Use deterministic ORDER BY for multirow comparison.",
-    annotations:{readOnlyHint:false,destructiveHint:false,openWorldHint:true},
+    annotations:{readOnlyHint:false,destructiveHint:false,idempotentHint:false,openWorldHint:true},
     inputSchema:z.strictObject({project_id,sql_template:sql,parameters,baseline_id:z.string().uuid().optional()})
   },async(input,context:ServerContext)=>{
     try{

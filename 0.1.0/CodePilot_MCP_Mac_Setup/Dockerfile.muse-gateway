@@ -10,6 +10,7 @@ COPY package.json package-lock.json ./
 RUN npm ci --ignore-scripts
 COPY tsconfig.json tsconfig.muse.json ./
 COPY src/muse/gateway.ts src/muse/main.ts src/muse/transfer.ts src/muse/execution.ts src/muse/completion.ts src/muse/local-runtime.ts ./src/muse/
+COPY src/error-attribution.ts ./src/
 COPY src/coordinator/bbc-retention.ts src/coordinator/bbc-client.ts src/coordinator/job-key.ts src/coordinator/worker-pool.ts ./src/coordinator/
 COPY src/workflows/bbc-quality-v3.ts src/workflows/bbc-quality.ts src/workflows/bbc-transcript-correction.ts ./src/workflows/
 COPY scripts/muse-build-metadata.mjs ./scripts/
