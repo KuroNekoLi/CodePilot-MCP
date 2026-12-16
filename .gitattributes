@@ -20,3 +20,4 @@
 0.1.0/CodePilot_MCP_Mac_Setup/src/workflows/original-content-mcp.ts text eol=lf
 0.1.0/CodePilot_MCP_Mac_Setup/src/workflows/original-linux-runtime.ts text eol=lf
 0.1.0/CodePilot_MCP_Mac_Setup/tsconfig.coordinator-tests.json text eol=lf
+0.1.0/CodePilot_MCP_Mac_Setup/skills/superpowers/** -text

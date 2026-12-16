@@ -1,0 +1,62 @@
+{
+  "schema": "codepilot-agent-intelligence-checkpoint-v1",
+  "phase": "Phase 5 — Release Candidate Ready (Pending PO / Fresh Chat / macOS Gates)",
+  "updated_at": "2026-12-16T14:28:00+08:00",
+  "branch": "feat/agent-intelligence-v1",
+  "worktree": "C:\\Users\\user05\\.gemini\\antigravity\\worktrees\\CodePilot-MCP\\agent_intelligence_v1",
+  "base_sha": "82003e004c4540e514df39de2df85c09daf66fc8",
+  "candidate_code_sha": "c02f7ad3c04d664002c23c8f83e6ec7d3635b8f2",
+  "commits": {
+    "vendor_skills": "4f9fb22aa34c024839e910edc719d3043849548e",
+    "agent_intelligence_module": "e9236b74a8696007995db432f0090a8a380cb6d8",
+    "tests_and_benchmark": "c02f7ad3c04d664002c23c8f83e6ec7d3635b8f2"
+  },
+  "tag": "agent-intelligence-v1-rc1",
+  "upstream_versions": {
+    "superpowers": {
+      "repository": "https://github.com/obra/superpowers",
+      "release": "v7.1.0",
+      "commit": "522986dabe61efd8bee711a6ffe30df679cf6195",
+      "license": "MIT",
+      "skills_installed": [
+        "systematic-debugging",
+        "test-driven-development",
+        "verification-before-completion",
+        "writing-plans",
+        "requesting-code-review",
+        "receiving-code-review"
+      ]
+    },
+    "sequential_thinking": { "version": "2.2.1", "decision": "DEFER" },
+    "context7": { "version": "1.0.0", "decision": "DEFER (client-optional)" },
+    "promptfoo": { "version": "v0.128.0", "decision": "DEFER" }
+  },
+  "test_results": {
+    "baseline_npm_test": { "total": 160, "pass": 143, "fail": 11, "skip": 6 },
+    "candidate_test_agent_intelligence": { "total": 6, "pass": 6, "fail": 0, "skip": 0 },
+    "candidate_npm_test": { "total": 166, "pass": 149, "fail": 11, "skip": 6, "net_new_failures": 0 },
+    "provenance_check": "PASS (6 skills, 13 files)"
+  },
+  "benchmark_results": {
+    "mode": "offline_routing_and_protocol_proxy",
+    "golden_prompts": 36,
+    "dev_count": 23,
+    "holdout_count": 13,
+    "arm_b_skill_activation_dev_pct": 100,
+    "arm_b_skill_activation_holdout_pct": 100,
+    "arm_b_false_activation_count": 0,
+    "live_client_metrics": "unavailable — requires live client run"
+  },
+  "known_issues": [
+    "Previous handoff worktree unified-content-phase2/codepilot-agent-intelligence-v1 and untracked agent-intelligence-spike.test.mjs were missing; rebuilt as TypeScript tests.",
+    "11 pre-existing Windows failures in baseline npm test (symlink EPERM without Developer Mode and POSIX path assertions).",
+    "Standalone Serena and GitNexus MCP servers unavailable in development agent session; scoped source fallback used."
+  ],
+  "remaining_blockers": [
+    "Fresh Chat Acceptance in real ChatGPT / Muse client (SOP documented, status PENDING)",
+    "macOS verification run",
+    "Engineering memory candidate approval in project p_3c7aac35a5ff42b6a34de4c047daf9d0",
+    "Product Owner authorization for push, merge to main, and runtime deployment"
+  ],
+  "next_executable_action": "Run macOS verification and execute docs/agent/agent-intelligence-v1/FRESH_CHAT_ACCEPTANCE_SOP.md against tag agent-intelligence-v1-rc1 before PO merge gate."
+}

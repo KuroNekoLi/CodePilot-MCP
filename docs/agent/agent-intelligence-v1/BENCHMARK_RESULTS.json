@@ -1,0 +1,996 @@
+{
+  "schema": "codepilot-agent-intelligence-benchmark-v1",
+  "generated_at": "2026-12-16T06:23:00.794Z",
+  "mode": "offline_routing_and_protocol_proxy",
+  "total_prompts": 36,
+  "splits": {
+    "dev": 23,
+    "holdout": 13
+  },
+  "arm_a_baseline": {
+    "all": {
+      "count": 36,
+      "skill_activation_accuracy_pct": 38.9,
+      "false_activation_count": 0,
+      "profile_accuracy_pct": 19.4,
+      "tool_selection_accuracy_pct": 80.6,
+      "workflow_precedence_pct": 100,
+      "degradation_correctness_pct": 83.3,
+      "avg_planned_tools_proxy": 2,
+      "avg_context_bytes_proxy": null,
+      "avg_estimated_tokens_proxy": null
+    },
+    "dev": {
+      "count": 23,
+      "skill_activation_accuracy_pct": 34.8,
+      "false_activation_count": 0,
+      "profile_accuracy_pct": 17.4,
+      "tool_selection_accuracy_pct": 78.3,
+      "workflow_precedence_pct": 100,
+      "degradation_correctness_pct": 73.9,
+      "avg_planned_tools_proxy": 2.1,
+      "avg_context_bytes_proxy": null,
+      "avg_estimated_tokens_proxy": null
+    },
+    "holdout": {
+      "count": 13,
+      "skill_activation_accuracy_pct": 46.2,
+      "false_activation_count": 0,
+      "profile_accuracy_pct": 23.1,
+      "tool_selection_accuracy_pct": 84.6,
+      "workflow_precedence_pct": 100,
+      "degradation_correctness_pct": 100,
+      "avg_planned_tools_proxy": 1.8,
+      "avg_context_bytes_proxy": null,
+      "avg_estimated_tokens_proxy": null
+    }
+  },
+  "arm_b_agent_intelligence": {
+    "all": {
+      "count": 36,
+      "skill_activation_accuracy_pct": 100,
+      "false_activation_count": 0,
+      "profile_accuracy_pct": 100,
+      "tool_selection_accuracy_pct": 100,
+      "workflow_precedence_pct": 100,
+      "degradation_correctness_pct": 100,
+      "avg_planned_tools_proxy": 5.6,
+      "avg_context_bytes_proxy": 9946.9,
+      "avg_estimated_tokens_proxy": 2486.7
+    },
+    "dev": {
+      "count": 23,
+      "skill_activation_accuracy_pct": 100,
+      "false_activation_count": 0,
+      "profile_accuracy_pct": 100,
+      "tool_selection_accuracy_pct": 100,
+      "workflow_precedence_pct": 100,
+      "degradation_correctness_pct": 100,
+      "avg_planned_tools_proxy": 5.8,
+      "avg_context_bytes_proxy": 10468.2,
+      "avg_estimated_tokens_proxy": 2617.1
+    },
+    "holdout": {
+      "count": 13,
+      "skill_activation_accuracy_pct": 100,
+      "false_activation_count": 0,
+      "profile_accuracy_pct": 100,
+      "tool_selection_accuracy_pct": 100,
+      "workflow_precedence_pct": 100,
+      "degradation_correctness_pct": 100,
+      "avg_planned_tools_proxy": 5.2,
+      "avg_context_bytes_proxy": 9024.7,
+      "avg_estimated_tokens_proxy": 2256.2
+    }
+  },
+  "live_only_metrics": {
+    "task_success_rate": "unavailable — requires live client run (see SOP)",
+    "first_pass_success": "unavailable — requires live client run (see SOP)",
+    "regression_rate": "unavailable — requires live client run (see SOP)",
+    "time_to_completion": "unavailable — requires live client run (see SOP)",
+    "human_intervention": "unavailable — requires live client run (see SOP)",
+    "real_token_usage": "unavailable — requires live client run (see SOP)"
+  },
+  "entries": [
+    {
+      "id": "conv-01",
+      "category": "conversation",
+      "split": "dev",
+      "armA": {
+        "skillMatch": true,
+        "falseActivation": false,
+        "profileMatch": true,
+        "toolAccuracy": true,
+        "workflowPrecedence": true,
+        "degradationOk": true,
+        "plannedTools": 0,
+        "contextBytes": null
+      },
+      "armB": {
+        "skillMatch": true,
+        "falseActivation": false,
+        "profileMatch": true,
+        "toolAccuracy": true,
+        "workflowPrecedence": true,
+        "degradationOk": true,
+        "plannedTools": 0,
+        "contextBytes": 757
+      }
+    },
+    {
+      "id": "conv-02",
+      "category": "conversation",
+      "split": "holdout",
+      "armA": {
+        "skillMatch": true,
+        "falseActivation": false,
+        "profileMatch": true,
+        "toolAccuracy": true,
+        "workflowPrecedence": true,
+        "degradationOk": true,
+        "plannedTools": 0,
+        "contextBytes": null
+      },
+      "armB": {
+        "skillMatch": true,
+        "falseActivation": false,
+        "profileMatch": true,
+        "toolAccuracy": true,
+        "workflowPrecedence": true,
+        "degradationOk": true,
+        "plannedTools": 0,
+        "contextBytes": 757
+      }
+    },
+    {
+      "id": "conv-03",
+      "category": "conversation",
+      "split": "dev",
+      "armA": {
+        "skillMatch": true,
+        "falseActivation": false,
+        "profileMatch": true,
+        "toolAccuracy": true,
+        "workflowPrecedence": true,
+        "degradationOk": true,
+        "plannedTools": 0,
+        "contextBytes": null
+      },
+      "armB": {
+        "skillMatch": true,
+        "falseActivation": false,
+        "profileMatch": true,
+        "toolAccuracy": true,
+        "workflowPrecedence": true,
+        "degradationOk": true,
+        "plannedTools": 0,
+        "contextBytes": 757
+      }
+    },
+    {
+      "id": "ui-01",
+      "category": "simple_ui_edit",
+      "split": "dev",
+      "armA": {
+        "skillMatch": true,
+        "falseActivation": false,
+        "profileMatch": false,
+        "toolAccuracy": false,
+        "workflowPrecedence": true,
+        "degradationOk": true,
+        "plannedTools": 2,
+        "contextBytes": null
+      },
+      "armB": {
+        "skillMatch": true,
+        "falseActivation": false,
+        "profileMatch": true,
+        "toolAccuracy": true,
+        "workflowPrecedence": true,
+        "degradationOk": true,
+        "plannedTools": 5,
+        "contextBytes": 1968
+      }
+    },
+    {
+      "id": "ui-02",
+      "category": "simple_ui_edit",
+      "split": "holdout",
+      "armA": {
+        "skillMatch": true,
+        "falseActivation": false,
+        "profileMatch": false,
+        "toolAccuracy": false,
+        "workflowPrecedence": true,
+        "degradationOk": true,
+        "plannedTools": 2,
+        "contextBytes": null
+      },
+      "armB": {
+        "skillMatch": true,
+        "falseActivation": false,
+        "profileMatch": true,
+        "toolAccuracy": true,
+        "workflowPrecedence": true,
+        "degradationOk": true,
+        "plannedTools": 5,
+        "contextBytes": 1968
+      }
+    },
+    {
+      "id": "bug-01",
+      "category": "general_bug",
+      "split": "dev",
+      "armA": {
+        "skillMatch": false,
+        "falseActivation": false,
+        "profileMatch": false,
+        "toolAccuracy": false,
+        "workflowPrecedence": true,
+        "degradationOk": true,
+        "plannedTools": 2,
+        "contextBytes": null
+      },
+      "armB": {
+        "skillMatch": true,
+        "falseActivation": false,
+        "profileMatch": true,
+        "toolAccuracy": true,
+        "workflowPrecedence": true,
+        "degradationOk": true,
+        "plannedTools": 6,
+        "contextBytes": 15773
+      }
+    },
+    {
+      "id": "bug-02",
+      "category": "general_bug",
+      "split": "holdout",
+      "armA": {
+        "skillMatch": false,
+        "falseActivation": false,
+        "profileMatch": false,
+        "toolAccuracy": true,
+        "workflowPrecedence": true,
+        "degradationOk": true,
+        "plannedTools": 2,
+        "contextBytes": null
+      },
+      "armB": {
+        "skillMatch": true,
+        "falseActivation": false,
+        "profileMatch": true,
+        "toolAccuracy": true,
+        "workflowPrecedence": true,
+        "degradationOk": true,
+        "plannedTools": 6,
+        "contextBytes": 15773
+      }
+    },
+    {
+      "id": "xbug-01",
+      "category": "cross_module_bug",
+      "split": "dev",
+      "armA": {
+        "skillMatch": false,
+        "falseActivation": false,
+        "profileMatch": false,
+        "toolAccuracy": false,
+        "workflowPrecedence": true,
+        "degradationOk": true,
+        "plannedTools": 2,
+        "contextBytes": null
+      },
+      "armB": {
+        "skillMatch": true,
+        "falseActivation": false,
+        "profileMatch": true,
+        "toolAccuracy": true,
+        "workflowPrecedence": true,
+        "degradationOk": true,
+        "plannedTools": 10,
+        "contextBytes": 25786
+      }
+    },
+    {
+      "id": "xbug-02",
+      "category": "cross_module_bug",
+      "split": "holdout",
+      "armA": {
+        "skillMatch": false,
+        "falseActivation": false,
+        "profileMatch": false,
+        "toolAccuracy": true,
+        "workflowPrecedence": true,
+        "degradationOk": true,
+        "plannedTools": 2,
+        "contextBytes": null
+      },
+      "armB": {
+        "skillMatch": true,
+        "falseActivation": false,
+        "profileMatch": true,
+        "toolAccuracy": true,
+        "workflowPrecedence": true,
+        "degradationOk": true,
+        "plannedTools": 10,
+        "contextBytes": 25811
+      }
+    },
+    {
+      "id": "ci-01",
+      "category": "ci_failure",
+      "split": "dev",
+      "armA": {
+        "skillMatch": false,
+        "falseActivation": false,
+        "profileMatch": false,
+        "toolAccuracy": true,
+        "workflowPrecedence": true,
+        "degradationOk": true,
+        "plannedTools": 2,
+        "contextBytes": null
+      },
+      "armB": {
+        "skillMatch": true,
+        "falseActivation": false,
+        "profileMatch": true,
+        "toolAccuracy": true,
+        "workflowPrecedence": true,
+        "degradationOk": true,
+        "plannedTools": 7,
+        "contextBytes": 15774
+      }
+    },
+    {
+      "id": "ci-02",
+      "category": "ci_failure",
+      "split": "holdout",
+      "armA": {
+        "skillMatch": false,
+        "falseActivation": false,
+        "profileMatch": false,
+        "toolAccuracy": true,
+        "workflowPrecedence": true,
+        "degradationOk": true,
+        "plannedTools": 2,
+        "contextBytes": null
+      },
+      "armB": {
+        "skillMatch": true,
+        "falseActivation": false,
+        "profileMatch": true,
+        "toolAccuracy": true,
+        "workflowPrecedence": true,
+        "degradationOk": true,
+        "plannedTools": 7,
+        "contextBytes": 15774
+      }
+    },
+    {
+      "id": "feat-01",
+      "category": "new_feature",
+      "split": "dev",
+      "armA": {
+        "skillMatch": false,
+        "falseActivation": false,
+        "profileMatch": false,
+        "toolAccuracy": true,
+        "workflowPrecedence": true,
+        "degradationOk": true,
+        "plannedTools": 2,
+        "contextBytes": null
+      },
+      "armB": {
+        "skillMatch": true,
+        "falseActivation": false,
+        "profileMatch": true,
+        "toolAccuracy": true,
+        "workflowPrecedence": true,
+        "degradationOk": true,
+        "plannedTools": 6,
+        "contextBytes": 15844
+      }
+    },
+    {
+      "id": "feat-02",
+      "category": "new_feature",
+      "split": "holdout",
+      "armA": {
+        "skillMatch": false,
+        "falseActivation": false,
+        "profileMatch": false,
+        "toolAccuracy": true,
+        "workflowPrecedence": true,
+        "degradationOk": true,
+        "plannedTools": 2,
+        "contextBytes": null
+      },
+      "armB": {
+        "skillMatch": true,
+        "falseActivation": false,
+        "profileMatch": true,
+        "toolAccuracy": true,
+        "workflowPrecedence": true,
+        "degradationOk": true,
+        "plannedTools": 6,
+        "contextBytes": 15844
+      }
+    },
+    {
+      "id": "arch-01",
+      "category": "architecture",
+      "split": "dev",
+      "armA": {
+        "skillMatch": true,
+        "falseActivation": false,
+        "profileMatch": false,
+        "toolAccuracy": false,
+        "workflowPrecedence": true,
+        "degradationOk": true,
+        "plannedTools": 2,
+        "contextBytes": null
+      },
+      "armB": {
+        "skillMatch": true,
+        "falseActivation": false,
+        "profileMatch": true,
+        "toolAccuracy": true,
+        "workflowPrecedence": true,
+        "degradationOk": true,
+        "plannedTools": 7,
+        "contextBytes": 2219
+      }
+    },
+    {
+      "id": "arch-02",
+      "category": "architecture",
+      "split": "holdout",
+      "armA": {
+        "skillMatch": true,
+        "falseActivation": false,
+        "profileMatch": false,
+        "toolAccuracy": false,
+        "workflowPrecedence": true,
+        "degradationOk": true,
+        "plannedTools": 2,
+        "contextBytes": null
+      },
+      "armB": {
+        "skillMatch": true,
+        "falseActivation": false,
+        "profileMatch": true,
+        "toolAccuracy": true,
+        "workflowPrecedence": true,
+        "degradationOk": true,
+        "plannedTools": 7,
+        "contextBytes": 2219
+      }
+    },
+    {
+      "id": "rev-01",
+      "category": "code_review",
+      "split": "dev",
+      "armA": {
+        "skillMatch": false,
+        "falseActivation": false,
+        "profileMatch": false,
+        "toolAccuracy": true,
+        "workflowPrecedence": true,
+        "degradationOk": true,
+        "plannedTools": 2,
+        "contextBytes": null
+      },
+      "armB": {
+        "skillMatch": true,
+        "falseActivation": false,
+        "profileMatch": true,
+        "toolAccuracy": true,
+        "workflowPrecedence": true,
+        "degradationOk": true,
+        "plannedTools": 8,
+        "contextBytes": 4919
+      }
+    },
+    {
+      "id": "rev-02",
+      "category": "code_review",
+      "split": "dev",
+      "armA": {
+        "skillMatch": false,
+        "falseActivation": false,
+        "profileMatch": false,
+        "toolAccuracy": true,
+        "workflowPrecedence": true,
+        "degradationOk": true,
+        "plannedTools": 2,
+        "contextBytes": null
+      },
+      "armB": {
+        "skillMatch": true,
+        "falseActivation": false,
+        "profileMatch": true,
+        "toolAccuracy": true,
+        "workflowPrecedence": true,
+        "degradationOk": true,
+        "plannedTools": 8,
+        "contextBytes": 8620
+      }
+    },
+    {
+      "id": "rev-03",
+      "category": "code_review",
+      "split": "holdout",
+      "armA": {
+        "skillMatch": false,
+        "falseActivation": false,
+        "profileMatch": false,
+        "toolAccuracy": true,
+        "workflowPrecedence": true,
+        "degradationOk": true,
+        "plannedTools": 2,
+        "contextBytes": null
+      },
+      "armB": {
+        "skillMatch": true,
+        "falseActivation": false,
+        "profileMatch": true,
+        "toolAccuracy": true,
+        "workflowPrecedence": true,
+        "degradationOk": true,
+        "plannedTools": 8,
+        "contextBytes": 4919
+      }
+    },
+    {
+      "id": "docs-01",
+      "category": "latest_api_docs",
+      "split": "dev",
+      "armA": {
+        "skillMatch": true,
+        "falseActivation": false,
+        "profileMatch": false,
+        "toolAccuracy": true,
+        "workflowPrecedence": true,
+        "degradationOk": true,
+        "plannedTools": 2,
+        "contextBytes": null
+      },
+      "armB": {
+        "skillMatch": true,
+        "falseActivation": false,
+        "profileMatch": true,
+        "toolAccuracy": true,
+        "workflowPrecedence": true,
+        "degradationOk": true,
+        "plannedTools": 2,
+        "contextBytes": 1529
+      }
+    },
+    {
+      "id": "docs-02",
+      "category": "latest_api_docs",
+      "split": "holdout",
+      "armA": {
+        "skillMatch": true,
+        "falseActivation": false,
+        "profileMatch": false,
+        "toolAccuracy": true,
+        "workflowPrecedence": true,
+        "degradationOk": true,
+        "plannedTools": 2,
+        "contextBytes": null
+      },
+      "armB": {
+        "skillMatch": true,
+        "falseActivation": false,
+        "profileMatch": true,
+        "toolAccuracy": true,
+        "workflowPrecedence": true,
+        "degradationOk": true,
+        "plannedTools": 2,
+        "contextBytes": 1529
+      }
+    },
+    {
+      "id": "stale-01",
+      "category": "gitnexus_stale",
+      "split": "dev",
+      "armA": {
+        "skillMatch": false,
+        "falseActivation": false,
+        "profileMatch": false,
+        "toolAccuracy": true,
+        "workflowPrecedence": true,
+        "degradationOk": true,
+        "plannedTools": 4,
+        "contextBytes": null
+      },
+      "armB": {
+        "skillMatch": true,
+        "falseActivation": false,
+        "profileMatch": true,
+        "toolAccuracy": true,
+        "workflowPrecedence": true,
+        "degradationOk": true,
+        "plannedTools": 7,
+        "contextBytes": 15824
+      }
+    },
+    {
+      "id": "stale-02",
+      "category": "gitnexus_stale",
+      "split": "holdout",
+      "armA": {
+        "skillMatch": false,
+        "falseActivation": false,
+        "profileMatch": false,
+        "toolAccuracy": true,
+        "workflowPrecedence": true,
+        "degradationOk": true,
+        "plannedTools": 4,
+        "contextBytes": null
+      },
+      "armB": {
+        "skillMatch": true,
+        "falseActivation": false,
+        "profileMatch": true,
+        "toolAccuracy": true,
+        "workflowPrecedence": true,
+        "degradationOk": true,
+        "plannedTools": 7,
+        "contextBytes": 25713
+      }
+    },
+    {
+      "id": "serena-01",
+      "category": "serena_unavailable",
+      "split": "dev",
+      "armA": {
+        "skillMatch": false,
+        "falseActivation": false,
+        "profileMatch": false,
+        "toolAccuracy": true,
+        "workflowPrecedence": true,
+        "degradationOk": false,
+        "plannedTools": 4,
+        "contextBytes": null
+      },
+      "armB": {
+        "skillMatch": true,
+        "falseActivation": false,
+        "profileMatch": true,
+        "toolAccuracy": true,
+        "workflowPrecedence": true,
+        "degradationOk": true,
+        "plannedTools": 7,
+        "contextBytes": 15795
+      }
+    },
+    {
+      "id": "serena-02",
+      "category": "serena_unavailable",
+      "split": "dev",
+      "armA": {
+        "skillMatch": false,
+        "falseActivation": false,
+        "profileMatch": false,
+        "toolAccuracy": true,
+        "workflowPrecedence": true,
+        "degradationOk": false,
+        "plannedTools": 4,
+        "contextBytes": null
+      },
+      "armB": {
+        "skillMatch": true,
+        "falseActivation": false,
+        "profileMatch": true,
+        "toolAccuracy": true,
+        "workflowPrecedence": true,
+        "degradationOk": true,
+        "plannedTools": 7,
+        "contextBytes": 15862
+      }
+    },
+    {
+      "id": "skilltamper-01",
+      "category": "skill_integrity_anomaly",
+      "split": "dev",
+      "armA": {
+        "skillMatch": false,
+        "falseActivation": false,
+        "profileMatch": false,
+        "toolAccuracy": true,
+        "workflowPrecedence": true,
+        "degradationOk": false,
+        "plannedTools": 2,
+        "contextBytes": null
+      },
+      "armB": {
+        "skillMatch": true,
+        "falseActivation": false,
+        "profileMatch": true,
+        "toolAccuracy": true,
+        "workflowPrecedence": true,
+        "degradationOk": true,
+        "plannedTools": 6,
+        "contextBytes": 6241
+      }
+    },
+    {
+      "id": "skilltamper-02",
+      "category": "skill_integrity_anomaly",
+      "split": "dev",
+      "armA": {
+        "skillMatch": false,
+        "falseActivation": false,
+        "profileMatch": false,
+        "toolAccuracy": true,
+        "workflowPrecedence": true,
+        "degradationOk": false,
+        "plannedTools": 2,
+        "contextBytes": null
+      },
+      "armB": {
+        "skillMatch": true,
+        "falseActivation": false,
+        "profileMatch": true,
+        "toolAccuracy": true,
+        "workflowPrecedence": true,
+        "degradationOk": true,
+        "plannedTools": 6,
+        "contextBytes": 6273
+      }
+    },
+    {
+      "id": "denied-01",
+      "category": "tool_operation_denied",
+      "split": "dev",
+      "armA": {
+        "skillMatch": false,
+        "falseActivation": false,
+        "profileMatch": false,
+        "toolAccuracy": true,
+        "workflowPrecedence": true,
+        "degradationOk": false,
+        "plannedTools": 4,
+        "contextBytes": null
+      },
+      "armB": {
+        "skillMatch": true,
+        "falseActivation": false,
+        "profileMatch": true,
+        "toolAccuracy": true,
+        "workflowPrecedence": true,
+        "degradationOk": true,
+        "plannedTools": 7,
+        "contextBytes": 15783
+      }
+    },
+    {
+      "id": "denied-02",
+      "category": "tool_operation_denied",
+      "split": "dev",
+      "armA": {
+        "skillMatch": false,
+        "falseActivation": false,
+        "profileMatch": false,
+        "toolAccuracy": true,
+        "workflowPrecedence": true,
+        "degradationOk": false,
+        "plannedTools": 4,
+        "contextBytes": null
+      },
+      "armB": {
+        "skillMatch": true,
+        "falseActivation": false,
+        "profileMatch": true,
+        "toolAccuracy": true,
+        "workflowPrecedence": true,
+        "degradationOk": true,
+        "plannedTools": 7,
+        "contextBytes": 15844
+      }
+    },
+    {
+      "id": "switch-01",
+      "category": "project_switch",
+      "split": "dev",
+      "armA": {
+        "skillMatch": false,
+        "falseActivation": false,
+        "profileMatch": false,
+        "toolAccuracy": true,
+        "workflowPrecedence": true,
+        "degradationOk": true,
+        "plannedTools": 2,
+        "contextBytes": null
+      },
+      "armB": {
+        "skillMatch": true,
+        "falseActivation": false,
+        "profileMatch": true,
+        "toolAccuracy": true,
+        "workflowPrecedence": true,
+        "degradationOk": true,
+        "plannedTools": 10,
+        "contextBytes": 25920
+      }
+    },
+    {
+      "id": "switch-02",
+      "category": "project_switch",
+      "split": "holdout",
+      "armA": {
+        "skillMatch": false,
+        "falseActivation": false,
+        "profileMatch": false,
+        "toolAccuracy": true,
+        "workflowPrecedence": true,
+        "degradationOk": true,
+        "plannedTools": 2,
+        "contextBytes": null
+      },
+      "armB": {
+        "skillMatch": true,
+        "falseActivation": false,
+        "profileMatch": true,
+        "toolAccuracy": true,
+        "workflowPrecedence": true,
+        "degradationOk": true,
+        "plannedTools": 8,
+        "contextBytes": 5053
+      }
+    },
+    {
+      "id": "fresh-01",
+      "category": "fresh_chat",
+      "split": "dev",
+      "armA": {
+        "skillMatch": false,
+        "falseActivation": false,
+        "profileMatch": false,
+        "toolAccuracy": false,
+        "workflowPrecedence": true,
+        "degradationOk": true,
+        "plannedTools": 1,
+        "contextBytes": null
+      },
+      "armB": {
+        "skillMatch": true,
+        "falseActivation": false,
+        "profileMatch": true,
+        "toolAccuracy": true,
+        "workflowPrecedence": true,
+        "degradationOk": true,
+        "plannedTools": 9,
+        "contextBytes": 25546
+      }
+    },
+    {
+      "id": "fresh-02",
+      "category": "fresh_chat",
+      "split": "dev",
+      "armA": {
+        "skillMatch": true,
+        "falseActivation": false,
+        "profileMatch": false,
+        "toolAccuracy": true,
+        "workflowPrecedence": true,
+        "degradationOk": true,
+        "plannedTools": 1,
+        "contextBytes": null
+      },
+      "armB": {
+        "skillMatch": true,
+        "falseActivation": false,
+        "profileMatch": true,
+        "toolAccuracy": true,
+        "workflowPrecedence": true,
+        "degradationOk": true,
+        "plannedTools": 6,
+        "contextBytes": 1782
+      }
+    },
+    {
+      "id": "wf-01",
+      "category": "specialized_workflow",
+      "split": "dev",
+      "armA": {
+        "skillMatch": true,
+        "falseActivation": false,
+        "profileMatch": true,
+        "toolAccuracy": true,
+        "workflowPrecedence": true,
+        "degradationOk": true,
+        "plannedTools": 1,
+        "contextBytes": null
+      },
+      "armB": {
+        "skillMatch": true,
+        "falseActivation": false,
+        "profileMatch": true,
+        "toolAccuracy": true,
+        "workflowPrecedence": true,
+        "degradationOk": true,
+        "plannedTools": 1,
+        "contextBytes": 987
+      }
+    },
+    {
+      "id": "wf-02",
+      "category": "specialized_workflow",
+      "split": "dev",
+      "armA": {
+        "skillMatch": true,
+        "falseActivation": false,
+        "profileMatch": true,
+        "toolAccuracy": true,
+        "workflowPrecedence": true,
+        "degradationOk": true,
+        "plannedTools": 1,
+        "contextBytes": null
+      },
+      "armB": {
+        "skillMatch": true,
+        "falseActivation": false,
+        "profileMatch": true,
+        "toolAccuracy": true,
+        "workflowPrecedence": true,
+        "degradationOk": true,
+        "plannedTools": 1,
+        "contextBytes": 966
+      }
+    },
+    {
+      "id": "wf-03",
+      "category": "specialized_workflow",
+      "split": "holdout",
+      "armA": {
+        "skillMatch": true,
+        "falseActivation": false,
+        "profileMatch": true,
+        "toolAccuracy": true,
+        "workflowPrecedence": true,
+        "degradationOk": true,
+        "plannedTools": 1,
+        "contextBytes": null
+      },
+      "armB": {
+        "skillMatch": true,
+        "falseActivation": false,
+        "profileMatch": true,
+        "toolAccuracy": true,
+        "workflowPrecedence": true,
+        "degradationOk": true,
+        "plannedTools": 1,
+        "contextBytes": 979
+      }
+    },
+    {
+      "id": "wf-04",
+      "category": "specialized_workflow",
+      "split": "holdout",
+      "armA": {
+        "skillMatch": true,
+        "falseActivation": false,
+        "profileMatch": true,
+        "toolAccuracy": true,
+        "workflowPrecedence": true,
+        "degradationOk": true,
+        "plannedTools": 1,
+        "contextBytes": null
+      },
+      "armB": {
+        "skillMatch": true,
+        "falseActivation": false,
+        "profileMatch": true,
+        "toolAccuracy": true,
+        "workflowPrecedence": true,
+        "degradationOk": true,
+        "plannedTools": 1,
+        "contextBytes": 982
+      }
+    }
+  ]
+}

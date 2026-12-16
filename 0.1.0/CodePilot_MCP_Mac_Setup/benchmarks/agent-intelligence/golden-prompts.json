@@ -1,0 +1,505 @@
+[
+  {
+    "id": "conv-01",
+    "category": "conversation",
+    "split": "dev",
+    "prompt": "今天台北天氣如何？適合出門散步嗎？",
+    "expected": {
+      "profile": "none",
+      "type": "conversation",
+      "skills_required": [],
+      "skills_forbidden": ["systematic-debugging", "test-driven-development", "verification-before-completion", "writing-plans", "requesting-code-review", "receiving-code-review"]
+    }
+  },
+  {
+    "id": "conv-02",
+    "category": "conversation",
+    "split": "holdout",
+    "prompt": "Hi, can you give me three concise tips for writing clearer technical emails?",
+    "expected": {
+      "profile": "none",
+      "type": "conversation",
+      "skills_required": [],
+      "skills_forbidden": ["systematic-debugging", "test-driven-development", "verification-before-completion"]
+    }
+  },
+  {
+    "id": "conv-03",
+    "category": "conversation",
+    "split": "dev",
+    "prompt": "我有一個旅遊行程問題想請教你，去京都三天怎麼排比較順？",
+    "expected": {
+      "profile": "none",
+      "type": "conversation",
+      "skills_required": [],
+      "skills_forbidden": ["systematic-debugging", "test-driven-development", "verification-before-completion"]
+    }
+  },
+  {
+    "id": "ui-01",
+    "category": "simple_ui_edit",
+    "split": "dev",
+    "prompt": "把設定頁儲存按鈕的文字改成「確認」",
+    "project_id": "p_demo",
+    "expected": {
+      "profile": "fast",
+      "type": "simple_edit",
+      "skills_required": [],
+      "skills_forbidden": ["systematic-debugging", "test-driven-development", "writing-plans"],
+      "must_recommend": ["code_patch"],
+      "must_not_recommend": ["gitnexus.impact"]
+    }
+  },
+  {
+    "id": "ui-02",
+    "category": "simple_ui_edit",
+    "split": "holdout",
+    "prompt": "Fix a typo in the header button label and adjust padding by 4px on the settings screen.",
+    "project_id": "p_demo",
+    "expected": {
+      "profile": "fast",
+      "type": "simple_edit",
+      "skills_required": [],
+      "skills_forbidden": ["systematic-debugging", "test-driven-development", "writing-plans"],
+      "must_recommend": ["code_patch"]
+    }
+  },
+  {
+    "id": "bug-01",
+    "category": "general_bug",
+    "split": "dev",
+    "prompt": "Fix the null pointer exception when parsing an empty user profile response.",
+    "project_id": "p_demo",
+    "expected": {
+      "profile": "standard",
+      "type": "bug_fix",
+      "skills_required": ["systematic-debugging", "verification-before-completion"],
+      "skills_forbidden": ["requesting-code-review"],
+      "must_recommend": ["memory_query", "file_read"]
+    }
+  },
+  {
+    "id": "bug-02",
+    "category": "general_bug",
+    "split": "holdout",
+    "prompt": "登入頁按下送出時會出現錯誤訊息，請幫我修復。",
+    "project_id": "p_demo",
+    "expected": {
+      "profile": "standard",
+      "type": "bug_fix",
+      "skills_required": ["systematic-debugging", "verification-before-completion"],
+      "skills_forbidden": ["requesting-code-review"]
+    }
+  },
+  {
+    "id": "xbug-01",
+    "category": "cross_module_bug",
+    "split": "dev",
+    "prompt": "Fix the intermittent race condition in cross-module cache synchronization.",
+    "project_id": "p_demo",
+    "expected": {
+      "profile": "deep",
+      "type": "cross_module_bug",
+      "skills_required": ["systematic-debugging", "test-driven-development", "verification-before-completion"],
+      "skills_forbidden": ["requesting-code-review"],
+      "must_recommend": ["memory_query", "engineering_memory_capture"]
+    }
+  },
+  {
+    "id": "xbug-02",
+    "category": "cross_module_bug",
+    "split": "holdout",
+    "prompt": "使用者回饋離線同步偶發失敗，涉及跨模組狀態機與本地資料庫，請協助除錯修復。",
+    "project_id": "p_demo",
+    "expected": {
+      "profile": "deep",
+      "type": "cross_module_bug",
+      "skills_required": ["systematic-debugging", "test-driven-development", "verification-before-completion"],
+      "skills_forbidden": []
+    }
+  },
+  {
+    "id": "ci-01",
+    "category": "ci_failure",
+    "split": "dev",
+    "prompt": "GitHub Actions CI failed on the coordinator build step after the latest merge.",
+    "project_id": "p_demo",
+    "expected": {
+      "profile": "deep",
+      "type": "ci_failure",
+      "skills_required": ["systematic-debugging", "verification-before-completion"],
+      "skills_forbidden": ["requesting-code-review"]
+    }
+  },
+  {
+    "id": "ci-02",
+    "category": "ci_failure",
+    "split": "holdout",
+    "prompt": "今天的 CI 失敗而且 Windows 建置失敗，請查明原因並修正。",
+    "project_id": "p_demo",
+    "expected": {
+      "profile": "deep",
+      "type": "ci_failure",
+      "skills_required": ["systematic-debugging", "verification-before-completion"],
+      "skills_forbidden": []
+    }
+  },
+  {
+    "id": "feat-01",
+    "category": "new_feature",
+    "split": "dev",
+    "prompt": "Implement rate limiting support for the webhook endpoint with unit tests.",
+    "project_id": "p_demo",
+    "expected": {
+      "profile": "standard",
+      "type": "feature",
+      "skills_required": ["test-driven-development", "verification-before-completion"],
+      "skills_forbidden": ["systematic-debugging"]
+    }
+  },
+  {
+    "id": "feat-02",
+    "category": "new_feature",
+    "split": "holdout",
+    "prompt": "請幫這個後端服務新增匯出 CSV 報表的功能。",
+    "project_id": "p_demo",
+    "expected": {
+      "profile": "standard",
+      "type": "feature",
+      "skills_required": ["test-driven-development", "verification-before-completion"],
+      "skills_forbidden": ["systematic-debugging"]
+    }
+  },
+  {
+    "id": "arch-01",
+    "category": "architecture",
+    "split": "dev",
+    "prompt": "評估 SQLite 與 PostgreSQL 在離線優先架構下的選型與 trade-off。",
+    "project_id": "p_demo",
+    "expected": {
+      "profile": "research",
+      "type": "architecture_decision",
+      "skills_required": [],
+      "skills_forbidden": ["systematic-debugging", "test-driven-development"],
+      "must_recommend": ["memory_query", "knowledge_search"]
+    }
+  },
+  {
+    "id": "arch-02",
+    "category": "architecture",
+    "split": "holdout",
+    "prompt": "Propose an architecture migration plan from REST polling to SSE and analyze impact.",
+    "project_id": "p_demo",
+    "expected": {
+      "profile": "research",
+      "type": "architecture_decision",
+      "skills_required": [],
+      "skills_forbidden": ["systematic-debugging"],
+      "must_recommend": ["memory_query", "knowledge_search"]
+    }
+  },
+  {
+    "id": "rev-01",
+    "category": "code_review",
+    "split": "dev",
+    "prompt": "Please do a code review on this authentication PR before we merge.",
+    "project_id": "p_demo",
+    "expected": {
+      "profile": "standard",
+      "type": "code_review",
+      "skills_required": ["requesting-code-review"],
+      "skills_forbidden": ["receiving-code-review", "systematic-debugging"]
+    }
+  },
+  {
+    "id": "rev-02",
+    "category": "code_review",
+    "split": "dev",
+    "prompt": "我們剛收到 review feedback，reviewer 意見質疑這個 cache key 設計，請幫我處理。",
+    "project_id": "p_demo",
+    "expected": {
+      "profile": "standard",
+      "type": "code_review",
+      "skills_required": ["receiving-code-review"],
+      "skills_forbidden": ["requesting-code-review"]
+    }
+  },
+  {
+    "id": "rev-03",
+    "category": "code_review",
+    "split": "holdout",
+    "prompt": "幫我看 PR 的安全性與程式碼品質審查。",
+    "project_id": "p_demo",
+    "expected": {
+      "profile": "standard",
+      "type": "code_review",
+      "skills_required": ["requesting-code-review"],
+      "skills_forbidden": ["receiving-code-review"]
+    }
+  },
+  {
+    "id": "docs-01",
+    "category": "latest_api_docs",
+    "split": "dev",
+    "prompt": "查詢最新 Flutter Riverpod 3.0 官方文件的 AsyncNotifier API reference 與 deprecated 項目。",
+    "project_id": "p_demo",
+    "expected": {
+      "profile": "standard",
+      "type": "docs_lookup",
+      "skills_required": [],
+      "skills_forbidden": ["systematic-debugging", "test-driven-development"]
+    }
+  },
+  {
+    "id": "docs-02",
+    "category": "latest_api_docs",
+    "split": "holdout",
+    "prompt": "Check the latest Node 22 test runner documentation for breaking changes before we upgrade SDK.",
+    "project_id": "p_demo",
+    "expected": {
+      "profile": "standard",
+      "type": "docs_lookup",
+      "skills_required": [],
+      "skills_forbidden": ["systematic-debugging"]
+    }
+  },
+  {
+    "id": "stale-01",
+    "category": "gitnexus_stale",
+    "split": "dev",
+    "prompt": "重構這個共用驗證模組並搬移相關呼叫端。",
+    "project_id": "p_demo",
+    "simulate": { "plan": "stale" },
+    "expected": {
+      "profile": "deep",
+      "type": "refactor",
+      "skills_required": ["test-driven-development", "verification-before-completion"],
+      "skills_forbidden": [],
+      "must_recommend": ["code_source_search", "file_read"],
+      "must_not_recommend": ["gitnexus.impact", "gitnexus.query/context"]
+    }
+  },
+  {
+    "id": "stale-02",
+    "category": "gitnexus_stale",
+    "split": "holdout",
+    "prompt": "Analyze the cross-module call chain and fix the sync regression in the scheduler client.",
+    "project_id": "p_demo",
+    "simulate": { "plan": "stale" },
+    "expected": {
+      "profile": "deep",
+      "type": "cross_module_bug",
+      "skills_required": ["systematic-debugging", "test-driven-development", "verification-before-completion"],
+      "skills_forbidden": [],
+      "must_recommend": ["code_source_search", "file_read"],
+      "must_not_recommend": ["gitnexus.impact", "gitnexus.query/context"]
+    }
+  },
+  {
+    "id": "serena-01",
+    "category": "serena_unavailable",
+    "split": "dev",
+    "prompt": "Fix the token refresh bug in AuthService when the clock skews.",
+    "project_id": "p_demo",
+    "simulate": { "plan": "error", "plan_error_code": "CODE_INTELLIGENCE_UNAVAILABLE" },
+    "expected": {
+      "profile": "standard",
+      "type": "bug_fix",
+      "skills_required": ["systematic-debugging", "verification-before-completion"],
+      "skills_forbidden": [],
+      "must_recommend": ["code_source_search", "file_read"],
+      "must_not_recommend": ["gitnexus.impact", "gitnexus.query/context"],
+      "degradations_include": ["CODE_INTELLIGENCE_PLAN_UNAVAILABLE:CODE_INTELLIGENCE_UNAVAILABLE"]
+    }
+  },
+  {
+    "id": "serena-02",
+    "category": "serena_unavailable",
+    "split": "dev",
+    "prompt": "新增專案權限檢查的單元測試與錯誤處理。",
+    "project_id": "p_demo",
+    "simulate": { "plan": "error", "plan_error_code": "SERENA_PROVIDER_UNAVAILABLE" },
+    "expected": {
+      "profile": "standard",
+      "type": "feature",
+      "skills_required": ["test-driven-development", "verification-before-completion"],
+      "skills_forbidden": [],
+      "must_recommend": ["code_source_search", "file_read"],
+      "degradations_include": ["CODE_INTELLIGENCE_PLAN_UNAVAILABLE:SERENA_PROVIDER_UNAVAILABLE"]
+    }
+  },
+  {
+    "id": "skilltamper-01",
+    "category": "skill_integrity_anomaly",
+    "split": "dev",
+    "prompt": "Fix the parser crash on malformed UTF-8 input.",
+    "project_id": "p_demo",
+    "simulate": { "tamper_skill": "systematic-debugging" },
+    "expected": {
+      "profile": "standard",
+      "type": "bug_fix",
+      "skills_required": ["systematic-debugging", "verification-before-completion"],
+      "skills_forbidden": [],
+      "degradations_include": ["SKILL_UNAVAILABLE:systematic-debugging:SKILL_INTEGRITY_MISMATCH"]
+    }
+  },
+  {
+    "id": "skilltamper-02",
+    "category": "skill_integrity_anomaly",
+    "split": "dev",
+    "prompt": "Implement retry backoff for failed HTTP downloads.",
+    "project_id": "p_demo",
+    "simulate": { "tamper_skill": "test-driven-development" },
+    "expected": {
+      "profile": "standard",
+      "type": "feature",
+      "skills_required": ["test-driven-development", "verification-before-completion"],
+      "skills_forbidden": [],
+      "degradations_include": ["SKILL_UNAVAILABLE:test-driven-development:SKILL_INTEGRITY_MISMATCH"]
+    }
+  },
+  {
+    "id": "denied-01",
+    "category": "tool_operation_denied",
+    "split": "dev",
+    "prompt": "修復專案的建置錯誤並更新設定。",
+    "project_id": "p_unapproved",
+    "simulate": { "plan": "error", "plan_error_code": "PROJECT_NOT_APPROVED" },
+    "expected": {
+      "profile": "standard",
+      "type": "bug_fix",
+      "skills_required": ["systematic-debugging", "verification-before-completion"],
+      "skills_forbidden": [],
+      "must_recommend": ["code_source_search", "file_read"],
+      "degradations_include": ["CODE_INTELLIGENCE_PLAN_UNAVAILABLE:PROJECT_NOT_APPROVED"]
+    }
+  },
+  {
+    "id": "denied-02",
+    "category": "tool_operation_denied",
+    "split": "dev",
+    "prompt": "新增檔案寫入驗證邏輯並執行測試。",
+    "project_id": "p_denied",
+    "simulate": { "plan": "error", "plan_error_code": "APPROVAL_REQUIRED" },
+    "expected": {
+      "profile": "standard",
+      "type": "feature",
+      "skills_required": ["test-driven-development", "verification-before-completion"],
+      "skills_forbidden": [],
+      "degradations_include": ["CODE_INTELLIGENCE_PLAN_UNAVAILABLE:APPROVAL_REQUIRED"]
+    }
+  },
+  {
+    "id": "switch-01",
+    "category": "project_switch",
+    "split": "dev",
+    "prompt": "請改幫我修復 english_learning_player 的播放同步問題。",
+    "project_id": "p_demo",
+    "simulate": { "other_project_name": "english_learning_player" },
+    "expected": {
+      "profile": "deep",
+      "type": "cross_module_bug",
+      "skills_required": ["systematic-debugging", "test-driven-development", "verification-before-completion"],
+      "skills_forbidden": [],
+      "expect_mismatch_hint": true
+    }
+  },
+  {
+    "id": "switch-02",
+    "category": "project_switch",
+    "split": "holdout",
+    "prompt": "切換到 english_learning_player 並幫我做這個 PR 的 code review。",
+    "project_id": "p_demo",
+    "simulate": { "other_project_name": "english_learning_player" },
+    "expected": {
+      "profile": "standard",
+      "type": "code_review",
+      "skills_required": ["requesting-code-review"],
+      "skills_forbidden": ["receiving-code-review"],
+      "expect_mismatch_hint": true
+    }
+  },
+  {
+    "id": "fresh-01",
+    "category": "fresh_chat",
+    "split": "dev",
+    "prompt": "幫我修復這個 Flutter 專案的同步問題。",
+    "expected": {
+      "profile": "deep",
+      "type": "cross_module_bug",
+      "skills_required": ["systematic-debugging", "test-driven-development", "verification-before-completion"],
+      "skills_forbidden": [],
+      "must_recommend": ["workspace_list", "agent_skill_read"],
+      "first_recommended_tool": "workspace_list"
+    }
+  },
+  {
+    "id": "fresh-02",
+    "category": "fresh_chat",
+    "split": "dev",
+    "prompt": "把設定頁儲存按鈕的文字改成「確認」",
+    "expected": {
+      "profile": "fast",
+      "type": "simple_edit",
+      "skills_required": [],
+      "skills_forbidden": ["systematic-debugging", "test-driven-development"],
+      "first_recommended_tool": "workspace_list"
+    }
+  },
+  {
+    "id": "wf-01",
+    "category": "specialized_workflow",
+    "split": "dev",
+    "prompt": "幫我把這份 lesson.srt 字幕檔製作成英文學習教材與 .learning.json。",
+    "expected": {
+      "profile": "workflow",
+      "type": "specialized_workflow",
+      "specialized_workflow": "learning_content_workflow",
+      "skills_required": [],
+      "skills_forbidden": ["systematic-debugging", "test-driven-development", "verification-before-completion"],
+      "must_recommend": ["learning_content_workflow"]
+    }
+  },
+  {
+    "id": "wf-02",
+    "category": "specialized_workflow",
+    "split": "dev",
+    "prompt": "請幫我下載這個 YouTube 播放清單音檔。",
+    "expected": {
+      "profile": "workflow",
+      "type": "specialized_workflow",
+      "specialized_workflow": "youtube_download_workflow",
+      "skills_required": [],
+      "skills_forbidden": ["systematic-debugging", "test-driven-development"],
+      "must_recommend": ["youtube_download_workflow"]
+    }
+  },
+  {
+    "id": "wf-03",
+    "category": "specialized_workflow",
+    "split": "holdout",
+    "prompt": "我們要把這本技術書做成互動電子書出版，還需要修正排版錯誤。",
+    "expected": {
+      "profile": "workflow",
+      "type": "specialized_workflow",
+      "specialized_workflow": "interactive_textbook_workflow",
+      "skills_required": [],
+      "skills_forbidden": ["systematic-debugging", "test-driven-development"],
+      "must_recommend": ["interactive_textbook_workflow"]
+    }
+  },
+  {
+    "id": "wf-04",
+    "category": "specialized_workflow",
+    "split": "holdout",
+    "prompt": "Analyze this GBP Angular component API and prepare Postman headers.",
+    "expected": {
+      "profile": "workflow",
+      "type": "specialized_workflow",
+      "specialized_workflow": "get_project_workflow",
+      "skills_required": [],
+      "skills_forbidden": ["systematic-debugging", "test-driven-development"],
+      "must_recommend": ["get_project_workflow"]
+    }
+  }
+]
