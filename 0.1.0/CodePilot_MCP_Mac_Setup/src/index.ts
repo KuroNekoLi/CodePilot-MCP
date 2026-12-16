@@ -2,6 +2,7 @@ import { registerYoutubeDownloadWorkflow } from "./workflows/youtube-download.js
 import { registerLearningContentWorkflow } from "./workflows/learning-content.js";
 import { registerInteractiveTextbookWorkflow } from "./workflows/interactive-textbook.js";
 import { registerBbcPipeline } from "./workflows/bbc-pipeline.js";
+import { registerOriginalContent } from "./workflows/original-content-mcp.js";
 import {findReferenceLeads} from "./adapters/reference-leads.js";
 import {findLocalSyntaxSymbol} from "./adapters/local-symbol.js";
 import { registerCodeIntelligenceTools } from "./memory/code-intelligence-tools.js";
@@ -104,6 +105,7 @@ export function createServer(): McpServer {
   registerYoutubeDownloadWorkflow(server);
   registerInteractiveTextbookWorkflow(server);
   registerBbcPipeline(server);
+  registerOriginalContent(server);
   registerEngineeringMemoryTools(server);
   registerSharedMemoryTools(server);
   const openAIExtensions = new OpenAIExtensions(server);

@@ -31,6 +31,10 @@ export function initOriginalBudget(db:Database.Database){
   settled_cents INTEGER, settlement TEXT CHECK(settlement IN ('USAGE','ADMIN_RECONCILED')),
   capture_json TEXT,evidence TEXT,created_at_ms INTEGER NOT NULL,updated_at_ms INTEGER NOT NULL
  ) STRICT;
+ CREATE TABLE IF NOT EXISTS coordinator_original_text_grants(
+  job_id TEXT PRIMARY KEY REFERENCES coordinator_jobs(job_id), month TEXT NOT NULL,
+  allocated_cents INTEGER NOT NULL CHECK(allocated_cents>0), created_at_ms INTEGER NOT NULL
+ ) STRICT;
  CREATE TABLE IF NOT EXISTS coordinator_original_budget_audit(
   id INTEGER PRIMARY KEY,kind TEXT NOT NULL,detail_json TEXT NOT NULL,created_at_ms INTEGER NOT NULL
  ) STRICT;`);
@@ -50,8 +54,9 @@ function policy(db:Database.Database):Policy{
 export function originalBudgetStatus(db:Database.Database,now=Date.now()){
  const p=policy(db),month=budgetMonth(now);
  const totals=db.prepare("SELECT COALESCE(SUM(CASE WHEN month=? THEN COALESCE(settled_cents,0) ELSE 0 END),0) AS settledCents,COALESCE(SUM(CASE WHEN settled_cents IS NULL THEN reserved_cents ELSE 0 END),0) AS reservedCents,COALESCE(SUM(CASE WHEN settled_cents IS NULL AND month<>? THEN reserved_cents ELSE 0 END),0) AS carriedReserveCents,COALESCE(SUM(CASE WHEN settled_cents IS NULL THEN 1 ELSE 0 END),0) AS unresolvedCount FROM coordinator_original_budget_ledger").get(month,month) as {settledCents:number;reservedCents:number;carriedReserveCents:number;unresolvedCount:number};
- const availableCents=Math.max(0,p.monthlyLimitCents-totals.settledCents-totals.reservedCents),nextReservationCents=reserveCostCents(p.fxMilli);
- return {...p,currency:"TWD",timeZone:"Asia/Taipei",month,model:TTS_MODEL,rateUsdPerMillion:{input:1,output:18},...totals,availableCents,nextReservationCents,canGenerate:p.monthlyLimitCents>0&&availableCents>=nextReservationCents};
+ const textAllocatedCents=(db.prepare("SELECT COALESCE(SUM(allocated_cents),0) AS n FROM coordinator_original_text_grants WHERE month=?").get(month) as {n:number}).n;
+ const availableCents=Math.max(0,p.monthlyLimitCents-totals.settledCents-totals.reservedCents-textAllocatedCents),nextReservationCents=reserveCostCents(p.fxMilli);
+ return {...p,currency:"TWD",timeZone:"Asia/Taipei",month,model:TTS_MODEL,rateUsdPerMillion:{input:1,output:18},...totals,textAllocatedCents,availableCents,nextReservationCents,canGenerate:p.monthlyLimitCents>0&&availableCents>=nextReservationCents};
 }
 export function updateOriginalBudget(db:Database.Database,input:unknown,now=Date.now()){
  const r=budgetUpdateSchema.parse(input);
@@ -92,4 +97,15 @@ export function reconcileOriginalBudget(db:Database.Database,jobId:string,input:
 }
 export function originalBudgetEntries(db:Database.Database){
  return db.prepare("SELECT b.job_id,b.month,b.reserved_cents,b.settled_cents,b.settlement,b.evidence,b.created_at_ms,b.updated_at_ms,g.state AS generation_state FROM coordinator_original_budget_ledger b JOIN coordinator_original_generation g USING(job_id) ORDER BY b.created_at_ms DESC LIMIT 200").all();
+}
+
+// Conservative configured allocation, not a provider billing receipt. Never auto-regrant.
+export function reserveOriginalTextBudget(db:Database.Database,jobId:string,cents:number,now:number){
+ if(!Number.isSafeInteger(cents)||cents<=0||cents>100000000)throw Error("ORIGINAL_TEXT_BUDGET_NOT_CONFIGURED");
+ if(db.prepare("SELECT 1 FROM coordinator_original_text_grants WHERE job_id=?").get(jobId))
+   throw Error("ORIGINAL_TEXT_RECONCILE_REQUIRED");
+ const b=originalBudgetStatus(db,now);
+ if(b.availableCents<cents+b.nextReservationCents)throw Error("ORIGINAL_BUDGET_EXHAUSTED");
+ db.prepare("INSERT INTO coordinator_original_text_grants VALUES(?,?,?,?)").run(jobId,b.month,cents,now);
+ return {granted:true,allocatedCents:cents,month:b.month};
 }

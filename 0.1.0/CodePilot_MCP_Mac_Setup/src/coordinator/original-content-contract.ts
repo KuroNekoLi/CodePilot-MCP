@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 export const TTS_MODEL="gemini-3.8-flash-tts";
 const hash=z.string().regex(/^[a-f0-9]{64}$/);
 const short=z.string().trim().min(1).max(500);
-const source=z.object({url:z.url().refine(u=>new URL(u).protocol==="https:"&&!new URL(u).username&&!new URL(u).password),publisher:short,publishedAt:z.iso.datetime({offset:true}),evidence: z.string().trim().min(1).max(2000)}).strict();
+const source=z.object({url:z.url().refine(u=>new URL(u).protocol==="https:"&&!new URL(u).username&&!new URL(u).password),publisher:short,publishedAt:z.iso.datetime({offset:true}).optional(),retrievedAt:z.iso.datetime({offset:true}).optional(),evidence: z.string().trim().min(1).max(2000)}).strict().refine(s=>s.publishedAt!==undefined||s.retrievedAt!==undefined);
 export const topicSchema=z.object({topicId:z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/),title:short,sources:z.array(source).min(1).max(8),facts:z.array(z.object({id:short,text:short,sourceUrls:z.array(z.string()).min(1).max(8)}).strict()).min(1).max(20)}).strict().superRefine((t,ctx)=>{
  const urls=new Set(t.sources.map(s=>s.url));const ids=new Set(t.facts.map(f=>f.id));
  if(ids.size!==t.facts.length||t.facts.some(f=>f.sourceUrls.some(u=>!urls.has(u))))ctx.addIssue({code:"custom",message:"ORIGINAL_FACT_REFERENCE_INVALID"});
