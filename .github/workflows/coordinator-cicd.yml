@@ -35,16 +35,48 @@ jobs:
       decision: ${{ steps.plan.outputs.decision }}
       reason: ${{ steps.plan.outputs.reason }}
       fingerprint: ${{ steps.plan.outputs.fingerprint }}
+      independent_eligible: ${{ steps.service-verification.outputs.independent_eligible }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
+          fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: '22'
           cache: npm
           cache-dependency-path: 0.1.0/CodePilot_MCP_Mac_Setup/package-lock.json
+      - name: Record V4 shadow impact plan
+        env:
+          BASE_SHA: ${{ github.event.before || github.event.pull_request.base.sha }}
+          CI_IMPACT_RECEIPT: ${{ runner.temp }}/ci-impact-plan.json
+        run: |
+          node --test scripts/ci-impact-plan.test.mjs
+          node scripts/ci-impact-plan.mjs "$BASE_SHA" "$GITHUB_SHA"
+      - name: Preserve V4 advisory decision
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ci-impact-plan-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/ci-impact-plan.json
+          if-no-files-found: error
+      - name: Decide equivalent service source verification
+        id: service-verification
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COORDINATOR_BUILD_EPOCH: ${{ vars.COORDINATOR_BUILD_EPOCH }}
+          PUBLISHER_BUILD_EPOCH: ${{ vars.PUBLISHER_BUILD_EPOCH }}
+          SERVICE_VERIFICATION_RECEIPT: ${{ runner.temp }}/service-verification.json
+        run: |
+          node --test scripts/ci-service-verification.test.mjs scripts/runtime-service-readback.test.mjs scripts/github-workflow-simplification.test.mjs
+          node scripts/ci-service-verification.mjs
+      - name: Preserve service verification evidence
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: service-verification-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/service-verification.json
+          if-no-files-found: error
       - name: Verify Coordinator source and regression tests
+        if: steps.service-verification.outputs.mode != 'reuse'
         run: |
           set -euo pipefail
           npm ci
@@ -68,6 +100,7 @@ jobs:
           python3 -B scripts/test_projection_owner_activation.py
           python3 -B scripts/test_owner_production_activation.py
           bash scripts/deploy-coordinator-ci-command.test.sh
+          python3 -B scripts/test_runtime_service_readback.py
           bash -n scripts/configure-coordinator-ghcr-auth.sh
           bash -n scripts/coordinator-deployment-state.sh
           bash scripts/coordinator-deployment-state.test.sh
@@ -158,6 +191,10 @@ jobs:
           npm run build
           npm run test:launcher
           node --test scripts/runtime-auto-update.test.mjs scripts/maintenance-supervisor.test.mjs scripts/maintenance-recovery.test.mjs scripts/maintenance-failure-injection.test.mjs
+      - name: Verify Agent Intelligence and Code Intelligence
+        run: |
+          node scripts/vendor-superpowers.mjs --check
+          node --test --test-concurrency=1 dist/agent-intelligence/agent-intelligence.test.js dist/agent-intelligence/protocol.test.js dist/git/ci-commit-metadata.test.js scripts/gitnexus-local.test.mjs
       - name: Verify Git operations in isolated synthetic repositories
         shell: bash
         run: |
@@ -197,9 +234,60 @@ jobs:
           path: ${{ runner.temp }}/runtime-verification-evidence.json
           if-no-files-found: error
 
-  publisher:
+  runtime-service-readback:
     needs: [verify, runtime-verification-gate]
-    if: ${{ !cancelled() && needs.verify.result == 'success' && ((github.event_name == 'pull_request' && needs.runtime-verification-gate.result == 'skipped') || (github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/fix/elp-content-vnext') && needs.runtime-verification-gate.result == 'success')) }}
+    if: ${{ !cancelled() && needs.verify.result == 'success' && needs.runtime-verification-gate.result == 'success' && github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.verify.outputs.independent_eligible == 'true' && vars.CODEPILOT_RUNTIME_INDEPENDENT_RELEASE_ENABLED == 'true' && vars.CODEPILOT_RUNTIME_AUTO_UPDATE_ENABLED == 'true' && vars.COORDINATOR_MAINTENANCE_V2_CUTOVER_COMPLETE == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    environment: coordinator-production
+    concurrency:
+      group: coordinator-production-deployment
+      cancel-in-progress: false
+    permissions:
+      contents: read
+    outputs:
+      verified: ${{ steps.readback.outputs.verified }}
+      observed_at_ms: ${{ steps.readback.outputs.observed_at_ms }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '22'
+      - name: Read back unchanged live production services
+        id: readback
+        env:
+          DEPLOY_HOST: ${{ vars.COORDINATOR_DEPLOY_HOST }}
+          DEPLOY_KEY: ${{ secrets.COORDINATOR_DEPLOY_SSH_KEY }}
+          KNOWN_HOSTS: ${{ secrets.COORDINATOR_DEPLOY_KNOWN_HOSTS }}
+          COORDINATOR_BUILD_EPOCH: ${{ vars.COORDINATOR_BUILD_EPOCH }}
+          PUBLISHER_BUILD_EPOCH: ${{ vars.PUBLISHER_BUILD_EPOCH }}
+          RUNTIME_SERVICE_RECEIPT: ${{ runner.temp }}/runtime-service-readback.json
+        run: |
+          set -euo pipefail
+          git fetch origin main
+          [[ "$(git rev-parse origin/main)" == "$GITHUB_SHA" ]] || { echo 'Obsolete readback skipped.'; exit 0; }
+          [[ -n "$DEPLOY_KEY" && -n "$KNOWN_HOSTS" && -n "$DEPLOY_HOST" ]] || { echo 'Owner-provisioned readback identity is unavailable.' >&2; exit 1; }
+          umask 077
+          identity="$(mktemp "$RUNNER_TEMP/runtime-readback-key.XXXXXXXX")"
+          trap 'rm -f "$identity"' EXIT
+          printf '%s\n' "$DEPLOY_KEY" > "$identity"
+          mkdir -p "$HOME/.ssh"
+          printf '%s\n' "$KNOWN_HOSTS" > "$HOME/.ssh/known_hosts"
+          unset DEPLOY_KEY KNOWN_HOSTS
+          node scripts/runtime-service-readback.mjs "$identity"
+      - name: Preserve live readback receipt
+        if: steps.readback.outputs.verified == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: runtime-service-readback-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/runtime-service-readback.json
+          if-no-files-found: error
+
+  publisher:
+    needs: [verify, runtime-verification-gate, runtime-service-readback]
+    if: ${{ !cancelled() && needs.verify.result == 'success' && needs.runtime-service-readback.result == 'skipped' && ((github.event_name == 'pull_request' && needs.runtime-verification-gate.result == 'skipped') || (github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/fix/elp-content-vnext') && needs.runtime-verification-gate.result == 'success')) }}
     uses: ./.github/workflows/publisher-cicd.yml
     with:
       skip_shared_verification: true
@@ -208,8 +296,8 @@ jobs:
       packages: write
 
   publish:
-    needs: [verify, runtime-verification-gate]
-    if: ${{ !cancelled() && needs.verify.result == 'success' && needs.runtime-verification-gate.result == 'success' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/feat/maintenance-v2-release-candidate' || github.ref == 'refs/heads/fix/elp-content-vnext') && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && needs.verify.outputs.decision != 'skip' }}
+    needs: [verify, runtime-verification-gate, runtime-service-readback]
+    if: ${{ !cancelled() && needs.verify.result == 'success' && needs.runtime-verification-gate.result == 'success' && needs.runtime-service-readback.result == 'skipped' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/feat/maintenance-v2-release-candidate' || github.ref == 'refs/heads/fix/elp-content-vnext') && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && needs.verify.outputs.decision != 'skip' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     permissions:
@@ -314,8 +402,8 @@ jobs:
 
 
   approve-runtime:
-    needs: [verify, publish, deploy]
-    if: ${{ !cancelled() && needs.verify.result == 'success' && needs.publish.result == 'success' && needs.deploy.result == 'success' && github.ref == 'refs/heads/main' && needs.deploy.outputs.verified == 'true' && vars.CODEPILOT_RUNTIME_AUTO_UPDATE_ENABLED == 'true' }}
+    needs: [verify, runtime-verification-gate, runtime-service-readback, publish, deploy]
+    if: ${{ !cancelled() && needs.verify.result == 'success' && needs.runtime-verification-gate.result == 'success' && github.ref == 'refs/heads/main' && vars.CODEPILOT_RUNTIME_AUTO_UPDATE_ENABLED == 'true' && ((needs.runtime-service-readback.result == 'skipped' && needs.publish.result == 'success' && needs.deploy.result == 'success' && needs.deploy.outputs.verified == 'true') || (github.event_name == 'push' && needs.runtime-service-readback.result == 'success' && needs.runtime-service-readback.outputs.verified == 'true' && needs.publish.result == 'skipped' && needs.deploy.result == 'skipped')) }}
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -324,8 +412,14 @@ jobs:
         with:
           fetch-depth: 0
       - name: Advance verified runtime approval ref (never force)
+        env:
+          LIVE_READBACK_VERIFIED: ${{ needs.runtime-service-readback.outputs.verified }}
+          LIVE_READBACK_AT: ${{ needs.runtime-service-readback.outputs.observed_at_ms }}
         run: |
           set -euo pipefail
           git fetch origin main
           [[ "$(git rev-parse origin/main)" == "$GITHUB_SHA" ]] || { echo 'Obsolete approval skipped.'; exit 0; }
+          if [[ "$LIVE_READBACK_VERIFIED" == true ]]; then
+            node -e 'const t=Number(process.env.LIVE_READBACK_AT);if(!Number.isSafeInteger(t)||Math.abs(Date.now()-t)>120000)throw Error("RUNTIME_READBACK_EXPIRED")'
+          fi
           git push origin "$GITHUB_SHA:refs/heads/runtime-approved-v2"

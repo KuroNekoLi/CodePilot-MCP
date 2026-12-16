@@ -1,0 +1,22 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {decide,verifiedSourceJob,sameServiceInputs,reviewedRuntimePaths} from './ci-service-verification.mjs';
+const prefix='0.1.0/CodePilot_MCP_Mac_Setup/';
+test('only audited runtime paths may reuse service verification',()=>{assert.equal(reviewedRuntimePaths([prefix+'src/agent-intelligence/routing.ts']),true);for(const path of ['src/agent-intelligence/new.ts','package.json','src/coordinator/server.ts','src/memory/code-intelligence-route.ts'])assert.equal(reviewedRuntimePaths([prefix+path]),false);assert.equal(reviewedRuntimePaths([]),false);});
+const now=Date.parse('2026-12-16T06:00:00Z'),at=new Date(now-1000).toISOString(),repository='KuroNekoLi/CodePilot-MCP',head='b'.repeat(40),source='a'.repeat(40);
+const run={id:3,run_attempt:1,event:'push',head_branch:'main',status:'completed',conclusion:'success',path:'.github/workflows/coordinator-cicd.yml',head_repository:{full_name:repository},repository:{full_name:repository},head_sha:source,updated_at:at};
+const job={id:4,name:'verify',run_id:3,head_sha:source,status:'completed',conclusion:'success',completed_at:at,steps:[{name:'Verify Coordinator source and regression tests',status:'completed',conclusion:'success'}]};
+const options={head,event:'push',repository,now,equivalent:()=>true,query:e=>e.includes('/jobs?')?{jobs:[job]}:{workflow_runs:[run]}};
+test('reuse only executed trusted main source suite',()=>{const r=decide(options);assert.equal(r.mode,'reuse');assert.equal(r.sourceCommit,source);assert.equal(r.jobId,4)});
+test('independent release additionally requires executed Publisher-specific verification',()=>{
+ const pub={...job,id:5,name:'publisher / verify',steps:[{name:'Verify Publisher-specific contract',status:'completed',conclusion:'success'}]};
+ const runWith=j=>decide({...options,query:e=>e.includes('/jobs?')?{jobs:[job,j]}:{workflow_runs:[run]}});
+ assert.equal(runWith(pub).independentEligible,true);
+ assert.equal(runWith({...pub,steps:[{...pub.steps[0],conclusion:'skipped'}]}).independentEligible,false);
+ assert.equal(decide(options).independentEligible,false);
+});
+test('never reuse a skipped source suite (no chains)',()=>assert.equal(decide({...options,query:e=>e.includes('/jobs?')?{jobs:[{...job,steps:[{...job.steps[0],conclusion:'skipped'}]}]}:{workflow_runs:[run]}}).mode,'fresh'));
+test('non-equivalent and unavailable evidence run fresh',()=>{for(const x of [{equivalent:()=>false},{query:()=>{throw Error('offline')}}])assert.equal(decide({...options,...x}).mode,'fresh')});
+test('weekly manual and foreign repository run fresh',()=>{for(const x of [{event:'schedule'},{event:'workflow_dispatch'},{repository:'other/repo'}])assert.equal(decide({...options,...x}).mode,'fresh')});
+test('invalid or stale source jobs rejected',()=>{for(const x of [{head_sha:head},{run_id:9},{conclusion:'failure'},{completed_at:'2026-12-01T00:00:00Z'},{steps:[]}])assert.equal(verifiedSourceJob({...job,...x},run,now),false)});
+test('invalid or identical git refs cannot authorize reuse',()=>{assert.equal(sameServiceInputs({base:'main',head}),false);assert.equal(sameServiceInputs({base:head,head}),false)});

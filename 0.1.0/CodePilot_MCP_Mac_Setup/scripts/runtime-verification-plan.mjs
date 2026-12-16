@@ -74,7 +74,7 @@ export function validRun(run,repository,now){
     sha.test(run.head_sha??"")&&Number.isSafeInteger(run.id)&&run.id>0&&Number.isSafeInteger(run.run_attempt)&&run.run_attempt>0&&
     Number.isFinite(Date.parse(run.updated_at))&&now-Date.parse(run.updated_at)>=0&&now-Date.parse(run.updated_at)<=maxAgeMs;
 }
-const requiredSteps=["Verify native runtime build, launcher and automatic-update contract","Verify Git operations in isolated synthetic repositories","Verify governance, authentication and secret review"];
+const requiredSteps=["Verify native runtime build, launcher and automatic-update contract","Verify Agent Intelligence and Code Intelligence","Verify Git operations in isolated synthetic repositories","Verify governance, authentication and secret review"];
 export function validJob(job,run,platform,now){
   const finished=Date.parse(job?.completed_at);
   return job?.name==="verify-runtime ("+platform+")"&&job.status==="completed"&&job.conclusion==="success"&&

@@ -13,10 +13,13 @@ ghcr_login_source="$script_dir/configure-coordinator-ghcr-auth.sh"
 state_source="$script_dir/coordinator-deployment-state.sh"
 publisher_deploy_source="$script_dir/deploy-publisher-production.sh"
 publisher_supervisor_source="$script_dir/publisher-deployment-v2.py"
+runtime_readback_source="$script_dir/runtime-service-readback.py"
+[[ -f "$runtime_readback_source" ]] || { echo "Runtime readback helper is missing." >&2; exit 1; }
 [[ -f "$deploy_source" && -f "$command_source" && -f "$ghcr_login_source" && -f "$state_source" && -f "$publisher_deploy_source" && -f "$publisher_supervisor_source" ]] || { echo "Deployment scripts are missing." >&2; exit 1; }
 
 install -d -o root -g root -m 0755 /usr/local/libexec
 install -o root -g root -m 0644 "$state_source" /usr/local/libexec/codepilot-coordinator-deployment-state.sh
+install -o root -g root -m 0755 "$runtime_readback_source" /usr/local/sbin/codepilot-runtime-service-readback
 install -o root -g root -m 0755 "$command_source" /usr/local/sbin/codepilot-coordinator-ci-command
 install -o root -g root -m 0755 "$ghcr_login_source" /usr/local/sbin/codepilot-coordinator-ghcr-login
 install -o root -g root -m 0644 "$script_dir/coordinator-image-retention.py" /usr/local/libexec/codepilot-coordinator-image-retention.py
@@ -40,7 +43,7 @@ if ! grep -Fq -- "$key_body" "$authorized_keys"; then
 fi
 
 sudoers=/etc/sudoers.d/codepilot-coordinator-deploy
-printf 'codepilot-deploy ALL=(root) NOPASSWD: /usr/local/sbin/codepilot-coordinator-deploy *\ncodepilot-deploy ALL=(root) NOPASSWD: /usr/local/sbin/codepilot-publisher-deploy *\ncodepilot-deploy ALL=(root) NOPASSWD: /usr/local/sbin/codepilot-coordinator-ghcr-login ""\n' > "$sudoers"
+printf 'codepilot-deploy ALL=(root) NOPASSWD: /usr/local/sbin/codepilot-coordinator-deploy *\ncodepilot-deploy ALL=(root) NOPASSWD: /usr/local/sbin/codepilot-publisher-deploy *\ncodepilot-deploy ALL=(root) NOPASSWD: /usr/local/sbin/codepilot-coordinator-ghcr-login ""\ncodepilot-deploy ALL=(root) NOPASSWD: /usr/local/sbin/codepilot-runtime-service-readback *\n' > "$sudoers"
 chmod 0440 "$sudoers"
 visudo -cf "$sudoers" >/dev/null
 echo "Installed isolated CI deployment identity and fixed deployment entrypoint."

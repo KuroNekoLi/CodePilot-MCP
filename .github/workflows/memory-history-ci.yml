@@ -4,12 +4,20 @@ on:
     paths:
       - '0.1.0/CodePilot_MCP_Mac_Setup/scripts/memory-history-*.mjs'
       - '0.1.0/CodePilot_MCP_Mac_Setup/package.json'
+      - '0.1.0/CodePilot_MCP_Mac_Setup/package-lock.json'
+      - '0.1.0/CodePilot_MCP_Mac_Setup/src/memory/shared/**'
+      - '0.1.0/CodePilot_MCP_Mac_Setup/src/index.ts'
+      - '.github/workflows/memory-v3-ci.yml'
       - '.github/workflows/memory-history-ci.yml'
   push:
     branches: [main]
     paths:
       - '0.1.0/CodePilot_MCP_Mac_Setup/scripts/memory-history-*.mjs'
       - '0.1.0/CodePilot_MCP_Mac_Setup/package.json'
+      - '0.1.0/CodePilot_MCP_Mac_Setup/package-lock.json'
+      - '0.1.0/CodePilot_MCP_Mac_Setup/src/memory/shared/**'
+      - '0.1.0/CodePilot_MCP_Mac_Setup/src/index.ts'
+      - '.github/workflows/memory-v3-ci.yml'
       - '.github/workflows/memory-history-ci.yml'
   workflow_dispatch:
 permissions:
