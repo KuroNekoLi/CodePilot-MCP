@@ -1,21 +1,24 @@
-# CI/CD V4 — initial integration candidate
-Baseline: 77590a99cbdbbdceacce6c5cc2a6fde8713ede20.
+# CI/CD V4 — intelligent impact routing and independent release
 
-The V4 shadow impact plan executes before npm installation and records a JSON receipt. It is advisory only: it must not authorize a skipped required check or a deployment. Full immutable commit SHAs are required; malformed, missing, non-ancestor and unknown inputs conservatively select all domains. CI-Scope and CI-Level trailers may widen, never narrow, the recommendation. No LLM call is required. Example:
+The V4 planner uses immutable Git diffs and advisory CI-Scope / CI-Level trailers. Unknown paths, changed service inputs, explicit full/integration/release trailers, manual and weekly runs retain conservative verification. No LLM call or user-provided tag is required. CodePilot adds trailers for its own repository to staged commits when absent. Other repositories are unchanged.
 
-    fix(agent): 改善任務分類
+The delegated Publisher job reuses seven identical Coordinator test invocations and fixtures. Its standalone run retains them. Memory History retains its named workflow, with macOS/Linux duplicate tests removed from overlapping automatic Memory V3 runs; Windows 2022 and manual coverage remain.
 
-    CI-Scope: agent-intelligence, mcp-runtime
-    CI-Level: targeted
+## Independent release
 
-The delegated Publisher job reuses seven Coordinator test invocations/fixtures already required by its successful same-commit caller on Ubuntu 24.04. Standalone/manual Publisher retains these fixtures and explicit FFmpeg paths. Publisher-specific compilation and image, activation and deployment checks remain. Fresh runtime verification includes Intelligence tests, pinned skill integrity and GitNexus synthetic fixtures; evidence reuse requires the new step.
+A main push can use the independent lane only when:
+- all changed paths are explicitly reviewed (README, selected GitNexus paths, seven existing Agent Intelligence source/test files), and both service build fingerprints match a trusted ancestor;
+- both Coordinator and Publisher source suites actually ran successfully on that ancestor within 72 hours (no chained reuse);
+- the current Mac and Windows Runtime verification gate passes;
+- the existing production environment authorizes a fixed, read-only SSH command that verifies live immutable image identities, fingerprints, Compose configuration, readiness, Maintenance V2 admission and recovery state;
+- the existing auto-update and cutover flags and the new CODEPILOT_RUNTIME_INDEPENDENT_RELEASE_ENABLED repository variable are true.
 
-## Active routing and commit metadata
+On success, no Coordinator/Publisher image publication or host deployment is requested; the existing runtime-approved-v2 ref advances without force, only for the current main and a fresh (120 seconds) readback. With the new variable absent or false, the legacy deployment path remains available. A failed attempted readback blocks release, rather than silently granting approval. Unknown changes retain full verification.
 
-The service verification step may reuse a fresh (72-hour maximum) successful main-push Coordinator source/regression job only when the historical job actually executed that exact suite, its commit is an ancestor, all net changes are explicitly reviewed non-service paths, CI trailers do not widen service scope, and both Coordinator and Publisher build fingerprints match. No reuse chains, no manual or weekly skips. Missing evidence falls back to the full source suite. The deployment planner, native platform gate and release approval remain unchanged. The Publisher-specific suite and image/deployment steps still run.
+## Owner provisioning (one-time)
 
-The CodePilot Git commit tool adds advisory trailers to direct and preview commits for the exact CodePilot origin when absent, based on staged paths. Existing user-provided trailers are preserved; unknown paths widen to full. The CI planner does not trust trailers to narrow scope. Other repositories remain unchanged.
+For an existing authorized CI identity, use the owner-native install-runtime-service-readback.sh upgrade from the reviewed release. It verifies the existing dispatcher version, retains the authorized keys and existing sudoers policy, installs a fixed read-only helper and a dedicated command rule, and does not change containers or credentials. Fresh installs include the helper through the existing install-coordinator-ci-deployment-identity.sh. Do not enable the new repository variable before the live owner-provisioned command has been verified. A host mismatch or unavailable authorization must not be worked around.
 
-The two Memory workflows retain their names and job identities. History coverage moves to the dedicated workflow for overlapping macOS/Linux automatic runs; Windows 2022 stays in Memory V3 because the standalone workflow uses Windows latest. Manual Memory V3 still runs its full history suite. Package lock changes now trigger both.
+## Acceptance
 
-Outstanding: independent Runtime approval with service compatibility and live state evidence, expansion of reviewed transitive dependency coverage, obsolete validation cancellation and a full CI benchmark. No existing production deployment gates, protected environments, immutable image checks or rollback contracts are removed. Verify branch protection before altering required checks. This candidate does not yet decouple release or change deployment decisions.
+Run the V4 planner, service evidence, workflow contract, native runtime, readback receipt, Python and SSH boundary suites. Replay an actual narrow main push and confirm runtime approval advances while Coordinator/Publisher release/deployment jobs are skipped and no containers change. Record GitHub Actions wall time and runner minutes separately. A normal full release and a failed readback must preserve the existing gates. Do not claim production cutover based on local tests alone.

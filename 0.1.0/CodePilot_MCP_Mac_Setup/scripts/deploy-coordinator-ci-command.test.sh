@@ -35,4 +35,11 @@ fi
 if SSH_ORIGINAL_COMMAND="deploy $valid_commit $valid_image $valid_commit $valid_fingerprint; id" bash "$root/codepilot-coordinator-ci-command.sh" >/dev/null 2>&1; then
   echo "Command injection unexpectedly accepted" >&2; exit 1
 fi
+SSH_ORIGINAL_COMMAND="runtime-readback $valid_commit $valid_fingerprint $valid_fingerprint" bash "$root/codepilot-coordinator-ci-command.sh"
+grep -Fx -- "-n /usr/local/sbin/codepilot-runtime-service-readback $valid_commit $valid_fingerprint $valid_fingerprint" "$CAPTURE_ARGS" >/dev/null
+for invalid in "runtime-readback" "runtime-readback $valid_commit $valid_fingerprint $valid_fingerprint extra" "runtime-readback $valid_commit bad $valid_fingerprint" "runtime-readback $valid_commit $valid_fingerprint $valid_fingerprint; id"; do
+  if SSH_ORIGINAL_COMMAND="$invalid" bash "$root/codepilot-coordinator-ci-command.sh" >/dev/null 2>&1; then
+    echo "Invalid Runtime readback command unexpectedly accepted" >&2; exit 1
+  fi
+done
 echo "CI SSH command boundary checks passed."

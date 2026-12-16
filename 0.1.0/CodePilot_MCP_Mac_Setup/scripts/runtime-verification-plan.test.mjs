@@ -24,7 +24,7 @@ test("runtime contract keeps exact steps and normalizes only known matrix wiring
 
 test("production jobs explicitly handle a skipped native matrix without bypassing verification",()=>{
   const source=readFileSync(new URL("../../../.github/workflows/coordinator-cicd.yml",import.meta.url),"utf8");
-  for(const [job,dependencies] of [["publish",["verify","runtime-verification-gate"]],["deploy",["verify","publish"]],["approve-runtime",["verify","publish","deploy"]]]){
+  for(const [job,dependencies] of [["publish",["verify","runtime-verification-gate"]],["deploy",["verify","publish"]],["approve-runtime",["verify","runtime-verification-gate","publish","deploy"]]]){
     const block=source.split(new RegExp("^  "+job+":\\n","m"))[1];
     assert.ok(block,"missing "+job);
     const condition=block.match(/^    if: (.+)$/m)?.[1]??"";
