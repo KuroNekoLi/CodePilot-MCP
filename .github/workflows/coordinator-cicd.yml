@@ -38,12 +38,26 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
+          fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: '22'
           cache: npm
           cache-dependency-path: 0.1.0/CodePilot_MCP_Mac_Setup/package-lock.json
+      - name: Record V4 shadow impact plan
+        env:
+          BASE_SHA: ${{ github.event.before || github.event.pull_request.base.sha }}
+          CI_IMPACT_RECEIPT: ${{ runner.temp }}/ci-impact-plan.json
+        run: |
+          node --test scripts/ci-impact-plan.test.mjs
+          node scripts/ci-impact-plan.mjs "$BASE_SHA" "$GITHUB_SHA"
+      - name: Preserve V4 advisory decision
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ci-impact-plan-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/ci-impact-plan.json
+          if-no-files-found: error
       - name: Verify Coordinator source and regression tests
         run: |
           set -euo pipefail
@@ -158,6 +172,10 @@ jobs:
           npm run build
           npm run test:launcher
           node --test scripts/runtime-auto-update.test.mjs scripts/maintenance-supervisor.test.mjs scripts/maintenance-recovery.test.mjs scripts/maintenance-failure-injection.test.mjs
+      - name: Verify Agent Intelligence and Code Intelligence
+        run: |
+          node scripts/vendor-superpowers.mjs --check
+          node --test --test-concurrency=1 dist/agent-intelligence/agent-intelligence.test.js dist/agent-intelligence/protocol.test.js scripts/gitnexus-local.test.mjs
       - name: Verify Git operations in isolated synthetic repositories
         shell: bash
         run: |

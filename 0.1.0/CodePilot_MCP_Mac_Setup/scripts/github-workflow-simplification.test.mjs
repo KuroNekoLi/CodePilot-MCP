@@ -12,6 +12,31 @@ function job(source,name){
   return lines.slice(start,end<0?undefined:end).join("\n");
 }
 
+test("V4 shadow routing runs before expensive verification without granting skip authority",()=>{
+  const verify=job(coordinator,"verify");
+  const plan=verify.indexOf("node scripts/ci-impact-plan.mjs");
+  assert.ok(plan>=0&&plan<verify.indexOf("npm ci"));
+  assert.match(verify,/fetch-depth: 0/);
+  assert.match(verify,/ci-impact-plan.json/);
+  assert.match(verify,/Verify Coordinator source and regression tests\n        run:/);
+  assert.doesNotMatch(verify,/if:.*ci-impact/);
+});
+test("delegated publisher skips only fixtures covered by successful Coordinator verification",()=>{
+  const c=job(coordinator,"verify"),p=job(publisher,"verify");
+  const extract=name=>p.match(new RegExp("- name: "+name+"\\n([\\s\\S]*?)(?=\\n      - name:|$)"))?.[0]??"";
+  const release=extract("Verify shared release-script fixtures");
+  const regression=extract("Verify shared Coordinator regression fixtures");
+  const specific=extract("Verify Publisher-specific contract");
+  for(const part of [release,regression])assert.ok(part.includes("inputs.skip_shared_verification != true"));
+  for(const check of ["dist/coordinator/maintenance.test.js","dist/coordinator/store.test.js","dist/coordinator/server.test.js","dist/workflows/bbc-firebase-sync.test.js","dist/coordinator/firebase-service-account.test.js"]){
+    assert.ok(c.includes(check)&&regression.includes(check)&&!specific.includes(check),check);
+  }
+  assert.ok(c.includes("bash scripts/deploy-coordinator-ci-command.test.sh")&&release.includes("bash scripts/deploy-coordinator-ci-command.test.sh"));
+  assert.ok(c.includes("bash scripts/coordinator-image-release.test.sh")&&release.includes("bash scripts/coordinator-image-release.test.sh coordinator"));
+  assert.ok(specific.includes("bash scripts/coordinator-image-release.test.sh publisher"));
+  assert.ok(c.includes("FFMPEG_PATH=/usr/bin/ffmpeg")&&regression.includes("FFMPEG_PATH=/usr/bin/ffmpeg"));
+  assert.ok(c.includes("FFPROBE_PATH=/usr/bin/ffprobe")&&regression.includes("FFPROBE_PATH=/usr/bin/ffprobe"));
+});
 const sharedChecks=[
   "scripts/verify-elp-projection-bundle.test.mjs",
   "scripts/coordinator-build-fingerprint.test.mjs",

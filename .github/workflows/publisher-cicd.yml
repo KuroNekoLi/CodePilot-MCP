@@ -58,6 +58,11 @@ jobs:
       - name: Verify shared Coordinator contract
         if: ${{ inputs.skip_shared_verification != true }}
         run: node --test scripts/verify-elp-projection-bundle.test.mjs scripts/coordinator-build-fingerprint.test.mjs scripts/runtime-base-contract.test.mjs scripts/runtime-layer-delta.test.mjs scripts/github-workflow-simplification.test.mjs
+      - name: Verify shared release-script fixtures
+        if: ${{ inputs.skip_shared_verification != true }}
+        run: |
+          bash scripts/deploy-coordinator-ci-command.test.sh
+          bash scripts/coordinator-image-release.test.sh coordinator
       - name: Verify Publisher-specific contract
         run: |
           set -euo pipefail
@@ -65,15 +70,21 @@ jobs:
           npx --no-install tsc -p tsconfig.publisher.json
           node --test scripts/publisher-build-fingerprint.test.mjs
           bash -n scripts/deploy-publisher-production.sh scripts/codepilot-coordinator-ci-command.sh scripts/install-coordinator-ci-deployment-identity.sh
-          bash scripts/deploy-coordinator-ci-command.test.sh
           python3 -B scripts/publisher-deployment-v2-test.py
           python3 -B scripts/publisher-activation-preflight-test.py
           python3 -B scripts/publisher-first-activation-test.py
           python3 -B -m unittest discover -s scripts -p 'test_projection*.py'
-          bash scripts/coordinator-image-release.test.sh coordinator
           bash scripts/coordinator-image-release.test.sh publisher
-          sudo apt-get update
-          sudo apt-get install -y ffmpeg
+      - name: Verify shared Coordinator regression fixtures
+        if: ${{ inputs.skip_shared_verification != true }}
+        run: |
+          set -euo pipefail
+          if ! /usr/bin/ffmpeg -version >/dev/null 2>&1 || ! /usr/bin/ffprobe -version >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y ffmpeg
+          fi
+          export FFMPEG_PATH=/usr/bin/ffmpeg
+          export FFPROBE_PATH=/usr/bin/ffprobe
           node --test --test-concurrency=1 dist/coordinator/maintenance.test.js dist/coordinator/store.test.js dist/coordinator/server.test.js dist/workflows/bbc-firebase-sync.test.js dist/coordinator/firebase-service-account.test.js
       - name: Compute Publisher build fingerprint
         id: fingerprint

@@ -5,7 +5,7 @@ import {platforms,maxAgeMs,validRun,validJob,sameInputs,planVerification,gate,ru
 const repository="KuroNekoLi/CodePilot-MCP",ref="b".repeat(40),source="a".repeat(40),now=Date.parse("2026-12-11T12:00:00Z");
 const at=new Date(now-1000).toISOString();
 const run={id:123,run_attempt:1,event:"push",head_branch:"main",status:"completed",conclusion:"success",path:".github/workflows/coordinator-cicd.yml",head_repository:{full_name:repository},repository:{full_name:repository},head_sha:source,updated_at:at};
-const steps=["Verify native runtime build, launcher and automatic-update contract","Verify Git operations in isolated synthetic repositories","Verify governance, authentication and secret review"].map(name=>({name,status:"completed",conclusion:"success"}));
+const steps=["Verify native runtime build, launcher and automatic-update contract","Verify Agent Intelligence and Code Intelligence","Verify Git operations in isolated synthetic repositories","Verify governance, authentication and secret review"].map(name=>({name,status:"completed",conclusion:"success"}));
 const job=(platform,overrides={})=>({id:456,run_id:run.id,head_sha:source,name:"verify-runtime ("+platform+")",status:"completed",conclusion:"success",completed_at:at,steps,...overrides});
 const fp={fingerprint:"c".repeat(64),policy:"d".repeat(64),legacy:false};
 const options={ref,event:"push",repository,now,getFingerprint:()=>fp,isAncestor:()=>true,query:endpoint=>endpoint.includes("/jobs?")?{jobs:platforms.map(p=>job(p))}:{workflow_runs:[run]}};
