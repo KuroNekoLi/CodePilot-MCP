@@ -50,6 +50,7 @@ function status(root){
  if(r.status!==0)throw Error("GitNexus status unavailable");
  const d=JSON.parse(r.stdout);
  if(!sameRoot(d.repository,root))throw Error("GitNexus repository identity mismatch");
+ if(d.error==="not-indexed")return {repository:root,provider_status:"missing",...rev,indexed_commit:null,runner_identity:null,eligible_for_graph_probe:false,mcp_attested:false};
  const current=["up-to-date","current","fresh"].includes(d.status);
  const usable=current&&d.index?.commit===rev.head&&d.branch===rev.branch&&rev.branch!=="HEAD"&&d.index?.runnerIdentityStatus==="current"&&!rev.dirty;
  return {repository:root,provider_status:d.status,...rev,indexed_commit:d.index?.commit??null,runner_identity:d.index?.runnerIdentityStatus??null,eligible_for_graph_probe:usable,mcp_attested:false};
@@ -73,8 +74,11 @@ function refresh(root){
   if(before.eligible_for_graph_probe)return before;
   // Missing and stale metadata use the same upstream incremental operation.
   // No force, embeddings, context-file generation or automatic commit.
-  const r=run(root,["analyze","--index-only","--workers","4",root],{stdio:"inherit",timeout:600000});
-  if(r.status!==0)throw Error("GitNexus update failed; keep graph gated");
+  // Analyze is an owner-operated job, not an unbounded terminal stream. Use the existing bounded child capture (4 MiB per stream) and deadline; publish only structured status, not raw source/progress logs.
+  const r=run(root,["analyze","--index-only","--workers","4",root],{timeout:600000,stdio:["ignore","pipe","pipe"]});
+  if(r.error?.code==="ENOBUFS")throw Error("GITNEXUS_ANALYZE_OUTPUT_LIMIT");
+  if(r.error?.code==="ETIMEDOUT")throw Error("GITNEXUS_ANALYZE_TIMEOUT");
+  if(r.error||r.status!==0)throw Error("GitNexus update failed; keep graph gated");
   const after=status(root);
   if(!after.eligible_for_graph_probe||revision(after)!==revision(initial))throw Error("Refreshed graph did not pass status gate");
   return after;

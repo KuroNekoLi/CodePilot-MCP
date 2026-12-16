@@ -15,11 +15,14 @@ const root=realpathSync(process.cwd()),meta=join(root,".gitnexus","meta.json");
 const git=(args)=>execFileSync("git",args,{encoding:"utf8"}).trim();
 if(process.argv[2]==="analyze"){
  if(!process.argv.includes("--index-only")||process.argv.includes("--force"))process.exit(3);
+ if(root.endsWith("too-noisy")){await new Promise(resolve=>process.stdout.write("X".repeat(5*1024*1024),resolve));process.exit(1);}
+ if(root.endsWith("noisy"))await new Promise(resolve=>process.stdout.write("X".repeat(256*1024),resolve));
  mkdirSync(join(root,".gitnexus"),{recursive:true});
  appendFileSync(join(root,".gitnexus","calls"),"analyze\\n");
  writeFileSync(meta,JSON.stringify({repository:root,status:"up-to-date",branch:git(["rev-parse","--abbrev-ref","HEAD"]),index:{commit:git(["rev-parse","HEAD"]),runnerIdentityStatus:"current"}}));
 }else if(process.argv[2]==="status"){
  const d=JSON.parse(readFileSync(meta,"utf8"));
+ if(d.error==="not-indexed"){console.log(JSON.stringify(d));process.exit(0);}
  if(d.index.commit!==git(["rev-parse","HEAD"]))d.status="stale";
  console.log(JSON.stringify(d));
 }else if(process.argv[2]==="context")console.log(JSON.stringify({status:"found",symbol:{name:process.argv[3],filePath:process.argv[5]}}));
@@ -71,3 +74,15 @@ test("linked Git worktrees retain independent index metadata and locks",t=>{
  assert.equal(JSON.parse(run("status",[a]).stdout).branch,"main");
 });
 
+
+test("owner index job reports bounded status instead of forwarding noisy progress",t=>{
+ const {repo,run}=fixture(t),root=repo("noisy");
+ const r=run("refresh",[root]);assert.equal(r.status,0,r.stderr);assert.ok(r.stdout.length<4096);assert.equal(JSON.parse(r.stdout).eligible_for_graph_probe,true);
+ const excessive=repo("too-noisy");const bad=run("refresh",[excessive]);assert.equal(bad.status,1);assert.match(bad.stderr,/GITNEXUS_ANALYZE_OUTPUT_LIMIT/);assert.ok(bad.stderr.length<4096);assert.equal(existsSync(join(excessive,".gitnexus","meta.json")),false);
+});
+test("partial not-indexed metadata can be recovered without force",t=>{
+ const {repo,run}=fixture(t),root=repo("partial");
+ mkdirSync(join(root,".gitnexus"));writeFileSync(join(root,".gitnexus","meta.json"),JSON.stringify({repository:root,error:"not-indexed"}));
+ const before=run("status",[root]);assert.equal(before.status,0,before.stderr);assert.equal(JSON.parse(before.stdout).provider_status,"missing");
+ const r=run("refresh",[root]);assert.equal(r.status,0,r.stderr);assert.equal(JSON.parse(r.stdout).eligible_for_graph_probe,true);
+});
