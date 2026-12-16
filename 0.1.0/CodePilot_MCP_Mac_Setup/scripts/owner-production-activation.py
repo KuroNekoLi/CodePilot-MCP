@@ -22,6 +22,7 @@ TTL = 15 * 60 * 1000
 NATIVE_ENV = ("MUSE_NATIVE_PYTHON", "MUSE_NATIVE_WRAPPER", "MUSE_NATIVE_BUNDLE",
               "MUSE_NATIVE_MANIFEST_SHA256", "MUSE_NATIVE_DART")
 ORIGINAL_ENV = ("COORDINATOR_ORIGINAL_GENERATION_ENABLED", "COORDINATOR_UNIFIED_CONTENT_CANARY_MATERIAL_ID")
+AUTONOMOUS_ENV = "COORDINATOR_AUTONOMOUS_PUBLISH_ENABLED"
 NATIVE_DEST = "/opt/codepilot-native"
 
 
@@ -242,7 +243,7 @@ class Host:
         return value
 
     def live_flag(self, container, key, default):
-        require(key in (*NATIVE_ENV, *ORIGINAL_ENV, "ELP_PUBLISHER_PROJECTION_REQUIRED",
+        require(key in (*NATIVE_ENV, *ORIGINAL_ENV, AUTONOMOUS_ENV, "ELP_PUBLISHER_PROJECTION_REQUIRED",
                         "ELP_PUBLISHER_PROJECTION_CANARY_MATERIAL_ID", "ELP_PRIVATE_PROJECTION_MODE",
                         "ELP_PUBLISHER_PROJECTION_MODE"), "FLAG_INVALID")
         fmt = '{{range .Config.Env}}{{if eq (index (split . "=") 0) "' + key + '"}}{{println .}}{{end}}{{end}}'
@@ -301,6 +302,25 @@ class Host:
             finally:
                 fcntl.flock(f, fcntl.LOCK_UN)
         return "FREE"
+
+    def autonomous_publication(self):
+        env = self.config()["services"][self.d.SERVICE].get("environment", {})
+        flag = env.get(AUTONOMOUS_ENV) or "false"
+        require(flag in ("true", "false") and
+                self.live_flag(self.d.CONTAINER, AUTONOMOUS_ENV, "false") == flag, "CONFIG_LIVE_MISMATCH")
+        configured = all(env.get("COORDINATOR_PUBLISHER_" + key) or env.get("COORDINATOR_FIREBASE_" + key)
+                         for key in ("PROJECT", "BUCKET", "OWNER_UID"))
+        configured = configured and bool(env.get("WORKFLOW_FIREBASE_PUBLISHER_URL")) and (
+            bool(env.get("WORKFLOW_COORDINATOR_PUBLISHER_TOKEN_FILE")) != bool(env.get("WORKFLOW_COORDINATOR_PUBLISHER_TOKEN")))
+        result = json.loads(run(["docker", "exec", "-i", self.d.CONTAINER, "node",
+                                "/app/dist/coordinator/schedule-native-admin.js"],
+                               canonical({"method": "GET", "path": "/api/v1/admin/schedules"})))
+        require(isinstance(result.get("schedules"), list) and
+                isinstance(result.get("autonomous_publish_enabled"), bool), "AUTONOMOUS_PUBLICATION_STATUS_INVALID")
+        enabled = result["autonomous_publish_enabled"]
+        require(not enabled or (flag == "true" and configured), "AUTONOMOUS_PUBLICATION_STATUS_MISMATCH")
+        return {"flag": flag, "enabled": enabled, "publisher_configured": configured,
+                "schedule_count": len(result["schedules"])}
 
     def status(self):
         d = self.d
@@ -379,7 +399,41 @@ def snapshot(status):
         "native", "projection", "original", "maintenance", "deployment_lock", "recovery")}
 
 
+def build_autonomous_publication_plan(host, request, created=None):
+    require(request == {}, "AUTONOMOUS_PUBLICATION_INPUT_INVALID")
+    s, a = host.status(), host.autonomous_publication()
+    require(SHA.fullmatch(s["coordinator_revision"]) and SHA.fullmatch(s["publisher_revision"]), "REVISION_UNVERIFIED")
+    blockers = []
+    if not s.get("coordinator_health_ready") or s["publisher"].get("status") != "ready" or s["publisher"].get("coordinator_ready") is not True:
+        blockers.append("PUBLISHER_HEALTH_REQUIRED")
+    if s["maintenance"] != "OPEN" or s["deployment_lock"] != "FREE" or s["recovery"] != "NONE":
+        blockers.append("PRODUCTION_BUSY_OR_RECOVERY_REQUIRED")
+    if s["unresolved_publisher"] != 0:
+        blockers.append("PUBLISHER_RECONCILIATION_REQUIRED")
+    if not a["publisher_configured"] or (a["flag"] == "true" and not a["enabled"]):
+        blockers.append("AUTONOMOUS_PUBLICATION_PREREQUISITES_REQUIRED")
+    if not a["enabled"] and a["schedule_count"] != 0:
+        blockers.append("EXISTING_SCHEDULE_REVIEW_REQUIRED")
+    changes, operations = [], []
+    if not blockers and not a["enabled"]:
+        from projection_native_config import read_regular
+        raw_path = host.configuration_path()
+        _, proof = preview_configuration(host, read_regular(raw_path), {AUTONOMOUS_ENV: "true"}, [], raw_path)
+        changes.append(proof)
+        operations.append("ENABLE_AUTONOMOUS_PUBLICATION")
+    created = int(time.time() * 1000) if created is None else created
+    body = {"schema": 1, "scope": "autonomous-publication", "request": {}, "created_at_ms": created,
+            "expires_at_ms": created + TTL, "expected": {**snapshot(s), "autonomous_publication": a},
+            "canary": None, "operations": operations, "configuration_differences": changes,
+            "blocking_reasons": sorted(set(blockers)), "owner_approval_required": "EXISTING_OWNER_NATIVE_ROOT_AND_ADMIN",
+            "expected_downtime_scope": "COORDINATOR_GLOBAL_SAFE_DRAIN" if operations else "NONE",
+            "rollback_capability": "JOURNALED_CONFIGURATION_ONLY; PUBLICATION_RECONCILIATION_REQUIRED"}
+    return {**body, "plan_id": digest(canonical(body))}
+
+
 def build_plan(host, scope, request, created=None):
+    if scope == "autonomous-publication":
+        return build_autonomous_publication_plan(host, request, created)
     require(scope in ("native-bundle", "projection-compatibility", "original-canary", "all"), "SCOPE_INVALID")
     s = host.status()
     blockers, operations = [], []
@@ -506,6 +560,11 @@ class Configuration:
         self.raw = read_regular(self.path)
         self.before = self.h.config()
         require(self.before["services"][d.SERVICE]["image"] == image, "CONFIG_IMAGE_MISMATCH")
+        if AUTONOMOUS_ENV in self.env:
+            a = self.h.autonomous_publication()
+            require(self.env == {AUTONOMOUS_ENV: "true"} and not self.mounts and
+                    a["flag"] == "false" and a["publisher_configured"] and a["schedule_count"] == 0,
+                    "AUTONOMOUS_PUBLICATION_PREREQUISITES_REQUIRED")
         self.target = render_service(self.raw, self.env, self.mounts, d.SERVICE)
         after = self.h.config(self.target, self.path)
         verify_delta(self.before, after, d.SERVICE, self.env, self.mounts)
@@ -524,6 +583,10 @@ class Configuration:
         from projection_native_config import read_regular
         self.d.assert_host_lock()
         require(read_regular(self.path) == self.raw and self.h.config() == self.before, "CONFIG_DRIFT")
+        if AUTONOMOUS_ENV in self.env:
+            a = self.h.autonomous_publication()
+            require(a["flag"] == "false" and a["publisher_configured"] and a["schedule_count"] == 0,
+                    "AUTONOMOUS_PUBLICATION_PREREQUISITES_REQUIRED")
 
     def install(self):
         from projection_native_config import write_private_backup
@@ -555,6 +618,8 @@ class Configuration:
         require(digest(canonical(self.h.config())) == self.intent["target_config_sha256"], "CONFIG_READBACK_MISMATCH")
         if self.mounts or any(k in self.env for k in NATIVE_ENV):
             require(self.h.probe().get("self_test") == "PASS", "NATIVE_SELF_TEST_FAILED")
+        if AUTONOMOUS_ENV in self.env:
+            require(self.h.autonomous_publication()["enabled"] is True, "AUTONOMOUS_PUBLICATION_READBACK_FAILED")
 
     def complete(self, session):
         require(session.get("state") == "COMPLETED", "CONFIG_COMPLETION_UNVERIFIED")
@@ -625,6 +690,16 @@ def configure(host, env, mounts, expected_config):
 def apply_plan(host, plan):
     body = {k: v for k, v in plan.items() if k != "plan_id"}
     require(digest(canonical(body)) == plan.get("plan_id") and not plan["blocking_reasons"], "PLAN_INTEGRITY_MISMATCH")
+    if plan["scope"] == "autonomous-publication":
+        validate_plan(host, plan)
+        if not plan["operations"]:
+            require(host.autonomous_publication()["enabled"] is True, "AUTONOMOUS_PUBLICATION_READBACK_FAILED")
+            return {"state": "ALREADY_APPLIED", "autonomous_publish_enabled": True}
+        require(plan["operations"] == ["ENABLE_AUTONOMOUS_PUBLICATION"], "PLAN_INTEGRITY_MISMATCH")
+        expected = configure(host, {AUTONOMOUS_ENV: "true"}, [], plan["expected"]["config_sha256"])
+        s, a = host.status(), host.autonomous_publication()
+        require(s["config_sha256"] == expected and a["enabled"] is True, "AUTONOMOUS_PUBLICATION_READBACK_FAILED")
+        return {"state": "APPLIED", "autonomous_publish_enabled": True}
     s = host.status()
     require(s["coordinator_revision"] == plan["expected"]["coordinator_revision"] and
             s["publisher_revision"] == plan["expected"]["publisher_revision"], "RELEASE_CHANGED")
@@ -912,7 +987,7 @@ def main():
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("status")
     plan = sub.add_parser("plan")
-    plan.add_argument("scope", choices=("native-bundle", "projection-compatibility", "original-canary", "all"))
+    plan.add_argument("scope", choices=("native-bundle", "projection-compatibility", "original-canary", "all", "autonomous-publication"))
     for name in ("bundle", "dart-root", "manifest-sha256", "elp-revision", "worker-id", "topic-id", "title", "revision"):
         plan.add_argument("--" + name)
     for command in ("apply", "verify"):
@@ -964,6 +1039,9 @@ def main():
             result = {"schema": 1, "plan_id": plan["plan_id"], "observed_at_ms": int(time.time() * 1000),
                       "status": status, "acceptance": {"ui_playback": "NOT_VERIFIED"}}
             checks = result["acceptance"]
+            if plan["scope"] == "autonomous-publication":
+                result["autonomous_publication"] = host.autonomous_publication()
+                checks["autonomous_publication"] = "PASS" if result["autonomous_publication"]["enabled"] else "NOT_VERIFIED"
             if plan["scope"] in ("native-bundle", "all"):
                 n, r = status["native"], plan["request"]
                 checks["native_bundle"] = "PASS" if (n.get("self_test") == "PASS" and

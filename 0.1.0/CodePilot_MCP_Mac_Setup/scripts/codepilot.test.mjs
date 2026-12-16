@@ -53,6 +53,16 @@ test('MCP and CLI share data settings and explicit environment overrides adapter
   assert.equal(env.CODEPILOT_GRAPH_COMMAND, 'override');
 });
 
+test('provider storage config accepts absolute paths without moving core data', () => {
+  const providerDir = join(tmpdir(), 'provider-volume');
+  const c = { ...config, dataDir: join(tmpdir(), 'core-data'), env: { CODEPILOT_PROVIDER_DATA_DIR: providerDir } };
+  assert.equal(validateConfig(c), c);
+  const env = runtimeEnvironment(c, {});
+  assert.equal(env.CODEPILOT_DATA_DIR, c.dataDir);
+  assert.equal(env.CODEPILOT_PROVIDER_DATA_DIR, providerDir);
+  assert.throws(() => validateConfig({ ...c, env: { CODEPILOT_PROVIDER_DATA_DIR: 'relative/path' } }));
+});
+
 test('secret-store commands contain identifiers, never literal credentials', () => {
   const win = secretCommand('load', tunnelId, 'win32', 'C:/Code Pilot');
   assert.equal(win.command, 'powershell.exe');
