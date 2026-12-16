@@ -21,3 +21,7 @@
 0.1.0/CodePilot_MCP_Mac_Setup/src/workflows/original-linux-runtime.ts text eol=lf
 0.1.0/CodePilot_MCP_Mac_Setup/tsconfig.coordinator-tests.json text eol=lf
 0.1.0/CodePilot_MCP_Mac_Setup/skills/superpowers/** -text
+
+# Owner schedule helpers run on Linux even when staged on Windows.
+0.1.0/CodePilot_MCP_Mac_Setup/scripts/coordinator-schedule-admin.sh text eol=lf
+0.1.0/CodePilot_MCP_Mac_Setup/scripts/install-coordinator-schedule-owner.sh text eol=lf
