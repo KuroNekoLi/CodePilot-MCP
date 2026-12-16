@@ -380,3 +380,62 @@ test('bootstrap still refuses a symlinked release ancestor after fixture canonic
  const paths={dir:f.paths.dir,root:rev=>join(alias,'Documents','CodePilot-Releases',rev.slice(0,7),'0.1.0','CodePilot_MCP_Mac_Setup')};
  assert.throws(()=>resolveVersionedSupervisor({platform:'win32',paths,git:f.git}),/ROOT_INVALID/);
 });
+
+test('dead MUTATING lock auto-recovers only when verified terminal journal matches local pins',t=>{
+ const writePins=(dir,rev)=>{
+  writeFileSync(join(dir,'runtime-auto-pin.json'),JSON.stringify({schema:1,commit:rev,release:rev.slice(0,7)}));
+  writeFileSync(join(dir,'approved-windows-release.json'),JSON.stringify({commit:rev,release:rev.slice(0,7)}));
+ };
+ {
+  const dir=fixture(t);
+  fakeOwner(dir,'MUTATING');
+  writePins(dir,old);
+  writeFileSync(join(dir,'maintenance-deployment-v2.json'),JSON.stringify({
+   schema_version:2,
+   state:'ROLLED_BACK',
+   pending_request:null,
+   session:{session_id:'sess-rb-1',state:'ROLLED_BACK',previous_revision:old,target_revision:next},
+  }));
+  const lock=acquireSupervisorLock(dir,options(null));
+  assert.equal(lock.recovered,true);
+  assert.equal(existsSync(join(dir,'maintenance-deployment-v2.json')),false);
+  const staleDirs=readdirSync(dir).filter(x=>x.startsWith('automatic-runtime-update.lock.stale.'));
+  assert.equal(staleDirs.length,1);
+  assert.equal(existsSync(join(dir,staleDirs[0],'maintenance-deployment-v2.json')),true);
+  const receipt=JSON.parse(readFileSync(join(dir,staleDirs[0],'auto-recovery-receipt.json'),'utf8'));
+  assert.equal(receipt.reason,'STALE_MUTATING_LOCK_WITH_TERMINAL_JOURNAL');
+  assert.equal(receipt.journal_state,'ROLLED_BACK');
+  lock.release();
+  assert.equal(existsSync(join(dir,'automatic-runtime-update.lock')),false);
+ }
+ {
+  const dir=fixture(t);
+  fakeOwner(dir,'MUTATING');
+  writePins(dir,old);
+  writeFileSync(join(dir,'maintenance-deployment-v2.json'),JSON.stringify({
+   schema_version:2,state:'DEPLOYING',pending_request:null,
+   session:{session_id:'sess-dep-1',state:'DEPLOYING',previous_revision:old,target_revision:next},
+  }));
+  assert.throws(()=>acquireSupervisorLock(dir,options(null)),/AUTO_UPDATE_RECOVERY_REQUIRED/);
+ }
+ {
+  const dir=fixture(t);
+  fakeOwner(dir,'MUTATING');
+  writePins(dir,old);
+  writeFileSync(join(dir,'maintenance-deployment-v2.json'),JSON.stringify({
+   schema_version:2,state:'ROLLED_BACK',pending_request:{kind:'complete'},
+   session:{session_id:'sess-rb-pending',state:'ROLLED_BACK',previous_revision:old,target_revision:next},
+  }));
+  assert.throws(()=>acquireSupervisorLock(dir,options(null)),/INTERRUPTED_MUTATION/);
+ }
+ {
+  const dir=fixture(t);
+  fakeOwner(dir,'MUTATING');
+  writePins(dir,next);
+  writeFileSync(join(dir,'maintenance-deployment-v2.json'),JSON.stringify({
+   schema_version:2,state:'ROLLED_BACK',pending_request:null,
+   session:{session_id:'sess-rb-mismatch',state:'ROLLED_BACK',previous_revision:old,target_revision:next},
+  }));
+  assert.throws(()=>acquireSupervisorLock(dir,options(null)),/INTERRUPTED_MUTATION/);
+ }
+});

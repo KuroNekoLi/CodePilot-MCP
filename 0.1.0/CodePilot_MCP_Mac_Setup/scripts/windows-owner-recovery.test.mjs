@@ -798,3 +798,67 @@ test('defaultVerifyReleaseRoot verifies immutable git release checkouts and reje
 
   assert.throws(() => defaultVerifyReleaseRoot(rel, sha), /ENOENT|AUTO_UPDATE_IMMUTABLE_ROOT_REQUIRED/);
 });
+
+test('persisted owner authority executes ARCHIVE_TERMINAL_ARTIFACTS without TTY and rejects broader plans', async t => {
+  const f = createFixture(t);
+  f.writeLock('MUTATING');
+  f.writeDeployJournal(null, 'BEGIN_REQUESTED', { action: 'begin', key: 'lost-begin-key' });
+
+  const preflight = await inspectWindowsRecovery(f.baseDeps);
+  assert.equal(preflight.plan.kind, 'ARCHIVE_TERMINAL_ARTIFACTS');
+  assert.equal(preflight.plan.executable, true);
+
+  await assert.rejects(recoveryMain([
+    '--execute',
+    '--plan', 'VERIFIED_ROLLBACK',
+    '--plan-digest', preflight.plan.plan_digest,
+    '--owner-authority',
+    '--config-dir', f.configDir,
+  ], {
+    ...f.baseDeps,
+    platform: 'win32',
+    isTTY: false,
+    resolveOwnerAuthority: () => { throw Error('SHOULD_NOT_BE_CALLED'); },
+  }), /RECOVERY_OWNER_AUTHORITY_SCOPE_EXCEEDED/);
+
+  await assert.rejects(recoveryMain([
+    '--execute',
+    '--plan', 'ARCHIVE_TERMINAL_ARTIFACTS',
+    '--plan-digest', preflight.plan.plan_digest,
+    '--owner-authority',
+    '--config-dir', f.configDir,
+  ], {
+    ...f.baseDeps,
+    platform: 'win32',
+    isTTY: false,
+    resolveOwnerAuthority: () => { throw Error('TRUST_FULL_TRUST_REQUIRED'); },
+  }), /TRUST_FULL_TRUST_REQUIRED/);
+
+  const audits = [];
+  await recoveryMain([
+    '--execute',
+    '--plan', 'ARCHIVE_TERMINAL_ARTIFACTS',
+    '--plan-digest', preflight.plan.plan_digest,
+    '--owner-authority',
+    '--config-dir', f.configDir,
+  ], {
+    ...f.baseDeps,
+    platform: 'win32',
+    isTTY: false,
+    resolveOwnerAuthority: () => ({ trust_revision: 3, grant_id: 'grant-win-1' }),
+    appendTrustAudit: entry => audits.push(entry),
+  });
+
+  assert.equal(existsSync(join(f.configDir, 'automatic-runtime-update.lock')), false);
+  assert.equal(existsSync(join(f.configDir, 'maintenance-deployment-v2.json')), false);
+  const archiveDirs = readdirSync(f.configDir).filter(x => x.startsWith('owner-recovery-'));
+  assert.equal(archiveDirs.length, 1);
+  const receipt = JSON.parse(readFileSync(join(f.configDir, archiveDirs[0], 'recovery-receipt.json'), 'utf8'));
+  assert.equal(receipt.authorization_mode, 'persisted_owner_authority');
+  assert.equal(receipt.trust_revision, 3);
+  assert.equal(receipt.grant_id, 'grant-win-1');
+  assert.equal(audits.length, 1);
+  assert.equal(audits[0].event, 'windows_owner_recovery');
+  assert.equal(audits[0].detail.authorization_mode, 'persisted_owner_authority');
+});
+

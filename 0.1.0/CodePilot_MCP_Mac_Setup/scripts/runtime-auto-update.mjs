@@ -55,6 +55,54 @@ export const fetchApproval=()=>approvedRevision(command('git',['ls-remote','--he
 export function ensureRoot(root,sha){
  if(!existsSync(root)||realpathSync(root)!==realpathSync(releaseRoot(sha))||git(['rev-parse','HEAD'],root)!==sha||git(['status','--porcelain','--untracked-files=no'],root))throw Error('AUTO_UPDATE_IMMUTABLE_ROOT_REQUIRED');
 }
+const JOURNAL_TERMINAL_STATES=new Set(['ROLLED_BACK','CANCELLED','COMPLETED']);
+const JOURNAL_ROLLBACK_STATES=new Set(['ROLLED_BACK','CANCELLED']);
+export function readTerminalDeploymentJournal(dir){
+ const path=join(dir,'maintenance-deployment-v2.json');
+ try{
+  if(!existsSync(path))return null;
+  const st=lstatSync(path);
+  if(!st.isFile()||st.isSymbolicLink())return null;
+  const journal=JSON.parse(readFileSync(path,'utf8'));
+  if(!journal||typeof journal!=='object'||Array.isArray(journal))return null;
+  if(journal.pending_request!==null&&journal.pending_request!==undefined)return null;
+  if(!JOURNAL_TERMINAL_STATES.has(journal.state))return null;
+  if(!journal.session||typeof journal.session!=='object'||Array.isArray(journal.session)||journal.session.state!==journal.state)return null;
+  const autoPinPath=join(dir,'runtime-auto-pin.json');
+  const winPinPath=join(dir,'approved-windows-release.json');
+  if(existsSync(autoPinPath)){
+   const pin=readAutoPin(dir);
+   if(existsSync(winPinPath)){
+    const winSt=lstatSync(winPinPath);
+    if(!winSt.isFile()||winSt.isSymbolicLink())return null;
+    const winPin=JSON.parse(readFileSync(winPinPath,'utf8'));
+    if(!winPin||typeof winPin!=='object'||winPin.commit!==pin.commit||winPin.release!==pin.release)return null;
+   }
+   if(journal.state==='COMPLETED'){
+    if(SHA.test(journal.session.target_revision??'')&&pin.commit!==journal.session.target_revision)return null;
+   }else if(SHA.test(journal.session.previous_revision??'')&&pin.commit!==journal.session.previous_revision){
+    return null;
+   }
+  }else if(existsSync(winPinPath)){
+   return null;
+  }
+  return {path,journal};
+ }catch{return null;}
+}
+function archiveTerminalJournal(dir,journalInfo,archiveDir,reason){
+ if(JOURNAL_ROLLBACK_STATES.has(journalInfo.journal.state)){
+  renameSync(journalInfo.path,join(archiveDir,'maintenance-deployment-v2.json'));
+ }
+ writeFileSync(join(archiveDir,'auto-recovery-receipt.json'),JSON.stringify({
+  schema:1,
+  recovered_at_ms:Date.now(),
+  reason,
+  journal_state:journalInfo.journal.state,
+  session_id:journalInfo.journal.session?.session_id??null,
+  previous_revision:journalInfo.journal.session?.previous_revision??null,
+  target_revision:journalInfo.journal.session?.target_revision??null,
+ },null,2)+'\n',{flag:'wx',mode:0o600});
+}
 export function assertNoRecovery(dir){
  for(const name of ['release-cutover.lock','windows-update.lock'])if(existsSync(join(dir,name)))throw Error('AUTO_UPDATE_HOST_LOCK_HELD');
  for(const [name,allowed] of [['maintenance-deployment-v2.json',['COMPLETED','NOT_STARTED','CANCELLED','ROLLED_BACK']],['cutover-worker-v2.json',['VERIFIED']]]){
@@ -117,7 +165,10 @@ export function acquireSupervisorLock(dir,{platform=process.platform,pid=process
   const observed=probe(v.pid);
   if(observed!==null&&!validStart(observed))throw Error('AUTO_UPDATE_OWNER_PROBE_FAILED');
   if(observed===v.start)throw Error('AUTO_UPDATE_SUPERVISOR_ALREADY_ACTIVE');
-  if(v.phase==='MUTATING')throw Error('AUTO_UPDATE_INTERRUPTED_MUTATION_REVIEW_REQUIRED');
+  if(v.phase==='MUTATING'){
+   assertNoRecovery(dir);
+   if(!readTerminalDeploymentJournal(dir))throw Error('AUTO_UPDATE_INTERRUPTED_MUTATION_REVIEW_REQUIRED');
+  }
  }
  try{mkdirSync(lock,{mode:0o700});}catch(e){
   if(e.code!=='EEXIST')throw e;
@@ -134,7 +185,17 @@ export function acquireSupervisorLock(dir,{platform=process.platform,pid=process
    stale(current);
    assertNoRecovery(dir);
    // Rename the old generation, never delete another owner's directory.
-   renameSync(lock,lock+'.stale.'+owner.id);
+   const staleDir=lock+'.stale.'+owner.id;
+   renameSync(lock,staleDir);
+   if(prior.phase==='MUTATING'){
+    const terminalJournal=readTerminalDeploymentJournal(dir);
+    if(terminalJournal){
+     const reason=terminalJournal.journal.state==='COMPLETED'
+      ?'STALE_MUTATING_LOCK_WITH_COMPLETED_JOURNAL'
+      :'STALE_MUTATING_LOCK_WITH_TERMINAL_JOURNAL';
+     archiveTerminalJournal(dir,terminalJournal,staleDir,reason);
+    }
+   }
    recovered=true;
   }finally{
    try{if(readFileSync(marker,'utf8')===owner.id)unlinkSync(marker);}catch(e){if(e.code!=='ENOENT')throw e;}
@@ -224,6 +285,12 @@ export function autoUpdateOnce(dir=configDir(),{bootstrapRevision,desired}={}){
  const c=readAutoConfig(dir),lock=acquireSupervisorLock(dir);
  try{
   assertNoRecovery(dir);
+  const staleTerminalJournal=readTerminalDeploymentJournal(dir);
+  if(staleTerminalJournal&&JOURNAL_ROLLBACK_STATES.has(staleTerminalJournal.journal.state)){
+   const archiveDir=join(dir,'owner-recovery-auto-'+randomUUID());
+   mkdirSync(archiveDir,{mode:0o700});
+   archiveTerminalJournal(dir,staleTerminalJournal,archiveDir,'TERMINAL_JOURNAL_PRE_UPDATE_ARCHIVE');
+  }
   const previous=readAutoPin(dir).commit;
   if(bootstrapRevision!==undefined&&bootstrapRevision!==previous)throw Error('AUTO_UPDATE_BOOTSTRAP_REVISION_CHANGED');
   const oldRoot=releaseRoot(previous);ensureRoot(oldRoot,previous);
@@ -300,11 +367,27 @@ export function autoUpdateOnce(dir=configDir(),{bootstrapRevision,desired}={}){
   }
   assertNoRecovery(dir);
   lock.markMutating();
-  command(process.execPath,[join(root,'scripts','codepilot.mjs'),'update-v2-auto','--previous-root',oldRoot],{cwd:root,env:{...process.env,CODEPILOT_RELEASE_DRAIN_SSH_TARGET:c.ssh_target,CODEPILOT_RELEASE_DRAIN_SSH_IDENTITY:c.ssh_identity},timeout:2400000});
+  try{
+   command(process.execPath,[join(root,'scripts','codepilot.mjs'),'update-v2-auto','--previous-root',oldRoot],{cwd:root,env:{...process.env,CODEPILOT_RELEASE_DRAIN_SSH_TARGET:c.ssh_target,CODEPILOT_RELEASE_DRAIN_SSH_IDENTITY:c.ssh_identity},timeout:2400000});
   if(readAutoPin(dir).commit!==target)throw Error('AUTO_UPDATE_PIN_NOT_VERIFIED');
   const journal=JSON.parse(readFileSync(join(dir,'maintenance-deployment-v2.json'),'utf8'));
   if(journal.state!=='COMPLETED'||journal.session?.target_revision!==target)throw Error('AUTO_UPDATE_COMPLETION_UNVERIFIED');
   lock.markFinished();
+  }catch(e){
+   let terminalJournal=null;
+   try{assertNoRecovery(dir);terminalJournal=readTerminalDeploymentJournal(dir);}catch{}
+   if(terminalJournal&&JOURNAL_ROLLBACK_STATES.has(terminalJournal.journal.state)&&readAutoPin(dir).commit===previous){
+    const archiveDir=join(dir,'owner-recovery-auto-'+randomUUID());
+    mkdirSync(archiveDir,{mode:0o700});
+    archiveTerminalJournal(dir,terminalJournal,archiveDir,'CLEAN_ROLLBACK_AUTO_ARCHIVE');
+    lock.markFinished();
+    if(state){
+     persist(retryFailure(state,'update'));
+     return {state:'UPDATE_ROLLED_BACK',revision:previous,target_revision:target,next_attempt_ms:state.update.next_attempt_ms,code:e instanceof Error&&/^[A-Z0-9_]+$/.test(e.message)?e.message:'AUTO_UPDATE_ROLLED_BACK',stale_lock_recovered:lock.recovered};
+    }
+   }
+   throw e;
+  }
   if(state)persist(markKnownGood(retrySuccess(state,'update'),target));
   try{spawnSync(process.execPath,[join(root,'scripts','owner-helper-bootstrap.mjs')],{cwd:root,env:buildEnvironment(),timeout:45000,encoding:'utf8',windowsHide:true,stdio:['ignore','pipe','pipe']});}catch{}
   return {state:'COMPLETED',revision:target,stale_lock_recovered:lock.recovered};

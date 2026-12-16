@@ -117,6 +117,7 @@
     <pre id="runtime-update-status">尚未載入。</pre>
     <p>Owner Recovery：僅支援已結案的 Windows 部署紀錄封存，必須先檢視復原方案並完成原生身分驗證。</p>
     <button id="recovery-preview">檢查復原方案</button>
+    <button id="recovery-archive-uac" hidden disabled>使用 Windows UAC 確認封存</button>
     <button id="recovery-archive" disabled>確認封存並驗證 Owner</button>
     <pre id="recovery-result" role="status">尚未檢查。</pre>
   </section>
@@ -448,7 +449,13 @@
     }
     let recoveryDigest = "";
     function recoveryButtons() {
-      $("recovery-archive").disabled=busy||!sessionReady||!recoveryDigest;
+      const showUac = windowsUac;
+      $("recovery-archive-uac").hidden = !showUac;
+      $("recovery-archive-uac").disabled = busy || !sessionReady || !recoveryDigest || !showUac;
+      $("recovery-archive").disabled = busy || !sessionReady || !recoveryDigest;
+      $("recovery-archive").textContent = showUac
+        ? "使用 Windows Hello 或帳號密碼確認封存"
+        : "確認封存並驗證 Owner";
     }
     $("recovery-preview").onclick=()=>act(async()=>{
       recoveryDigest="";
@@ -458,14 +465,20 @@
         recoveryDigest=result.plan.plan_digest;
       return "請檢視復原方案。";
     }).finally(recoveryButtons);
-    $("recovery-archive").onclick=()=>act(async()=>{
-      if(!recoveryDigest)return;
-      const digest=recoveryDigest;
-      recoveryDigest="";
-      const result=await api("recovery/archive",{plan_digest:digest},300000);
-      $("recovery-result").textContent=JSON.stringify(result,null,2);
-      return await refresh();
-    },"請在本機原生驗證視窗確認本次復原…").finally(recoveryButtons);
+    function archiveRecovery(method){
+      act(async()=>{
+        if(!recoveryDigest)return;
+        const digest=recoveryDigest;
+        recoveryDigest="";
+        const result=await api("recovery/archive",{plan_digest:digest,auth_method:method},300000);
+        $("recovery-result").textContent=JSON.stringify(result,null,2);
+        return await refresh();
+      }, method === "windows_uac"
+        ? "請在 Windows UAC 提示確認「TCP/IP Ping 命令」（Microsoft Windows）。此命令只驗證本機核准。"
+        : "請在本機原生驗證視窗確認本次復原…").finally(recoveryButtons);
+    }
+    $("recovery-archive").onclick=()=>archiveRecovery("native");
+    $("recovery-archive-uac").onclick=()=>archiveRecovery("windows_uac");
     $("refresh").onclick = () => act(refresh);
     $("preview").onclick = () =>
       act(async () => {

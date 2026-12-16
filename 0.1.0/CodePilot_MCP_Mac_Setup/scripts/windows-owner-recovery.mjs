@@ -888,6 +888,7 @@ export async function executeWindowsRecovery({
   setTaskEnabled = setWindowsTaskEnabled,
   verifyReleaseRoot = defaultVerifyReleaseRoot,
   now = Date.now,
+  authorizationMeta = null,
 } = {}) {
   if (!['VERIFIED_ROLLBACK', 'CANCEL_UNSTARTED', 'COMPLETE_VERIFIED_TARGET', 'ARCHIVE_TERMINAL_ARTIFACTS'].includes(planKind)) {
     throw Error('RECOVERY_PLAN_NOT_EXECUTABLE');
@@ -1256,6 +1257,7 @@ export async function executeWindowsRecovery({
         reason: reason.trim(),
         actions_executed: actionsExecuted,
         archived_artifacts: archived,
+        ...(authorizationMeta && typeof authorizationMeta === 'object' ? authorizationMeta : {}),
       };
       writeFileSync(join(archiveDir, 'recovery-receipt.json'), JSON.stringify(receipt, null, 2) + '\n', { flag: 'wx', mode: 0o600 });
       assertNoRecovery(resolvedDir);
@@ -1281,6 +1283,7 @@ export async function executeWindowsRecovery({
       archive_dir: archiveDir,
       actions_executed: actionsExecuted,
       mutation_performed: true,
+      ...(authorizationMeta && typeof authorizationMeta === 'object' ? authorizationMeta : {}),
     };
   } finally {
     if (disabledTask && !archiveFailed) {
@@ -1296,6 +1299,7 @@ export function parseCliArgs(args) {
   let reason = 'Owner verified Windows deployment recovery';
   let deviceId = null;
   let configDir = null;
+  let ownerAuthority = false;
 
   for (let i = 0; i < args.length; i += 1) {
     const arg = args[i];
@@ -1306,6 +1310,8 @@ export function parseCliArgs(args) {
     } else if (arg === '--execute') {
       if (mode && mode !== 'execute') throw Error('RECOVERY_ARGUMENTS_INVALID');
       mode = 'execute';
+    } else if (arg === '--owner-authority') {
+      ownerAuthority = true;
     } else if (arg === '--plan') {
       planKind = args[++i] ?? null;
     } else if (arg === '--plan-digest') {
@@ -1328,11 +1334,11 @@ export function parseCliArgs(args) {
     if (!planKind || !DIGEST_RE.test(planDigest ?? '') || !reason.trim() || reason.length > 500) {
       throw Error('RECOVERY_ARGUMENTS_INVALID');
     }
-  } else if (planKind !== null || planDigest !== null) {
+  } else if (planKind !== null || planDigest !== null || ownerAuthority) {
     throw Error('RECOVERY_ARGUMENTS_INVALID');
   }
 
-  return { help: false, mode, planKind, planDigest, reason, deviceId, configDir };
+  return { help: false, mode, planKind, planDigest, reason, deviceId, configDir, ownerAuthority };
 }
 
 export async function main(args = process.argv.slice(2), deps = {}) {
@@ -1342,7 +1348,7 @@ export async function main(args = process.argv.slice(2), deps = {}) {
       'CodePilot Windows Owner Recovery CLI\n'
       + 'Usage:\n'
       + '  node scripts/windows-owner-recovery.mjs --check [--device-id ID] [--config-dir ABSOLUTE_PATH]\n'
-      + '  node scripts/windows-owner-recovery.mjs --execute --plan KIND --plan-digest SHA256 [--reason TEXT] [--device-id ID] [--config-dir ABSOLUTE_PATH]\n',
+      + '  node scripts/windows-owner-recovery.mjs --execute --plan KIND --plan-digest SHA256 [--owner-authority] [--reason TEXT] [--device-id ID] [--config-dir ABSOLUTE_PATH]\n',
     );
     return;
   }
@@ -1358,8 +1364,71 @@ export async function main(args = process.argv.slice(2), deps = {}) {
   }
 
   const platform = deps.platform ?? process.platform;
+  if (platform !== 'win32') {
+    throw Error('RECOVERY_REQUIRES_INDEPENDENT_OWNER_TERMINAL');
+  }
+
+  if (parsed.ownerAuthority) {
+    if (parsed.planKind !== 'ARCHIVE_TERMINAL_ARTIFACTS') {
+      throw Error('RECOVERY_OWNER_AUTHORITY_SCOPE_EXCEEDED');
+    }
+    const resolveAuthority = deps.resolveOwnerAuthority ?? (async opts => {
+      const mod = await import(new URL('../dist/trust/owner-authority.js', import.meta.url).href);
+      return mod.resolveOwnerAuthority(opts);
+    });
+    const authority = await resolveAuthority({
+      configDir: parsed.configDir ?? undefined,
+      platform,
+      requireIdentityFile: false,
+    });
+    const authorizationMeta = {
+      authorization_mode: 'persisted_owner_authority',
+      trust_revision: authority.trust_revision,
+      grant_id: authority.grant_id,
+    };
+    const result = await executeWindowsRecovery({
+      planKind: parsed.planKind,
+      planDigest: parsed.planDigest,
+      reason: parsed.reason,
+      configDir: parsed.configDir ?? undefined,
+      deviceId: parsed.deviceId ?? undefined,
+      authorizationMeta,
+      confirm: deps.confirm ?? (async snapshot => (
+        snapshot.plan.kind === 'ARCHIVE_TERMINAL_ARTIFACTS'
+        && snapshot.plan.executable === true
+        && snapshot.plan.plan_digest === parsed.planDigest
+      )),
+      ...deps,
+    });
+    const recordAudit = deps.appendTrustAudit ?? (deps.resolveOwnerAuthority
+      ? null
+      : await import(new URL('../dist/trust/store.js', import.meta.url).href)
+        .then(mod => mod.appendTrustAudit)
+        .catch(() => null));
+    if (typeof recordAudit === 'function') {
+      try {
+        recordAudit({
+          event: 'windows_owner_recovery',
+          domain: 'trust',
+          operation: 'archive_terminal_artifacts',
+          decision: 'allow',
+          revision: authority.trust_revision,
+          detail: {
+            authorization_mode: 'persisted_owner_authority',
+            grant_id: authority.grant_id,
+            plan: parsed.planKind,
+            plan_digest: parsed.planDigest,
+            recovery_id: result.recovery_id,
+          },
+        });
+      } catch { /* Non-fatal if trust DB audit store is unavailable in isolated runs. */ }
+    }
+    console.log(JSON.stringify(result, null, 2));
+    return;
+  }
+
   const isTTY = deps.isTTY ?? Boolean(process.stdin.isTTY && process.stdout.isTTY);
-  if (platform !== 'win32' || !isTTY) {
+  if (!isTTY) {
     throw Error('RECOVERY_REQUIRES_INDEPENDENT_OWNER_TERMINAL');
   }
 

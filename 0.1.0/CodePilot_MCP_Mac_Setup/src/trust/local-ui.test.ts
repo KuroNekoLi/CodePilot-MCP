@@ -399,6 +399,10 @@ test("Windows runtime status exposes only bounded metadata",{skip:process.platfo
   const v=await readRuntimeAutoUpdateStatus(dir);
   assert.equal(v.state,"BLOCKED");assert.match(v.code??"",/ALREADY_ACTIVE/);
   assert.equal(Object.hasOwn(v,"token"),false);assert.equal(Object.hasOwn(v,"ssh_identity"),false);
+  await writeFile(file,JSON.stringify({state:"UPDATE_ROLLED_BACK",code:"AUTO_UPDATE_ROLLED_BACK",observed_at_ms:Date.now(),ssh_identity:"private-path",token:"private"}));
+  const rb=await readRuntimeAutoUpdateStatus(dir);
+  assert.equal(rb.state,"UPDATE_ROLLED_BACK");assert.equal(rb.code,"AUTO_UPDATE_ROLLED_BACK");
+  assert.equal(Object.hasOwn(rb,"token"),false);assert.equal(Object.hasOwn(rb,"ssh_identity"),false);
   await writeFile(file,JSON.stringify({state:"invalid",code:"secret"}));
   assert.deepEqual(await readRuntimeAutoUpdateStatus(dir),{state:"STATUS_UNAVAILABLE"});
  }finally{await rm(dir,{recursive:true,force:true});}

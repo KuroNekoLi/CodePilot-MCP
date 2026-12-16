@@ -51,7 +51,7 @@ export async function readRuntimeAutoUpdateStatus(dir=join(process.env.APPDATA||
     const file=join(dir,"runtime-auto-update-status.json"),stat=await lstat(file);
     if(!stat.isFile()||stat.isSymbolicLink()||stat.size>4096)return {state:"STATUS_UNAVAILABLE"};
     const v=JSON.parse(await readFile(file,"utf8"));
-    if(!["BLOCKED","ALREADY_CURRENT","COMPLETED"].includes(v?.state))return {state:"STATUS_UNAVAILABLE"};
+    if(!["BLOCKED","ALREADY_CURRENT","COMPLETED","UPDATE_ROLLED_BACK"].includes(v?.state))return {state:"STATUS_UNAVAILABLE"};
     return {state:v.state,
       code:typeof v.code==="string"&&/^AUTO_UPDATE_[A-Z0-9_]{1,90}$/.test(v.code)?v.code:undefined,
       revision:typeof v.revision==="string"&&/^[a-f0-9]{40}$/.test(v.revision)?v.revision:undefined,
@@ -294,7 +294,7 @@ export async function startTrustUi(
               ? {digest:plan.plan_digest,revision,expires:Date.now()+120000}:undefined;
             response(res,200,{ok:true,plan:summary});return;
           }
-          const selected=z.strictObject({plan_digest:z.string().regex(/^[a-f0-9]{64}$/)}).parse(input);
+          const selected=z.strictObject({plan_digest:z.string().regex(/^[a-f0-9]{64}$/),auth_method:z.enum(["native","windows_uac"]).optional()}).parse(input);
           const preview=recoveryPreview;
           recoveryPreview=undefined;
           if(!preview||preview.expires<Date.now()||preview.revision!==revision||
@@ -305,7 +305,7 @@ export async function startTrustUi(
             confirm:async(snapshot:{plan:{kind:string;plan_digest:string;executable:boolean}})=>{
               if(snapshot.plan.kind!=="ARCHIVE_TERMINAL_ARTIFACTS"||!snapshot.plan.executable||
                 snapshot.plan.plan_digest!==preview.digest)throw Error("TRUST_RECOVERY_PLAN_CHANGED");
-              const proof=await owner.verify();
+              const proof=await owner.verify(selected.auth_method);
               const fresh=await recovery.inspectWindowsRecovery();
               if(res.destroyed||manager.assertRunning().revision!==revision||preview.expires<Date.now()||
                 fresh.plan.kind!=="ARCHIVE_TERMINAL_ARTIFACTS"||!fresh.plan.executable||
