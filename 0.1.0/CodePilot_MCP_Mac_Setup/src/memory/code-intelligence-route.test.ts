@@ -18,7 +18,7 @@ test("cross-repository router selects associated projects, validates runtime and
   for(const name of ["primary","related"]){
    const root=join(await realpath(dir),name);await mkdir(root);
    const git=(...args:string[])=>execFileSync("git",["-C",root,...args],{encoding:"utf8"}).trim();
-   git("init","-q","-b","main");await writeFile(join(root,"Example.ts"),"function approve() {return true;}\n");await writeFile(join(root,".gitignore"),".gitnexus/\n");
+   git("init","-q","-b","main");await writeFile(join(root,"Example.ts"),"function approve() {return true;}\n");await writeFile(join(root,"Example.dart"),"bool approveDart() => true;\n");await writeFile(join(root,".gitignore"),".gitnexus/\n");
    if(name==="related"){await writeFile(join(root,"QueueCreationTasklet.java"),"class QueueCreationTasklet { void insertIntoAuthQueue() {} }\n");await writeFile(join(root,"MatrixCheckPrepare.java"),"class MatrixCheckPrepare {}\n");}
    git("add",".");git("-c","user.name=Fixture","-c","user.email=fixture@example.invalid","commit","-qm","fixture");
    const project=await approveProjectRegistration((await requestProjectRegistration(root)).request_id);
@@ -44,6 +44,17 @@ test("cross-repository router selects associated projects, validates runtime and
   const explicit=await codeIntelligenceRoute({project_id:a.project_id,intent:"impact",query:"approve",anchors:[{project_id:a.project_id,symbol:"approve",path:"Example.ts"}]});
   assert.equal(explicit.results[0]?.state,"graph_leads");assert.ok(JSON.stringify(explicit).includes("source_sha256"));
   await assert.rejects(codeIntelligenceRoute({project_id:a.project_id,intent:"impact",query:"approve",anchors:[{project_id:"unknown",symbol:"approve",path:"Example.ts"}]}),/GRAPH_ANCHOR_SCOPE_DENIED/);
+  // A standalone repository is a one-member owner-configured group. No cross-project discovery is implicit.
+  const single={...conf,groups:[{name:"personal",members:[conf.groups[0]!.members[0]!]}]};
+  await writeFile(config,JSON.stringify(single));
+  const singletonPlan=await codeIntelligencePlan(a.project_id,"impact","Trace approveDart");
+  assert.deepEqual(singletonPlan.managed_route?.project_ids,[a.project_id]);
+  assert.equal(singletonPlan.associated_projects?.length,0);
+  const dart=await codeIntelligenceRoute({project_id:a.project_id,intent:"impact",query:"approveDart",anchors:[{project_id:a.project_id,symbol:"approveDart",path:"Example.dart"}]});
+  assert.deepEqual(dart.results.map(x=>x.state),["graph_leads"]);assert.match(JSON.stringify(dart),/Example.dart/);
+  await assert.rejects(codeIntelligenceRoute({project_id:a.project_id,intent:"impact",query:"approve",anchors:[{project_id:b.project_id,symbol:"approve",path:"Example.ts"}]}),/GRAPH_ANCHOR_SCOPE_DENIED/);
+  await writeFile(config,JSON.stringify({...conf,groups:[{name:"empty",members:[]}]}));assert.equal((await readGraphRoutingConfig()).state,"invalid");
+  await writeFile(config,JSON.stringify(conf));
   // A registered research document, not the fake provider's loose term match,
   // must guide the exact enterprise identifier lookup.
   const doc=join(await realpath(dir),"research.md");
