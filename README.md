@@ -24,6 +24,7 @@ CodePilot reports evidence and uncertainty where a trace is incomplete. Optional
 | [Mac setup guide](0.1.0/CodePilot_MCP_Mac_Setup/docs/MACOS_SETUP.md) | Mac-specific requirements, Tunnel choices, project approval and troubleshooting |
 | [Tunnel setup](0.1.0/CodePilot_MCP_Mac_Setup/docs/TUNNEL_SETUP.md) | Secure MCP Tunnel notes |
 | [Computer Use and adapters](0.1.0/CodePilot_MCP_Mac_Setup/docs/COMPUTER_USE.md) | Browser, desktop, Shell and adapter capabilities |
+| [CI/CD V4](0.1.0/CodePilot_MCP_Mac_Setup/docs/CICD_V4.md) | Impact routing, commit metadata, verification reuse and independent runtime releases |
 | [Git tools](0.1.0/CodePilot_MCP_Mac_Setup/docs/GIT_TOOLS.md) | Git inspection, previews, approvals and supported operations |
 | [Multi-file changes](0.1.0/CodePilot_MCP_Mac_Setup/docs/MULTI_FILE_CHANGES.md) | Change-set preview, validation and recovery behavior |
 | [JetBrains integration](0.1.0/CodePilot_MCP_Mac_Setup/docs/JETBRAINS_IDE_INTEGRATION.md) | IDE bridge setup and supported tools |
