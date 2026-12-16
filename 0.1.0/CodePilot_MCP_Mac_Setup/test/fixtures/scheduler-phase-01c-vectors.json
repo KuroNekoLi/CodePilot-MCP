@@ -1,0 +1,1920 @@
+{
+  "scope": "SYNTHETIC_SERIAL_ORACLE_ONLY",
+  "clock": "injected integer milliseconds; Taipei boundary mapped to [1000,2000)",
+  "not_product_schema": 11,
+  "cases": [
+    {
+      "id": "empty-init",
+      "kind": "schema",
+      "input": {
+        "empty": true,
+        "explicit_init": true,
+        "metadata": false,
+        "actual": 0,
+        "expected": 11
+      },
+      "expected": "INITIALIZE"
+    },
+    {
+      "id": "empty-no-init",
+      "kind": "schema",
+      "input": {
+        "empty": true,
+        "explicit_init": false,
+        "metadata": false,
+        "actual": 0,
+        "expected": 11
+      },
+      "expected": "REJECT_SCHEMA"
+    },
+    {
+      "id": "same-version",
+      "kind": "schema",
+      "input": {
+        "empty": false,
+        "explicit_init": false,
+        "metadata": true,
+        "actual": 11,
+        "expected": 11
+      },
+      "expected": "OPEN"
+    },
+    {
+      "id": "old-db",
+      "kind": "schema",
+      "input": {
+        "empty": false,
+        "explicit_init": true,
+        "metadata": true,
+        "actual": 10,
+        "expected": 11
+      },
+      "expected": "REJECT_SCHEMA"
+    },
+    {
+      "id": "future-db",
+      "kind": "schema",
+      "input": {
+        "empty": false,
+        "explicit_init": false,
+        "metadata": true,
+        "actual": 12,
+        "expected": 11
+      },
+      "expected": "REJECT_SCHEMA"
+    },
+    {
+      "id": "unknown-nonempty",
+      "kind": "schema",
+      "input": {
+        "empty": false,
+        "explicit_init": true,
+        "metadata": false,
+        "actual": 11,
+        "expected": 11
+      },
+      "expected": "REJECT_SCHEMA"
+    },
+    {
+      "id": "exact-set",
+      "kind": "version",
+      "input": {
+        "actual": "aa1",
+        "expected": "aa1",
+        "authorized": true
+      },
+      "expected": "ADMIT"
+    },
+    {
+      "id": "old-worker",
+      "kind": "version",
+      "input": {
+        "actual": "aa0",
+        "expected": "aa1",
+        "authorized": true
+      },
+      "expected": "REJECT_VERSION_OR_SCOPE"
+    },
+    {
+      "id": "unknown-publisher",
+      "kind": "version",
+      "input": {
+        "actual": null,
+        "expected": "aa1",
+        "authorized": true
+      },
+      "expected": "REJECT_VERSION_OR_SCOPE"
+    },
+    {
+      "id": "same-version-not-authorized",
+      "kind": "version",
+      "input": {
+        "actual": "aa1",
+        "expected": "aa1",
+        "authorized": false
+      },
+      "expected": "REJECT_VERSION_OR_SCOPE"
+    },
+    {
+      "id": "tick-twice-edit-same-day",
+      "kind": "occurrence",
+      "input": {
+        "ticks": [
+          {
+            "schedule": "s",
+            "day": "D",
+            "revision": 1
+          },
+          {
+            "schedule": "s",
+            "day": "D",
+            "revision": 2
+          }
+        ]
+      },
+      "expected": 1
+    },
+    {
+      "id": "tick-next-day",
+      "kind": "occurrence",
+      "input": {
+        "ticks": [
+          {
+            "schedule": "s",
+            "day": "D",
+            "revision": 1
+          },
+          {
+            "schedule": "s",
+            "day": "D+1",
+            "revision": 1
+          }
+        ]
+      },
+      "expected": 2
+    },
+    {
+      "id": "cas-first",
+      "kind": "cas",
+      "input": {
+        "current": 4,
+        "expected": 4
+      },
+      "expected": "APPLY"
+    },
+    {
+      "id": "cas-stale",
+      "kind": "cas",
+      "input": {
+        "current": 5,
+        "expected": 4
+      },
+      "expected": "CONFLICT"
+    },
+    {
+      "id": "request-replay",
+      "kind": "replay",
+      "input": {
+        "old_hash": "h1",
+        "new_hash": "h1"
+      },
+      "expected": "REPLAY"
+    },
+    {
+      "id": "request-changed-body",
+      "kind": "replay",
+      "input": {
+        "old_hash": "h1",
+        "new_hash": "h2"
+      },
+      "expected": "CONFLICT"
+    },
+    {
+      "id": "generic-MANUAL-SCHEDULED",
+      "kind": "claim",
+      "input": {
+        "route": "generic",
+        "version_ok": true,
+        "request_lane": "MANUAL",
+        "job_lane": "SCHEDULED",
+        "job_run": "r",
+        "request_run": "r"
+      },
+      "expected": "REJECT_LANE"
+    },
+    {
+      "id": "generic-SCHEDULED-MANUAL",
+      "kind": "claim",
+      "input": {
+        "route": "generic",
+        "version_ok": true,
+        "request_lane": "SCHEDULED",
+        "job_lane": "MANUAL",
+        "job_run": "r",
+        "request_run": "r"
+      },
+      "expected": "REJECT_LANE"
+    },
+    {
+      "id": "generic-MANUAL-MANUAL",
+      "kind": "claim",
+      "input": {
+        "route": "generic",
+        "version_ok": true,
+        "request_lane": "MANUAL",
+        "job_lane": "MANUAL",
+        "job_run": "r",
+        "request_run": "r"
+      },
+      "expected": "ELIGIBLE"
+    },
+    {
+      "id": "exact-MANUAL-SCHEDULED",
+      "kind": "claim",
+      "input": {
+        "route": "exact",
+        "version_ok": true,
+        "request_lane": "MANUAL",
+        "job_lane": "SCHEDULED",
+        "job_run": "r",
+        "request_run": "r"
+      },
+      "expected": "REJECT_LANE"
+    },
+    {
+      "id": "exact-SCHEDULED-MANUAL",
+      "kind": "claim",
+      "input": {
+        "route": "exact",
+        "version_ok": true,
+        "request_lane": "SCHEDULED",
+        "job_lane": "MANUAL",
+        "job_run": "r",
+        "request_run": "r"
+      },
+      "expected": "REJECT_LANE"
+    },
+    {
+      "id": "exact-MANUAL-MANUAL",
+      "kind": "claim",
+      "input": {
+        "route": "exact",
+        "version_ok": true,
+        "request_lane": "MANUAL",
+        "job_lane": "MANUAL",
+        "job_run": "r",
+        "request_run": "r"
+      },
+      "expected": "ELIGIBLE"
+    },
+    {
+      "id": "recovery-MANUAL-SCHEDULED",
+      "kind": "claim",
+      "input": {
+        "route": "recovery",
+        "version_ok": true,
+        "request_lane": "MANUAL",
+        "job_lane": "SCHEDULED",
+        "job_run": "r",
+        "request_run": "r"
+      },
+      "expected": "REJECT_LANE"
+    },
+    {
+      "id": "recovery-SCHEDULED-MANUAL",
+      "kind": "claim",
+      "input": {
+        "route": "recovery",
+        "version_ok": true,
+        "request_lane": "SCHEDULED",
+        "job_lane": "MANUAL",
+        "job_run": "r",
+        "request_run": "r"
+      },
+      "expected": "REJECT_LANE"
+    },
+    {
+      "id": "recovery-MANUAL-MANUAL",
+      "kind": "claim",
+      "input": {
+        "route": "recovery",
+        "version_ok": true,
+        "request_lane": "MANUAL",
+        "job_lane": "MANUAL",
+        "job_run": "r",
+        "request_run": "r"
+      },
+      "expected": "ELIGIBLE"
+    },
+    {
+      "id": "scheduled-wrong-run",
+      "kind": "claim",
+      "input": {
+        "route": "exact",
+        "version_ok": true,
+        "request_lane": "SCHEDULED",
+        "job_lane": "SCHEDULED",
+        "job_run": "r1",
+        "request_run": "r2"
+      },
+      "expected": "REJECT_MEMBERSHIP"
+    },
+    {
+      "id": "old-runtime-before-claim",
+      "kind": "claim",
+      "input": {
+        "route": "generic",
+        "version_ok": false,
+        "request_lane": "MANUAL",
+        "job_lane": "MANUAL",
+        "job_run": null,
+        "request_run": null
+      },
+      "expected": "REJECT_VERSION"
+    },
+    {
+      "id": "manual-first",
+      "kind": "collision",
+      "input": {
+        "first_lane": "MANUAL",
+        "explicit": false,
+        "live_lease": true,
+        "possible_effect": false
+      },
+      "expected": "OBSERVE_EXCLUDE"
+    },
+    {
+      "id": "scheduled-first-manual-exact",
+      "kind": "collision",
+      "input": {
+        "first_lane": "SCHEDULED",
+        "explicit": false,
+        "live_lease": false,
+        "possible_effect": false
+      },
+      "expected": "CONFLICT_OBSERVE"
+    },
+    {
+      "id": "scheduled-handoff-safe",
+      "kind": "collision",
+      "input": {
+        "first_lane": "SCHEDULED",
+        "explicit": true,
+        "live_lease": false,
+        "possible_effect": false
+      },
+      "expected": "HANDOFF_ELIGIBLE"
+    },
+    {
+      "id": "scheduled-handoff-live",
+      "kind": "collision",
+      "input": {
+        "first_lane": "SCHEDULED",
+        "explicit": true,
+        "live_lease": true,
+        "possible_effect": false
+      },
+      "expected": "CONFLICT_OBSERVE"
+    },
+    {
+      "id": "scheduled-handoff-unknown",
+      "kind": "collision",
+      "input": {
+        "first_lane": "SCHEDULED",
+        "explicit": true,
+        "live_lease": false,
+        "possible_effect": true
+      },
+      "expected": "CONFLICT_OBSERVE"
+    },
+    {
+      "id": "before-day",
+      "kind": "source",
+      "input": {
+        "start": 1000,
+        "end": 2000,
+        "published": 999,
+        "precision": "actual",
+        "provenance": true,
+        "live": false
+      },
+      "expected": "INELIGIBLE"
+    },
+    {
+      "id": "day-start",
+      "kind": "source",
+      "input": {
+        "start": 1000,
+        "end": 2000,
+        "published": 1000,
+        "precision": "actual",
+        "provenance": true,
+        "live": false
+      },
+      "expected": "ELIGIBLE"
+    },
+    {
+      "id": "day-last-ms",
+      "kind": "source",
+      "input": {
+        "start": 1000,
+        "end": 2000,
+        "published": 1999,
+        "precision": "actual",
+        "provenance": true,
+        "live": false
+      },
+      "expected": "ELIGIBLE"
+    },
+    {
+      "id": "next-midnight",
+      "kind": "source",
+      "input": {
+        "start": 1000,
+        "end": 2000,
+        "published": 2000,
+        "precision": "actual",
+        "provenance": true,
+        "live": false
+      },
+      "expected": "INELIGIBLE"
+    },
+    {
+      "id": "estimated-date",
+      "kind": "source",
+      "input": {
+        "start": 1000,
+        "end": 2000,
+        "published": 1500,
+        "precision": "estimated",
+        "provenance": true,
+        "live": false
+      },
+      "expected": "INELIGIBLE"
+    },
+    {
+      "id": "unknown-date",
+      "kind": "source",
+      "input": {
+        "start": 1000,
+        "end": 2000,
+        "published": 1500,
+        "precision": "unknown",
+        "provenance": false,
+        "live": false
+      },
+      "expected": "INELIGIBLE"
+    },
+    {
+      "id": "live",
+      "kind": "source",
+      "input": {
+        "start": 1000,
+        "end": 2000,
+        "published": 1500,
+        "precision": "actual",
+        "provenance": true,
+        "live": true
+      },
+      "expected": "INELIGIBLE"
+    },
+    {
+      "id": "unproven-field",
+      "kind": "source",
+      "input": {
+        "start": 1000,
+        "end": 2000,
+        "published": 1500,
+        "precision": "actual",
+        "provenance": false,
+        "live": false
+      },
+      "expected": "INELIGIBLE"
+    },
+    {
+      "id": "supply0",
+      "kind": "selection",
+      "input": {
+        "eligible_ids": [],
+        "published_order": {},
+        "target": 5
+      },
+      "expected": []
+    },
+    {
+      "id": "supply2",
+      "kind": "selection",
+      "input": {
+        "eligible_ids": [
+          "b",
+          "a"
+        ],
+        "published_order": {
+          "b": 1,
+          "a": 1
+        },
+        "target": 5
+      },
+      "expected": [
+        "a",
+        "b"
+      ]
+    },
+    {
+      "id": "supply5",
+      "kind": "selection",
+      "input": {
+        "eligible_ids": [
+          "e",
+          "d",
+          "c",
+          "b",
+          "a"
+        ],
+        "published_order": {
+          "e": 1,
+          "d": 1,
+          "c": 1,
+          "b": 1,
+          "a": 1
+        },
+        "target": 5
+      },
+      "expected": [
+        "a",
+        "b",
+        "c",
+        "d",
+        "e"
+      ]
+    },
+    {
+      "id": "supply8",
+      "kind": "selection",
+      "input": {
+        "eligible_ids": [
+          "h",
+          "g",
+          "f",
+          "e",
+          "d",
+          "c",
+          "b",
+          "a"
+        ],
+        "published_order": {
+          "h": 1,
+          "g": 1,
+          "f": 1,
+          "e": 1,
+          "d": 1,
+          "c": 1,
+          "b": 1,
+          "a": 1
+        },
+        "target": 5
+      },
+      "expected": [
+        "a",
+        "b",
+        "c",
+        "d",
+        "e"
+      ]
+    },
+    {
+      "id": "target2",
+      "kind": "selection",
+      "input": {
+        "eligible_ids": [
+          "a",
+          "b",
+          "c",
+          "d",
+          "e"
+        ],
+        "published_order": {
+          "a": 1,
+          "b": 1,
+          "c": 1,
+          "d": 1,
+          "e": 1
+        },
+        "target": 2
+      },
+      "expected": [
+        "a",
+        "b"
+      ]
+    },
+    {
+      "id": "alias-dedup",
+      "kind": "selection",
+      "input": {
+        "eligible_ids": [
+          "a",
+          "a",
+          "b"
+        ],
+        "published_order": {
+          "a": 1,
+          "b": 1
+        },
+        "target": 5
+      },
+      "expected": [
+        "a",
+        "b"
+      ]
+    },
+    {
+      "id": "time-before-id-order",
+      "kind": "selection",
+      "input": {
+        "eligible_ids": [
+          "a",
+          "b"
+        ],
+        "published_order": {
+          "a": 2,
+          "b": 1
+        },
+        "target": 1
+      },
+      "expected": [
+        "b"
+      ]
+    },
+    {
+      "id": "utc-before-taipei-midnight",
+      "kind": "date",
+      "input": {
+        "instant": "2026-12-11T15:59:59.999Z"
+      },
+      "expected": "2026-12-11"
+    },
+    {
+      "id": "utc-at-taipei-midnight",
+      "kind": "date",
+      "input": {
+        "instant": "2026-12-11T16:00:00.000Z"
+      },
+      "expected": "2026-12-12"
+    },
+    {
+      "id": "explicit-offset",
+      "kind": "date",
+      "input": {
+        "instant": "2026-12-11T00:00:00+08:00"
+      },
+      "expected": "2026-12-11"
+    },
+    {
+      "id": "offset-missing",
+      "kind": "date",
+      "input": {
+        "instant": "2026-12-11T00:00:00"
+      },
+      "expected": "REJECT_OFFSET"
+    },
+    {
+      "id": "before-due",
+      "kind": "dispatch",
+      "input": {
+        "flag": true,
+        "grant": true,
+        "version_ok": true,
+        "owner_ok": true,
+        "quality_ok": true,
+        "maintenance": false,
+        "status": "ACTIVE",
+        "due": 1000,
+        "deadline": 2000,
+        "now": 999
+      },
+      "expected": "STOP"
+    },
+    {
+      "id": "at-due",
+      "kind": "dispatch",
+      "input": {
+        "flag": true,
+        "grant": true,
+        "version_ok": true,
+        "owner_ok": true,
+        "quality_ok": true,
+        "maintenance": false,
+        "status": "ACTIVE",
+        "due": 1000,
+        "deadline": 2000,
+        "now": 1000
+      },
+      "expected": "AUTHORIZE"
+    },
+    {
+      "id": "last-ms",
+      "kind": "dispatch",
+      "input": {
+        "flag": true,
+        "grant": true,
+        "version_ok": true,
+        "owner_ok": true,
+        "quality_ok": true,
+        "maintenance": false,
+        "status": "ACTIVE",
+        "due": 1000,
+        "deadline": 2000,
+        "now": 1999
+      },
+      "expected": "AUTHORIZE"
+    },
+    {
+      "id": "at-cutoff",
+      "kind": "dispatch",
+      "input": {
+        "flag": true,
+        "grant": true,
+        "version_ok": true,
+        "owner_ok": true,
+        "quality_ok": true,
+        "maintenance": false,
+        "status": "ACTIVE",
+        "due": 1000,
+        "deadline": 2000,
+        "now": 2000
+      },
+      "expected": "STOP"
+    },
+    {
+      "id": "paused",
+      "kind": "dispatch",
+      "input": {
+        "flag": true,
+        "grant": true,
+        "version_ok": true,
+        "owner_ok": true,
+        "quality_ok": true,
+        "maintenance": false,
+        "status": "PAUSED",
+        "due": 1000,
+        "deadline": 2000,
+        "now": 1500
+      },
+      "expected": "STOP"
+    },
+    {
+      "id": "cancelled",
+      "kind": "dispatch",
+      "input": {
+        "flag": true,
+        "grant": true,
+        "version_ok": true,
+        "owner_ok": true,
+        "quality_ok": true,
+        "maintenance": false,
+        "status": "CANCELLED",
+        "due": 1000,
+        "deadline": 2000,
+        "now": 1500
+      },
+      "expected": "STOP"
+    },
+    {
+      "id": "flag-off",
+      "kind": "dispatch",
+      "input": {
+        "flag": false,
+        "grant": true,
+        "version_ok": true,
+        "owner_ok": true,
+        "quality_ok": true,
+        "maintenance": false,
+        "status": "ACTIVE",
+        "due": 1000,
+        "deadline": 2000,
+        "now": 1500
+      },
+      "expected": "STOP"
+    },
+    {
+      "id": "grant-revoked",
+      "kind": "dispatch",
+      "input": {
+        "flag": true,
+        "grant": false,
+        "version_ok": true,
+        "owner_ok": true,
+        "quality_ok": true,
+        "maintenance": false,
+        "status": "ACTIVE",
+        "due": 1000,
+        "deadline": 2000,
+        "now": 1500
+      },
+      "expected": "STOP"
+    },
+    {
+      "id": "maintenance",
+      "kind": "dispatch",
+      "input": {
+        "flag": true,
+        "grant": true,
+        "version_ok": true,
+        "owner_ok": true,
+        "quality_ok": true,
+        "maintenance": true,
+        "status": "ACTIVE",
+        "due": 1000,
+        "deadline": 2000,
+        "now": 1500
+      },
+      "expected": "STOP"
+    },
+    {
+      "id": "stale-owner",
+      "kind": "dispatch",
+      "input": {
+        "flag": true,
+        "grant": true,
+        "version_ok": true,
+        "owner_ok": false,
+        "quality_ok": true,
+        "maintenance": false,
+        "status": "ACTIVE",
+        "due": 1000,
+        "deadline": 2000,
+        "now": 1500
+      },
+      "expected": "STOP"
+    },
+    {
+      "id": "quality-fail",
+      "kind": "dispatch",
+      "input": {
+        "flag": true,
+        "grant": true,
+        "version_ok": true,
+        "owner_ok": true,
+        "quality_ok": false,
+        "maintenance": false,
+        "status": "ACTIVE",
+        "due": 1000,
+        "deadline": 2000,
+        "now": 1500
+      },
+      "expected": "STOP"
+    },
+    {
+      "id": "matching-receipt",
+      "kind": "receipt",
+      "input": {
+        "quality": true,
+        "catalog": true,
+        "actual_binding": {
+          "publication": "p1",
+          "generation": 1,
+          "manifest": "m1",
+          "target": "demo-only",
+          "video": "synthetic-v1",
+          "media": "h1",
+          "subtitle": "h2",
+          "learning": "h3",
+          "catalog": "projection1",
+          "protocol": "aa-pub1",
+          "catalog_protocol": 3
+        },
+        "expected_binding": {
+          "publication": "p1",
+          "generation": 1,
+          "manifest": "m1",
+          "target": "demo-only",
+          "video": "synthetic-v1",
+          "media": "h1",
+          "subtitle": "h2",
+          "learning": "h3",
+          "catalog": "projection1",
+          "protocol": "aa-pub1",
+          "catalog_protocol": 3
+        },
+        "already_recorded": false,
+        "accepted_at": 1999,
+        "deadline": 2000
+      },
+      "expected": "CREDIT"
+    },
+    {
+      "id": "receipt-wrong-publication",
+      "kind": "receipt",
+      "input": {
+        "quality": true,
+        "catalog": true,
+        "actual_binding": {
+          "publication": "mismatch",
+          "generation": 1,
+          "manifest": "m1",
+          "target": "demo-only",
+          "video": "synthetic-v1",
+          "media": "h1",
+          "subtitle": "h2",
+          "learning": "h3",
+          "catalog": "projection1",
+          "protocol": "aa-pub1",
+          "catalog_protocol": 3
+        },
+        "expected_binding": {
+          "publication": "p1",
+          "generation": 1,
+          "manifest": "m1",
+          "target": "demo-only",
+          "video": "synthetic-v1",
+          "media": "h1",
+          "subtitle": "h2",
+          "learning": "h3",
+          "catalog": "projection1",
+          "protocol": "aa-pub1",
+          "catalog_protocol": 3
+        },
+        "already_recorded": false,
+        "accepted_at": 1999,
+        "deadline": 2000
+      },
+      "expected": "REJECT"
+    },
+    {
+      "id": "receipt-wrong-generation",
+      "kind": "receipt",
+      "input": {
+        "quality": true,
+        "catalog": true,
+        "actual_binding": {
+          "publication": "p1",
+          "generation": "mismatch",
+          "manifest": "m1",
+          "target": "demo-only",
+          "video": "synthetic-v1",
+          "media": "h1",
+          "subtitle": "h2",
+          "learning": "h3",
+          "catalog": "projection1",
+          "protocol": "aa-pub1",
+          "catalog_protocol": 3
+        },
+        "expected_binding": {
+          "publication": "p1",
+          "generation": 1,
+          "manifest": "m1",
+          "target": "demo-only",
+          "video": "synthetic-v1",
+          "media": "h1",
+          "subtitle": "h2",
+          "learning": "h3",
+          "catalog": "projection1",
+          "protocol": "aa-pub1",
+          "catalog_protocol": 3
+        },
+        "already_recorded": false,
+        "accepted_at": 1999,
+        "deadline": 2000
+      },
+      "expected": "REJECT"
+    },
+    {
+      "id": "receipt-wrong-manifest",
+      "kind": "receipt",
+      "input": {
+        "quality": true,
+        "catalog": true,
+        "actual_binding": {
+          "publication": "p1",
+          "generation": 1,
+          "manifest": "mismatch",
+          "target": "demo-only",
+          "video": "synthetic-v1",
+          "media": "h1",
+          "subtitle": "h2",
+          "learning": "h3",
+          "catalog": "projection1",
+          "protocol": "aa-pub1",
+          "catalog_protocol": 3
+        },
+        "expected_binding": {
+          "publication": "p1",
+          "generation": 1,
+          "manifest": "m1",
+          "target": "demo-only",
+          "video": "synthetic-v1",
+          "media": "h1",
+          "subtitle": "h2",
+          "learning": "h3",
+          "catalog": "projection1",
+          "protocol": "aa-pub1",
+          "catalog_protocol": 3
+        },
+        "already_recorded": false,
+        "accepted_at": 1999,
+        "deadline": 2000
+      },
+      "expected": "REJECT"
+    },
+    {
+      "id": "receipt-wrong-target",
+      "kind": "receipt",
+      "input": {
+        "quality": true,
+        "catalog": true,
+        "actual_binding": {
+          "publication": "p1",
+          "generation": 1,
+          "manifest": "m1",
+          "target": "mismatch",
+          "video": "synthetic-v1",
+          "media": "h1",
+          "subtitle": "h2",
+          "learning": "h3",
+          "catalog": "projection1",
+          "protocol": "aa-pub1",
+          "catalog_protocol": 3
+        },
+        "expected_binding": {
+          "publication": "p1",
+          "generation": 1,
+          "manifest": "m1",
+          "target": "demo-only",
+          "video": "synthetic-v1",
+          "media": "h1",
+          "subtitle": "h2",
+          "learning": "h3",
+          "catalog": "projection1",
+          "protocol": "aa-pub1",
+          "catalog_protocol": 3
+        },
+        "already_recorded": false,
+        "accepted_at": 1999,
+        "deadline": 2000
+      },
+      "expected": "REJECT"
+    },
+    {
+      "id": "receipt-wrong-video",
+      "kind": "receipt",
+      "input": {
+        "quality": true,
+        "catalog": true,
+        "actual_binding": {
+          "publication": "p1",
+          "generation": 1,
+          "manifest": "m1",
+          "target": "demo-only",
+          "video": "mismatch",
+          "media": "h1",
+          "subtitle": "h2",
+          "learning": "h3",
+          "catalog": "projection1",
+          "protocol": "aa-pub1",
+          "catalog_protocol": 3
+        },
+        "expected_binding": {
+          "publication": "p1",
+          "generation": 1,
+          "manifest": "m1",
+          "target": "demo-only",
+          "video": "synthetic-v1",
+          "media": "h1",
+          "subtitle": "h2",
+          "learning": "h3",
+          "catalog": "projection1",
+          "protocol": "aa-pub1",
+          "catalog_protocol": 3
+        },
+        "already_recorded": false,
+        "accepted_at": 1999,
+        "deadline": 2000
+      },
+      "expected": "REJECT"
+    },
+    {
+      "id": "receipt-wrong-media",
+      "kind": "receipt",
+      "input": {
+        "quality": true,
+        "catalog": true,
+        "actual_binding": {
+          "publication": "p1",
+          "generation": 1,
+          "manifest": "m1",
+          "target": "demo-only",
+          "video": "synthetic-v1",
+          "media": "mismatch",
+          "subtitle": "h2",
+          "learning": "h3",
+          "catalog": "projection1",
+          "protocol": "aa-pub1",
+          "catalog_protocol": 3
+        },
+        "expected_binding": {
+          "publication": "p1",
+          "generation": 1,
+          "manifest": "m1",
+          "target": "demo-only",
+          "video": "synthetic-v1",
+          "media": "h1",
+          "subtitle": "h2",
+          "learning": "h3",
+          "catalog": "projection1",
+          "protocol": "aa-pub1",
+          "catalog_protocol": 3
+        },
+        "already_recorded": false,
+        "accepted_at": 1999,
+        "deadline": 2000
+      },
+      "expected": "REJECT"
+    },
+    {
+      "id": "receipt-wrong-subtitle",
+      "kind": "receipt",
+      "input": {
+        "quality": true,
+        "catalog": true,
+        "actual_binding": {
+          "publication": "p1",
+          "generation": 1,
+          "manifest": "m1",
+          "target": "demo-only",
+          "video": "synthetic-v1",
+          "media": "h1",
+          "subtitle": "mismatch",
+          "learning": "h3",
+          "catalog": "projection1",
+          "protocol": "aa-pub1",
+          "catalog_protocol": 3
+        },
+        "expected_binding": {
+          "publication": "p1",
+          "generation": 1,
+          "manifest": "m1",
+          "target": "demo-only",
+          "video": "synthetic-v1",
+          "media": "h1",
+          "subtitle": "h2",
+          "learning": "h3",
+          "catalog": "projection1",
+          "protocol": "aa-pub1",
+          "catalog_protocol": 3
+        },
+        "already_recorded": false,
+        "accepted_at": 1999,
+        "deadline": 2000
+      },
+      "expected": "REJECT"
+    },
+    {
+      "id": "receipt-wrong-learning",
+      "kind": "receipt",
+      "input": {
+        "quality": true,
+        "catalog": true,
+        "actual_binding": {
+          "publication": "p1",
+          "generation": 1,
+          "manifest": "m1",
+          "target": "demo-only",
+          "video": "synthetic-v1",
+          "media": "h1",
+          "subtitle": "h2",
+          "learning": "mismatch",
+          "catalog": "projection1",
+          "protocol": "aa-pub1",
+          "catalog_protocol": 3
+        },
+        "expected_binding": {
+          "publication": "p1",
+          "generation": 1,
+          "manifest": "m1",
+          "target": "demo-only",
+          "video": "synthetic-v1",
+          "media": "h1",
+          "subtitle": "h2",
+          "learning": "h3",
+          "catalog": "projection1",
+          "protocol": "aa-pub1",
+          "catalog_protocol": 3
+        },
+        "already_recorded": false,
+        "accepted_at": 1999,
+        "deadline": 2000
+      },
+      "expected": "REJECT"
+    },
+    {
+      "id": "receipt-wrong-catalog",
+      "kind": "receipt",
+      "input": {
+        "quality": true,
+        "catalog": true,
+        "actual_binding": {
+          "publication": "p1",
+          "generation": 1,
+          "manifest": "m1",
+          "target": "demo-only",
+          "video": "synthetic-v1",
+          "media": "h1",
+          "subtitle": "h2",
+          "learning": "h3",
+          "catalog": "mismatch",
+          "protocol": "aa-pub1",
+          "catalog_protocol": 3
+        },
+        "expected_binding": {
+          "publication": "p1",
+          "generation": 1,
+          "manifest": "m1",
+          "target": "demo-only",
+          "video": "synthetic-v1",
+          "media": "h1",
+          "subtitle": "h2",
+          "learning": "h3",
+          "catalog": "projection1",
+          "protocol": "aa-pub1",
+          "catalog_protocol": 3
+        },
+        "already_recorded": false,
+        "accepted_at": 1999,
+        "deadline": 2000
+      },
+      "expected": "REJECT"
+    },
+    {
+      "id": "receipt-wrong-protocol",
+      "kind": "receipt",
+      "input": {
+        "quality": true,
+        "catalog": true,
+        "actual_binding": {
+          "publication": "p1",
+          "generation": 1,
+          "manifest": "m1",
+          "target": "demo-only",
+          "video": "synthetic-v1",
+          "media": "h1",
+          "subtitle": "h2",
+          "learning": "h3",
+          "catalog": "projection1",
+          "protocol": "mismatch",
+          "catalog_protocol": 3
+        },
+        "expected_binding": {
+          "publication": "p1",
+          "generation": 1,
+          "manifest": "m1",
+          "target": "demo-only",
+          "video": "synthetic-v1",
+          "media": "h1",
+          "subtitle": "h2",
+          "learning": "h3",
+          "catalog": "projection1",
+          "protocol": "aa-pub1",
+          "catalog_protocol": 3
+        },
+        "already_recorded": false,
+        "accepted_at": 1999,
+        "deadline": 2000
+      },
+      "expected": "REJECT"
+    },
+    {
+      "id": "receipt-wrong-catalog_protocol",
+      "kind": "receipt",
+      "input": {
+        "quality": true,
+        "catalog": true,
+        "actual_binding": {
+          "publication": "p1",
+          "generation": 1,
+          "manifest": "m1",
+          "target": "demo-only",
+          "video": "synthetic-v1",
+          "media": "h1",
+          "subtitle": "h2",
+          "learning": "h3",
+          "catalog": "projection1",
+          "protocol": "aa-pub1",
+          "catalog_protocol": "mismatch"
+        },
+        "expected_binding": {
+          "publication": "p1",
+          "generation": 1,
+          "manifest": "m1",
+          "target": "demo-only",
+          "video": "synthetic-v1",
+          "media": "h1",
+          "subtitle": "h2",
+          "learning": "h3",
+          "catalog": "projection1",
+          "protocol": "aa-pub1",
+          "catalog_protocol": 3
+        },
+        "already_recorded": false,
+        "accepted_at": 1999,
+        "deadline": 2000
+      },
+      "expected": "REJECT"
+    },
+    {
+      "id": "missing-catalog",
+      "kind": "receipt",
+      "input": {
+        "quality": true,
+        "catalog": false,
+        "actual_binding": {
+          "publication": "p1",
+          "generation": 1,
+          "manifest": "m1",
+          "target": "demo-only",
+          "video": "synthetic-v1",
+          "media": "h1",
+          "subtitle": "h2",
+          "learning": "h3",
+          "catalog": "projection1",
+          "protocol": "aa-pub1",
+          "catalog_protocol": 3
+        },
+        "expected_binding": {
+          "publication": "p1",
+          "generation": 1,
+          "manifest": "m1",
+          "target": "demo-only",
+          "video": "synthetic-v1",
+          "media": "h1",
+          "subtitle": "h2",
+          "learning": "h3",
+          "catalog": "projection1",
+          "protocol": "aa-pub1",
+          "catalog_protocol": 3
+        },
+        "already_recorded": false,
+        "accepted_at": 1999,
+        "deadline": 2000
+      },
+      "expected": "REJECT"
+    },
+    {
+      "id": "quality-missing",
+      "kind": "receipt",
+      "input": {
+        "quality": false,
+        "catalog": true,
+        "actual_binding": {
+          "publication": "p1",
+          "generation": 1,
+          "manifest": "m1",
+          "target": "demo-only",
+          "video": "synthetic-v1",
+          "media": "h1",
+          "subtitle": "h2",
+          "learning": "h3",
+          "catalog": "projection1",
+          "protocol": "aa-pub1",
+          "catalog_protocol": 3
+        },
+        "expected_binding": {
+          "publication": "p1",
+          "generation": 1,
+          "manifest": "m1",
+          "target": "demo-only",
+          "video": "synthetic-v1",
+          "media": "h1",
+          "subtitle": "h2",
+          "learning": "h3",
+          "catalog": "projection1",
+          "protocol": "aa-pub1",
+          "catalog_protocol": 3
+        },
+        "already_recorded": false,
+        "accepted_at": 1999,
+        "deadline": 2000
+      },
+      "expected": "REJECT"
+    },
+    {
+      "id": "receipt-at-deadline",
+      "kind": "receipt",
+      "input": {
+        "quality": true,
+        "catalog": true,
+        "actual_binding": {
+          "publication": "p1",
+          "generation": 1,
+          "manifest": "m1",
+          "target": "demo-only",
+          "video": "synthetic-v1",
+          "media": "h1",
+          "subtitle": "h2",
+          "learning": "h3",
+          "catalog": "projection1",
+          "protocol": "aa-pub1",
+          "catalog_protocol": 3
+        },
+        "expected_binding": {
+          "publication": "p1",
+          "generation": 1,
+          "manifest": "m1",
+          "target": "demo-only",
+          "video": "synthetic-v1",
+          "media": "h1",
+          "subtitle": "h2",
+          "learning": "h3",
+          "catalog": "projection1",
+          "protocol": "aa-pub1",
+          "catalog_protocol": 3
+        },
+        "already_recorded": false,
+        "accepted_at": 2000,
+        "deadline": 2000
+      },
+      "expected": "LATE"
+    },
+    {
+      "id": "receipt-after-deadline",
+      "kind": "receipt",
+      "input": {
+        "quality": true,
+        "catalog": true,
+        "actual_binding": {
+          "publication": "p1",
+          "generation": 1,
+          "manifest": "m1",
+          "target": "demo-only",
+          "video": "synthetic-v1",
+          "media": "h1",
+          "subtitle": "h2",
+          "learning": "h3",
+          "catalog": "projection1",
+          "protocol": "aa-pub1",
+          "catalog_protocol": 3
+        },
+        "expected_binding": {
+          "publication": "p1",
+          "generation": 1,
+          "manifest": "m1",
+          "target": "demo-only",
+          "video": "synthetic-v1",
+          "media": "h1",
+          "subtitle": "h2",
+          "learning": "h3",
+          "catalog": "projection1",
+          "protocol": "aa-pub1",
+          "catalog_protocol": 3
+        },
+        "already_recorded": false,
+        "accepted_at": 2100,
+        "deadline": 2000
+      },
+      "expected": "LATE"
+    },
+    {
+      "id": "receipt-replayed",
+      "kind": "receipt",
+      "input": {
+        "quality": true,
+        "catalog": true,
+        "actual_binding": {
+          "publication": "p1",
+          "generation": 1,
+          "manifest": "m1",
+          "target": "demo-only",
+          "video": "synthetic-v1",
+          "media": "h1",
+          "subtitle": "h2",
+          "learning": "h3",
+          "catalog": "projection1",
+          "protocol": "aa-pub1",
+          "catalog_protocol": 3
+        },
+        "expected_binding": {
+          "publication": "p1",
+          "generation": 1,
+          "manifest": "m1",
+          "target": "demo-only",
+          "video": "synthetic-v1",
+          "media": "h1",
+          "subtitle": "h2",
+          "learning": "h3",
+          "catalog": "projection1",
+          "protocol": "aa-pub1",
+          "catalog_protocol": 3
+        },
+        "already_recorded": true,
+        "accepted_at": 1999,
+        "deadline": 2000
+      },
+      "expected": "REPLAY"
+    },
+    {
+      "id": "target-full",
+      "kind": "reservation",
+      "input": {
+        "credit": 2,
+        "possible": 0,
+        "target": 2,
+        "physical": 0,
+        "possible_today": 0,
+        "cap": 5
+      },
+      "expected": "STOP"
+    },
+    {
+      "id": "unknown-reservation",
+      "kind": "reservation",
+      "input": {
+        "credit": 4,
+        "possible": 1,
+        "target": 5,
+        "physical": 0,
+        "possible_today": 0,
+        "cap": 5
+      },
+      "expected": "STOP"
+    },
+    {
+      "id": "physical-cap-full",
+      "kind": "reservation",
+      "input": {
+        "credit": 0,
+        "possible": 0,
+        "target": 5,
+        "physical": 5,
+        "possible_today": 0,
+        "cap": 5
+      },
+      "expected": "STOP"
+    },
+    {
+      "id": "pending-physical-full",
+      "kind": "reservation",
+      "input": {
+        "credit": 0,
+        "possible": 0,
+        "target": 5,
+        "physical": 4,
+        "possible_today": 1,
+        "cap": 5
+      },
+      "expected": "STOP"
+    },
+    {
+      "id": "one-free",
+      "kind": "reservation",
+      "input": {
+        "credit": 3,
+        "possible": 1,
+        "target": 5,
+        "physical": 3,
+        "possible_today": 1,
+        "cap": 5
+      },
+      "expected": "RESERVE"
+    },
+    {
+      "id": "quota-zero",
+      "kind": "budget",
+      "input": {
+        "limit": {
+          "calls": 0,
+          "tokens": 0,
+          "currency": 0
+        },
+        "used": {
+          "calls": 0,
+          "tokens": 0,
+          "currency": 0
+        },
+        "unknown": {
+          "calls": 0,
+          "tokens": 0,
+          "currency": 0
+        },
+        "request": {
+          "calls": 1,
+          "tokens": 1,
+          "currency": 1
+        }
+      },
+      "expected": "STOP"
+    },
+    {
+      "id": "unknown-holds-budget",
+      "kind": "budget",
+      "input": {
+        "limit": {
+          "calls": 5,
+          "tokens": 5,
+          "currency": 5
+        },
+        "used": {
+          "calls": 3,
+          "tokens": 3,
+          "currency": 3
+        },
+        "unknown": {
+          "calls": 2,
+          "tokens": 2,
+          "currency": 2
+        },
+        "request": {
+          "calls": 1,
+          "tokens": 1,
+          "currency": 1
+        }
+      },
+      "expected": "STOP"
+    },
+    {
+      "id": "last-budget",
+      "kind": "budget",
+      "input": {
+        "limit": {
+          "calls": 5,
+          "tokens": 5,
+          "currency": 5
+        },
+        "used": {
+          "calls": 3,
+          "tokens": 3,
+          "currency": 3
+        },
+        "unknown": {
+          "calls": 1,
+          "tokens": 1,
+          "currency": 1
+        },
+        "request": {
+          "calls": 1,
+          "tokens": 1,
+          "currency": 1
+        }
+      },
+      "expected": "CALL"
+    },
+    {
+      "id": "carry-unknown",
+      "kind": "carry",
+      "input": {
+        "prior_effects": [
+          {
+            "publication_id": "stable-pub",
+            "state": "UNKNOWN",
+            "effect_day": null
+          }
+        ],
+        "today": "D+1",
+        "known_today": 0,
+        "cap": 5
+      },
+      "expected": {
+        "barrier": true,
+        "new_slots": 0
+      }
+    },
+    {
+      "id": "carry-still-unknown-third-day",
+      "kind": "carry",
+      "input": {
+        "prior_effects": [
+          {
+            "publication_id": "stable-pub",
+            "state": "UNKNOWN",
+            "effect_day": null
+          }
+        ],
+        "today": "D+3",
+        "known_today": 0,
+        "cap": 5
+      },
+      "expected": {
+        "barrier": true,
+        "new_slots": 0
+      }
+    },
+    {
+      "id": "late-effective-today",
+      "kind": "carry",
+      "input": {
+        "prior_effects": [
+          {
+            "publication_id": "stable-pub",
+            "state": "VERIFIED",
+            "effect_day": "D+1"
+          }
+        ],
+        "today": "D+1",
+        "known_today": 0,
+        "cap": 5
+      },
+      "expected": {
+        "barrier": false,
+        "new_slots": 4
+      }
+    },
+    {
+      "id": "late-proof-old-day",
+      "kind": "carry",
+      "input": {
+        "prior_effects": [
+          {
+            "publication_id": "stable-pub",
+            "state": "VERIFIED",
+            "effect_day": "D"
+          }
+        ],
+        "today": "D+1",
+        "known_today": 0,
+        "cap": 5
+      },
+      "expected": {
+        "barrier": false,
+        "new_slots": 5
+      }
+    },
+    {
+      "id": "effect-date-unproven",
+      "kind": "carry",
+      "input": {
+        "prior_effects": [
+          {
+            "publication_id": "stable-pub",
+            "state": "VERIFIED",
+            "effect_day": null
+          }
+        ],
+        "today": "D+1",
+        "known_today": 0,
+        "cap": 5
+      },
+      "expected": {
+        "barrier": true,
+        "new_slots": 0
+      }
+    },
+    {
+      "id": "authoritative-no-effect",
+      "kind": "carry",
+      "input": {
+        "prior_effects": [
+          {
+            "publication_id": "stable-pub",
+            "state": "PROVEN_NO_EFFECT",
+            "effect_day": null
+          }
+        ],
+        "today": "D+1",
+        "known_today": 0,
+        "cap": 5
+      },
+      "expected": {
+        "barrier": false,
+        "new_slots": 5
+      }
+    },
+    {
+      "id": "late-settlement-idempotent",
+      "kind": "carry",
+      "input": {
+        "prior_effects": [
+          {
+            "publication_id": "stable-pub",
+            "state": "VERIFIED",
+            "effect_day": "D+1"
+          },
+          {
+            "publication_id": "stable-pub",
+            "state": "VERIFIED",
+            "effect_day": "D+1"
+          }
+        ],
+        "today": "D+1",
+        "known_today": 0,
+        "cap": 5
+      },
+      "expected": {
+        "barrier": false,
+        "new_slots": 4
+      }
+    },
+    {
+      "id": "physical-already-four",
+      "kind": "carry",
+      "input": {
+        "prior_effects": [
+          {
+            "publication_id": "stable-pub",
+            "state": "VERIFIED",
+            "effect_day": "D+1"
+          }
+        ],
+        "today": "D+1",
+        "known_today": 4,
+        "cap": 5
+      },
+      "expected": {
+        "barrier": false,
+        "new_slots": 0
+      }
+    },
+    {
+      "id": "recovery-DISPATCHED",
+      "kind": "recovery",
+      "input": {
+        "effect": "DISPATCHED",
+        "submitted_fence": 7,
+        "current_fence": 7
+      },
+      "expected": "READ_ONLY_SAME_PUBLICATION"
+    },
+    {
+      "id": "recovery-UNKNOWN",
+      "kind": "recovery",
+      "input": {
+        "effect": "UNKNOWN",
+        "submitted_fence": 7,
+        "current_fence": 7
+      },
+      "expected": "READ_ONLY_SAME_PUBLICATION"
+    },
+    {
+      "id": "recovery-PROVEN_NO_EFFECT",
+      "kind": "recovery",
+      "input": {
+        "effect": "PROVEN_NO_EFFECT",
+        "submitted_fence": 7,
+        "current_fence": 7
+      },
+      "expected": "REEVALUATE_ADMISSION"
+    },
+    {
+      "id": "recovery-VERIFIED",
+      "kind": "recovery",
+      "input": {
+        "effect": "VERIFIED",
+        "submitted_fence": 7,
+        "current_fence": 7
+      },
+      "expected": "USE_DURABLE_RECEIPT"
+    },
+    {
+      "id": "stale-fence",
+      "kind": "recovery",
+      "input": {
+        "effect": "VERIFIED",
+        "submitted_fence": 6,
+        "current_fence": 7
+      },
+      "expected": "REJECT_STALE"
+    },
+    {
+      "id": "closing-no-catchup",
+      "kind": "state",
+      "input": {
+        "current": "CLOSING",
+        "action": "catchup"
+      },
+      "expected": "RUN_CLOSED"
+    },
+    {
+      "id": "closed-no-resume",
+      "kind": "state",
+      "input": {
+        "current": "PARTIAL",
+        "action": "resume"
+      },
+      "expected": "RUN_CLOSED"
+    },
+    {
+      "id": "cancelled-no-resume",
+      "kind": "state",
+      "input": {
+        "current": "CANCELLED",
+        "action": "resume"
+      },
+      "expected": "RUN_CLOSED"
+    },
+    {
+      "id": "late-append",
+      "kind": "state",
+      "input": {
+        "current": "PARTIAL",
+        "action": "late_receipt"
+      },
+      "expected": "APPEND_LATE_ONLY"
+    },
+    {
+      "id": "active-catchup",
+      "kind": "state",
+      "input": {
+        "current": "ACTIVE",
+        "action": "catchup"
+      },
+      "expected": "REUSE_SAME_RUN"
+    }
+  ]
+}

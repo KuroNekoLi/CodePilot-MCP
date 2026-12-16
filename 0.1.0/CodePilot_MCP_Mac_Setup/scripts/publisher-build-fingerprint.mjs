@@ -6,7 +6,7 @@ import {fileURLToPath} from "node:url";
 const PACKAGE="0.1.0/CodePilot_MCP_Mac_Setup";
 const root=fileURLToPath(new URL("../../..",import.meta.url));
 const git=(repo,...args)=>execFileSync("git",args,{cwd:repo,maxBuffer:64*1024*1024});
-export const inputs=["Dockerfile.publisher",".dockerignore","scripts/publisher-build-fingerprint.mjs","scripts/publisher-image-release.sh","scripts/verify-elp-projection-bundle.mjs","runtime/elp-projection","package.json","package-lock.json","tsconfig.json","tsconfig.publisher.json","src/publisher","src/coordinator/firebase-service-account.ts","src/workflows/bbc-firebase-sync.ts","src/workflows/bbc-quality.ts","src/workflows/bbc-publication-limits.ts","src/storage.ts","skills/learning-content/chatgpt-learning-kit"];
+export const inputs=["Dockerfile.publisher",".dockerignore","scripts/publisher-build-fingerprint.mjs","scripts/publisher-image-release.sh","scripts/verify-elp-projection-bundle.mjs","scripts/scheduled-publication-view.cjs","runtime/elp-projection","package.json","package-lock.json","tsconfig.json","tsconfig.publisher.json","src/publisher","src/coordinator/firebase-service-account.ts","src/coordinator/schedule-policy.ts","src/coordinator/staging-scope.ts","src/workflows/bbc-firebase-sync.ts","src/workflows/bbc-quality.ts","src/workflows/bbc-publication-limits.ts","src/storage.ts","skills/learning-content/chatgpt-learning-kit"];
 export function fingerprint({repo=root,ref="HEAD",prefix=PACKAGE,epoch="",platform="linux/amd64"}={}){
  if(!/^[A-Za-z0-9._-]{0,80}$/.test(epoch))throw Error("Invalid Publisher build epoch");
  const tree=git(repo,"rev-parse","--verify",ref+"^{tree}").toString().trim(),pathFor=p=>prefix?`${prefix}/${p}`:p;

@@ -12,6 +12,12 @@ import { initOriginalBudget,reserveOriginalBudget,settleOriginalBudget,originalB
 import {initDiscoveryRegistry} from "./discovery-registry.js";
 import {initYoutubeAdmission,productionYoutubeChannels,youtubeCandidateAllowed,reserveYoutubeAdmission,youtubeJobAdmissionAllowed} from "./youtube-admission.js";
 import { migrateBbcJobIdentity } from "./bbc-job-dedup.js";
+import { applySchedulerCommand, attachSchedulerRoot, initializeSchedulerSchema, inspectSchedulerRoot,
+  observeSchedulerClock, schedulerFlags, schedulerManualDemand, schedulerRoot,
+  type SchedulerActor, type SchedulerRoot } from "./scheduler-store.js";
+import { accept, commandDigest, dayWindow, instant, occurrenceKey, reject, resourceAdmission, runtimeAdmission, scheduledFlagsAllow, sourceAdmission, taipeiBusinessDate,
+  type Decision, type PublicationBinding, type SourceEvidence } from "./schedule-policy.js";
+import type { CoreCommand, RunProjection } from "./schedule-reducer.js";
 import Database from "better-sqlite3";
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { chmodSync, closeSync, lstatSync, mkdirSync, openSync } from "node:fs";
@@ -26,6 +32,7 @@ export type WorkflowDefinition = { workflow_id: string; version: string; stages:
 export type WorkerIdentity = { worker_id: string; device_id: string; runtime_id: string; session_id: string; instance_id: string; platform: string; capabilities: string[] };
 export type CoordinatorJob = {
   job_id: string; workflow_id: string; job_key: string; title: string; stage: string; status: CoordinatorStatus; agent_slot?: number;
+  lane?: "MANUAL" | "SCHEDULED";
   priority: number; attempt: number; max_attempts: number; required_capabilities: string[];
   lease_owner: string | null; lease_until_ms: number | null; fencing_token: number;
   available_at_ms: number; checkpoint: Record<string, unknown>; created_at_ms: number; updated_at_ms: number;
@@ -85,24 +92,54 @@ export function setCoordinatorMaintenance(db:Database.Database,enabled:boolean,g
  }).immediate();
 }
 
-export function openCoordinatorDatabase(path: string): Database.Database {
+export function openCoordinatorDatabase(path: string, scheduler?: SchedulerRoot): Database.Database {
   const target = resolve(path);
-  mkdirSync(dirname(target), { recursive: true, mode: 0o700 });
-  try { closeSync(openSync(target, "wx", 0o600)); }
-  catch (error) { if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error; }
+  if (!scheduler || scheduler.initialize === true) {
+    mkdirSync(dirname(target), { recursive: true, mode: 0o700 });
+    try { closeSync(openSync(target, "wx", 0o600)); }
+    catch (error) { if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error; }
+  }
   for (const file of [target, `${target}-wal`, `${target}-shm`]) {
     try {
       const stat = lstatSync(file);
       if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1) throw new Error("COORDINATOR_DATABASE_PATH_UNSAFE");
-      if (process.platform !== "win32" && (stat.mode & 0o077) !== 0) chmodSync(file, 0o600);
     } catch (error) { if (file === target || (error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
   }
-  const db = new Database(target, { timeout: 5000 });
-  db.pragma("journal_mode = WAL");
-  db.pragma("foreign_keys = ON");
-  db.pragma("busy_timeout = 5000");
-  const schemaVersion = Number(db.pragma("user_version", { simple: true }));
-  if (schemaVersion > 5) { db.close(); throw new Error("COORDINATOR_DATABASE_VERSION_UNSUPPORTED"); }
+  const db = new Database(target, { timeout: 5000, fileMustExist: true });
+  try {
+    const version = Number(db.pragma("user_version", {simple:true}));
+    if (scheduler) inspectSchedulerRoot(db, version, scheduler);
+    else if (version > 5) throw Error("COORDINATOR_DATABASE_VERSION_UNSUPPORTED");
+    if (process.platform !== "win32") {
+      for (const file of [target, `${target}-wal`, `${target}-shm`]) {
+        try { if ((lstatSync(file).mode & 0o077) !== 0) chmodSync(file, 0o600); }
+        catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
+      }
+    }
+    db.pragma("journal_mode = WAL");
+    db.pragma("foreign_keys = ON");
+    db.pragma("busy_timeout = 5000");
+    if (scheduler) db.pragma("synchronous = FULL");
+    db.transaction(() => {
+      const current = Number(db.pragma("user_version", {simple:true}));
+      if (scheduler) {
+        if (inspectSchedulerRoot(db, current, scheduler) === "OPEN") return;
+        initializeCoordinatorSchema(db, 0);
+        initializeSchedulerSchema(db, scheduler);
+      } else {
+        if (current > 5) throw Error("COORDINATOR_DATABASE_VERSION_UNSUPPORTED");
+        initializeCoordinatorSchema(db, current);
+      }
+    }).immediate();
+    if (scheduler) attachSchedulerRoot(db, scheduler);
+    return db;
+  } catch (error) {
+    db.close();
+    throw error;
+  }
+}
+
+function initializeCoordinatorSchema(db: Database.Database, schemaVersion: number): void {
   db.exec(`
     CREATE TABLE IF NOT EXISTS coordinator_workflows (
       workflow_id TEXT PRIMARY KEY, version TEXT NOT NULL, stages_json TEXT NOT NULL,
@@ -235,12 +272,10 @@ export function openCoordinatorDatabase(path: string): Database.Database {
   db.exec(`CREATE INDEX IF NOT EXISTS coordinator_publications_queue ON coordinator_publications(state,publisher_lease_until_ms,created_at_ms);
     CREATE INDEX IF NOT EXISTS coordinator_publications_target ON coordinator_publications(target_key,publication_generation);`);
   const needsBbcIdentityMigration=!db.prepare("SELECT 1 FROM sqlite_master WHERE type='index' AND name='coordinator_bbc_video_identity'").get();
-  try{
-    if(schemaVersion>0&&schemaVersion<4&&!drainCounts(db,{type:"GLOBAL",id:"GLOBAL"}).drained)throw Error("COORDINATOR_MAINTENANCE_NOT_DRAINED");
-    initializeMaintenance(db,schemaVersion);
-  }catch(error){db.close();throw error;}
+  if(schemaVersion>0&&schemaVersion<4&&!drainCounts(db,{type:"GLOBAL",id:"GLOBAL"}).drained)throw Error("COORDINATOR_MAINTENANCE_NOT_DRAINED");
+  initializeMaintenance(db,schemaVersion);
   if(schemaVersion===4){
-    try{db.transaction(()=>{
+    db.transaction(()=>{
       db.exec(`DROP INDEX IF EXISTS maintenance_active_scope;
         CREATE TABLE maintenance_sessions_v5(
           session_id TEXT PRIMARY KEY,scope_type TEXT NOT NULL CHECK(scope_type IN ('GLOBAL','WORKER','PUBLISHER')),scope_id TEXT NOT NULL,
@@ -255,11 +290,10 @@ export function openCoordinatorDatabase(path: string): Database.Database {
         DROP TABLE maintenance_sessions;
         ALTER TABLE maintenance_sessions_v5 RENAME TO maintenance_sessions;
         CREATE UNIQUE INDEX maintenance_active_scope ON maintenance_sessions(scope_type,scope_id) WHERE state NOT IN ('COMPLETED','ROLLED_BACK','CANCELLED');`);
-    }).immediate();}catch(error){db.close();throw error;}
+    }).immediate();
   }
   if(needsBbcIdentityMigration){
-    try{migrateBbcJobIdentity(db,()=>{if(schemaVersion>0&&!getCoordinatorMaintenance(db).drained)throw new Error("COORDINATOR_MAINTENANCE_NOT_DRAINED");});}
-    catch(error){db.close();throw error;}
+    migrateBbcJobIdentity(db,()=>{if(schemaVersion>0&&!getCoordinatorMaintenance(db).drained)throw new Error("COORDINATOR_MAINTENANCE_NOT_DRAINED");});
   }
   initOriginalBudget(db);
   initDiscoveryRegistry(db);
@@ -275,7 +309,6 @@ export function openCoordinatorDatabase(path: string): Database.Database {
     PRIMARY KEY(requester_id,request_id)
   ) STRICT;`);
   db.pragma("user_version = 5");
-  return db;
 }
 
 function migratePublicationV1ToV2(db:Database.Database) {
@@ -327,8 +360,18 @@ function cleanCapabilities(values: string[]): string[] {
   if (values.length > 100 || values.some(x => !capabilityPattern.test(x))) throw new Error("COORDINATOR_CAPABILITY_INVALID");
   return [...new Set(values)].sort();
 }
+// Reuse only fixed SQL. All authority facts are still read from SQLite per invocation.
+const fixedStoreStatements = new WeakMap<Database.Database,Map<string,Database.Statement>>();
+function fixedStatement(db: Database.Database, sql: string): Database.Statement {
+  let statements = fixedStoreStatements.get(db);
+  if (!statements) fixedStoreStatements.set(db,statements = new Map());
+  let statement = statements.get(sql);
+  if (!statement) statements.set(sql,statement = db.prepare(sql));
+  return statement;
+}
+
 function event(db: Database.Database, input: { workflow_id: string; job_id?: string; worker_id?: string; event_type: string; fencing_token?: number; payload?: unknown; now: number }) {
-  db.prepare("INSERT INTO coordinator_events VALUES(?,?,?,?,?,?,?,?)").run(randomUUID(), input.workflow_id, input.job_id ?? null,
+  fixedStatement(db,"INSERT INTO coordinator_events VALUES(?,?,?,?,?,?,?,?)").run(randomUUID(), input.workflow_id, input.job_id ?? null,
     input.worker_id ?? null, input.event_type, input.fencing_token ?? null, JSON.stringify(input.payload ?? {}), input.now);
 }
 function decodeJob(row: Record<string, unknown>): CoordinatorJob {
@@ -337,7 +380,7 @@ function decodeJob(row: Record<string, unknown>): CoordinatorJob {
     checkpoint: JSON.parse(String(checkpoint_json)) };
 }
 function workflow(db: Database.Database, workflowId: string): WorkflowDefinition {
-  const row = db.prepare("SELECT workflow_id,version,stages_json FROM coordinator_workflows WHERE workflow_id=?").get(workflowId) as { workflow_id:string;version:string;stages_json:string } | undefined;
+  const row = fixedStatement(db,"SELECT workflow_id,version,stages_json FROM coordinator_workflows WHERE workflow_id=?").get(workflowId) as { workflow_id:string;version:string;stages_json:string } | undefined;
   if (!row) throw new Error("COORDINATOR_WORKFLOW_NOT_FOUND");
   return { workflow_id: row.workflow_id, version: row.version, stages: JSON.parse(row.stages_json) };
 }
@@ -362,7 +405,7 @@ export function assertWorkerLease(db:Database.Database,jobId:string,workerId:str
   return assertLease(db,jobId,{worker_id:workerId,fencing_token:fencingToken},now);
 }
 
-export function registerWorkflow(db: Database.Database, input: WorkflowDefinition, now = Date.now()) {
+export function normalizeWorkflowDefinition(input: WorkflowDefinition): WorkflowDefinition {
   if (!validId(input.workflow_id) || !/^[0-9A-Za-z][0-9A-Za-z.+_-]{0,39}$/.test(input.version) || input.stages.length < 1 || input.stages.length > 100)
     throw new Error("COORDINATOR_WORKFLOW_INVALID");
   const seen = new Set<string>();
@@ -373,6 +416,11 @@ export function registerWorkflow(db: Database.Database, input: WorkflowDefinitio
     return { id: stage.id, required_capabilities: cleanCapabilities(stage.required_capabilities ?? []),
       completion_artifacts: [...new Set(stage.completion_artifacts ?? [])], completion_receipts: [...new Set(stage.completion_receipts ?? [])] };
   });
+  return {workflow_id:input.workflow_id,version:input.version,stages};
+}
+
+export function registerWorkflow(db: Database.Database, input: WorkflowDefinition, now = Date.now()) {
+  const {stages}=normalizeWorkflowDefinition(input);
   if(isContentWorkflow(input.workflow_id)){
     const expected=contentWorkflowDefinition(input.workflow_id);
     const expectedStages=expected.stages.map(s=>({id:s.id,required_capabilities:cleanCapabilities(s.required_capabilities??[]),completion_artifacts:s.completion_artifacts??[],completion_receipts:s.completion_receipts??[]}));
@@ -457,6 +505,66 @@ export function getBbcWorkerToolCapabilities(db:Database.Database,workerId:strin
 
 export type CreateJobsResult={jobs:CoordinatorJob[];newly_created_job_keys:string[]};
 export type BbcDiscoverySweep={sweep_id:string;worker_id:string;agent_slot:number};
+type SchedulerWork = {readonly actor: SchedulerActor; readonly runId: string; readonly skillDigest?: string};
+type SchedulerJob = SchedulerWork & {readonly source: SourceEvidence};
+type JobInput = {job_key:string;title:string;stage?:string;priority?:number;max_attempts?:number;checkpoint?:Record<string,unknown>};
+
+export function schedulerWorkRun(db: Database.Database, work: SchedulerWork, workflow: string, now: number): RunProjection | undefined {
+  const root = schedulerRoot(db);
+  if (!root || !observeSchedulerClock(db, now) || root.scope.workflowId !== workflow ||
+      work.actor.role !== "OWNER" || work.actor.grantActive !== true ||
+      !runtimeAdmission(root.contract, work.actor.contract, true).ok ||
+      !scheduledFlagsAllow(schedulerFlags(work.actor), "EXECUTION") || effectiveSession(db) ||
+      !resourceAdmission({...work.actor.resources,
+        manualDemand: work.actor.resources.manualDemand || schedulerManualDemand(db, workflow, now)}).ok)
+    return undefined;
+  return activeSchedulerRun(db,work.runId,now);
+}
+
+export function activeSchedulerRun(db: Database.Database, runId: string, now: number): RunProjection | undefined {
+  const row = db.prepare(`SELECT r.body,o.schedule_id,o.business_date,o.revision,o.policy_digest FROM scheduler_runs r JOIN scheduler_occurrences o USING(run_id)
+    JOIN scheduler_policies p USING(schedule_id) WHERE r.run_id=? AND r.status='ACTIVE' AND p.status='ACTIVE'`)
+    .get(runId) as {body:string;schedule_id:string;business_date:string;revision:number;policy_digest:string} | undefined;
+  if (!row) return undefined;
+  const run = JSON.parse(row.body) as RunProjection;
+  if (run.runId !== runId || run.status !== "ACTIVE" || run.businessDate !== row.business_date ||
+      run.snapshot.scheduleId !== row.schedule_id || run.snapshot.revision !== row.revision ||
+      run.snapshotDigest !== row.policy_digest || commandDigest(run.snapshot) !== row.policy_digest ||
+      run.occurrence !== occurrenceKey(row.schedule_id,row.business_date)) return undefined;
+  const window = dayWindow(row.business_date,run.snapshot.startMinute);
+  return run.dueMs === window.dueMs && run.deadlineMs === window.deadlineMs && now >= window.dueMs && now < window.deadlineMs
+    ? run : undefined;
+}
+
+type ControlCommand = Exclude<CoreCommand, {type:"RESERVE_PUBLICATION"|"RECORD_DISPATCH"|"OBSERVE_EFFECT"|"RECORD_RECEIPT"}>;
+export function executeSchedulerControl(db: Database.Database, actor: SchedulerActor, command: ControlCommand, now = Date.now()): Decision<string> {
+  if (command.type !== "CREATE_SCHEDULE" && command.type !== "EDIT_SCHEDULE" && command.type !== "CONTROL_SCHEDULE" &&
+      command.type !== "OCCUR" && command.type !== "TRANSITION_RUN" && command.type !== "CLOSE_RUN" &&
+      command.type !== "FINALIZE_RUN") return reject("ACTION_NOT_AUTHORIZED");
+  return db.transaction(() => applySchedulerCommand(db, command, actor, now, {maintenance: !!effectiveSession(db)})).immediate();
+}
+
+export function createScheduledJob(db: Database.Database, work: SchedulerJob, item: JobInput, now = Date.now()): CoordinatorJob | null {
+  const root = schedulerRoot(db);
+  if (!root) return null;
+  return db.transaction(() => {
+    const run = schedulerWorkRun(db, work, root.scope.workflowId, now);
+    const video = root.scope.workflowId === BBC_WORKFLOW_ID ? bbcVideoId(item.job_key) : item.job_key;
+    if (!run || !video || work.source.videoId !== video || !run.snapshot.allowedChannelIds.includes(work.source.channelId) ||
+        !sourceAdmission(work.source, {startMs: run.deadlineMs-86_400_000, deadlineMs: run.deadlineMs}, now).ok ||
+        work.actor.materialLookup.checked !== true || work.actor.materialLookup.existingVideoIds.includes(video)) return null;
+    const prior = db.prepare(`SELECT j.job_id,x.run_id FROM coordinator_jobs j LEFT JOIN scheduler_run_jobs x USING(job_id)
+      WHERE j.workflow_id=? AND j.job_key IN (?,?)`).get(root.scope.workflowId, video, `bbc-${video}`) as
+      {job_id:string;run_id:string|null} | undefined;
+    if (prior) return prior.run_id === work.runId ? getJob(db, prior.job_id) ?? null : null;
+    const {jobs, newly_created_job_keys} = createJobs(db, root.scope.workflowId, [item], now);
+    const job = jobs[0];
+    if (!job || !newly_created_job_keys.length) throw Error("SCHEDULER_JOB_IDENTITY_CONFLICT");
+    db.prepare("UPDATE coordinator_jobs SET lane='SCHEDULED' WHERE job_id=?").run(job.job_id);
+    db.prepare("INSERT INTO scheduler_run_jobs VALUES(?,?,?)").run(job.job_id, work.runId, JSON.stringify(work.source));
+    return job;
+  }).immediate();
+}
 const BBC_DISCOVERY_SWEEP_LEASE_MS=5*60_000;
 
 export function createJobs(db: Database.Database, workflowId: string, items: Array<{job_key:string;title:string;stage?:string;priority?:number;max_attempts?:number;checkpoint?:Record<string,unknown>}>, now = Date.now(), discoverySweep?:BbcDiscoverySweep,requireSweepForNewDuringDrain=false,dateRange?:YoutubeDateRange,requestWorkerId?:string,contentSources?:ReadonlyMap<string,AuthenticSource>):CreateJobsResult {
@@ -504,6 +612,8 @@ export function createJobs(db: Database.Database, workflowId: string, items: Arr
       }
       const videoId=workflowId===BBC_WORKFLOW_ID?bbcVideoId(item.job_key):undefined;
       const jobKey=videoId??item.job_key;
+      if (schedulerRoot(db) && db.prepare("SELECT 1 FROM coordinator_jobs WHERE workflow_id=? AND job_key IN (?,?) AND lane='SCHEDULED'")
+        .get(workflowId, jobKey, videoId ? `bbc-${videoId}` : jobKey)) throw Error("COORDINATOR_JOB_LANE_CONFLICT");
       if(workflowId===BBC_WORKFLOW_ID){
         if(videoId){
           const alias=db.prepare("SELECT * FROM coordinator_jobs WHERE workflow_id=? AND job_key IN (?,?) LIMIT 1").get(workflowId,videoId,`bbc-${videoId}`) as Record<string,unknown>|undefined;
@@ -626,7 +736,7 @@ function assertRecoveryEvidence(db:Database.Database,jobId:string,lease:Lease) {
   if(!receipts.some(r=>{const p=JSON.parse(r.payload_json);return p.resolved===true&&Array.isArray(p.evidence)&&p.evidence.length>0;}))throw new Error("COORDINATOR_RECOVERY_EVIDENCE_REQUIRED");
 }
 function recoverExpired(db: Database.Database, now: number) {
-  const expired = db.prepare("SELECT job_id,workflow_id,lease_owner,fencing_token,attempt,max_attempts FROM coordinator_jobs WHERE status='RUNNING' AND (lease_until_ms IS NULL OR lease_until_ms<=?)").all(now) as Array<{job_id:string;workflow_id:string;lease_owner:string|null;fencing_token:number;attempt:number;max_attempts:number}>;
+  const expired = fixedStatement(db,"SELECT job_id,workflow_id,lease_owner,fencing_token,attempt,max_attempts FROM coordinator_jobs WHERE status='RUNNING' AND (lease_until_ms IS NULL OR lease_until_ms<=?)").all(now) as Array<{job_id:string;workflow_id:string;lease_owner:string|null;fencing_token:number;attempt:number;max_attempts:number}>;
   for (const job of expired) {
     const status = recoveryStatus(db,job.job_id,job.fencing_token) ?? (job.attempt >= job.max_attempts ? "FAILED" : "RETRYABLE");
     const backoff = Math.min(60 * 60_000, 1000 * 2 ** Math.min(job.attempt, 12));
@@ -639,7 +749,7 @@ function recoverExpired(db: Database.Database, now: number) {
 
 // Slot occupancy is derived from current fenced leases, never from stale slot rows.
 export function getBbcWorkerPool(db: Database.Database, workerId: string, now=Date.now()): WorkerPoolSnapshot {
-  const active=db.prepare(`SELECT j.job_id,j.stage,COALESCE(s.agent_slot,1) AS agent_slot
+  const active=fixedStatement(db,`SELECT j.job_id,j.stage,COALESCE(s.agent_slot,1) AS agent_slot
     FROM coordinator_jobs j LEFT JOIN coordinator_bbc_agent_slots s ON s.job_id=j.job_id
       AND s.worker_id=j.lease_owner AND s.fencing_token=j.fencing_token
     WHERE j.workflow_id IN (?,?,?) AND j.lease_owner=? AND j.status='RUNNING' AND j.lease_until_ms>?
@@ -657,11 +767,13 @@ export function assertBbcAgentSlot(db:Database.Database,jobId:string,workerId:st
   if(row&&pooledWorkflow(row.workflow_id) && (row.agent_slot??1)!==agentSlot) throw new Error("COORDINATOR_AGENT_SLOT_CONFLICT");
 }
 
-export function claimNextJob(db: Database.Database, workerId: string, workflowId: string, leaseMs = 300_000, now = Date.now(), jobKey?: string, agentSlot=1, recovery?:RecoveryClaim, sourceChannelId?:string, todayOnly=false, allowedStages?:readonly string[], publisherOnly=false, v3Only=false, semanticOnly=false,sourceAdmissionProtocol=false): CoordinatorJob | null {
+export function claimNextJob(db: Database.Database, workerId: string, workflowId: string, leaseMs = 300_000, now = Date.now(), jobKey?: string, agentSlot=1, recovery?:RecoveryClaim, sourceChannelId?:string, todayOnly=false, allowedStages?:readonly string[], publisherOnly=false, v3Only=false, semanticOnly=false, sourceAdmissionProtocolOrScheduled: boolean | SchedulerWork = false, scheduledArg?: SchedulerWork): CoordinatorJob | null {
+  const sourceAdmissionProtocol = typeof sourceAdmissionProtocolOrScheduled === "boolean" ? sourceAdmissionProtocolOrScheduled : false;
+  const scheduled = typeof sourceAdmissionProtocolOrScheduled === "object" && sourceAdmissionProtocolOrScheduled !== null ? sourceAdmissionProtocolOrScheduled : scheduledArg;
   if(todayOnly&&(workflowId!==BBC_WORKFLOW_ID||(!jobKey&&!recovery)))throw Error("COORDINATOR_TODAY_CLAIM_TARGET_REQUIRED");
   if(recovery&&(!pooledWorkflow(workflowId)||jobKey||!["REVIEW_REQUIRED","FAILED","BLOCKED"].includes(recovery.expectedStatus)))throw new Error("COORDINATOR_RECOVERY_TARGET_INVALID");
   if (!Number.isInteger(leaseMs) || leaseMs < 30_000 || leaseMs > 3_600_000) throw new Error("COORDINATOR_LEASE_RANGE_INVALID");
-  const worker = db.prepare("SELECT capabilities_json,tool_capabilities_json FROM coordinator_workers WHERE worker_id=? AND revoked_at_ms IS NULL").get(workerId) as {capabilities_json:string;tool_capabilities_json:string}|undefined;
+  const worker = fixedStatement(db,"SELECT capabilities_json,tool_capabilities_json FROM coordinator_workers WHERE worker_id=? AND revoked_at_ms IS NULL").get(workerId) as {capabilities_json:string;tool_capabilities_json:string}|undefined;
   if (!worker) throw new Error("COORDINATOR_WORKER_NOT_FOUND_OR_REVOKED");
   const capabilities = JSON.parse(worker.capabilities_json) as string[];
   const toolCapabilities=JSON.parse(worker.tool_capabilities_json) as string[];
@@ -673,6 +785,17 @@ export function claimNextJob(db: Database.Database, workerId: string, workflowId
   const definition = workflow(db,workflowId);
   if (!workerCanAccessWorkflow(db,capabilities,workflowId)) throw new Error("COORDINATOR_WORKFLOW_FORBIDDEN");
   const tx = db.transaction(() => {
+    const root = schedulerRoot(db);
+    if (scheduled && (!schedulerWorkRun(db, scheduled, workflowId, now) ||
+        !db.prepare("SELECT 1 FROM coordinator_workers WHERE worker_id=? AND revoked_at_ms IS NULL").get(workerId) ||
+        db.prepare(`SELECT 1 FROM coordinator_jobs WHERE workflow_id=? AND lane='SCHEDULED'
+          AND status='RUNNING' AND lease_until_ms>? LIMIT 1`).get(workflowId,now))) return null;
+    const skillFilter = scheduled?.skillDigest === undefined ? "" :
+      " AND EXISTS (SELECT 1 FROM bbc_skill_bindings b WHERE b.job_id=coordinator_jobs.job_id AND b.contract_digest=?)";
+    const laneFilter = scheduled
+      ? " AND lane='SCHEDULED' AND EXISTS (SELECT 1 FROM scheduler_run_jobs x WHERE x.job_id=coordinator_jobs.job_id AND x.run_id=?)"+skillFilter
+      : root ? " AND lane='MANUAL'" : "";
+    const laneParams = scheduled ? [scheduled.runId,...(scheduled.skillDigest===undefined?[]:[scheduled.skillDigest])] : [];
     assertAdmission(db,workerId);
     recoverExpired(db,now);
     const active=usesPool?getBbcWorkerPool(db,workerId,now).active:[];
@@ -682,7 +805,7 @@ export function claimNextJob(db: Database.Database, workerId: string, workflowId
     const contentStageFilter=isContentWorkflow(workflowId)?" AND stage NOT IN ('PUBLICATION','FINAL_VERIFICATION')":"";
     const paidAdmissionFilter=workflowId==="original-content-v1"&&!recovery?
       " AND (stage<>'AUDIO_GENERATION' OR EXISTS (SELECT 1 FROM coordinator_original_generation g LEFT JOIN coordinator_original_budget_ledger b USING(job_id) WHERE g.job_id=coordinator_jobs.job_id AND (g.state='COMPLETED' OR b.capture_json IS NOT NULL))"+(originalBudgetStatus(db,now).canGenerate?" OR NOT EXISTS (SELECT 1 FROM coordinator_original_generation g WHERE g.job_id=coordinator_jobs.job_id)":"")+")":"";
-    const batchState=isBbcWorkflow?db.prepare("SELECT phase FROM coordinator_bbc_batch_state WHERE id=1").get() as {phase:string}:undefined;
+    const batchState=isBbcWorkflow?fixedStatement(db,"SELECT phase FROM coordinator_bbc_batch_state WHERE id=1").get() as {phase:string}:undefined;
     const deferredFilter=isBbcWorkflow?" AND NOT EXISTS (SELECT 1 FROM coordinator_bbc_deferred_jobs d WHERE d.job_id=coordinator_jobs.job_id)":"";
     const startedFirstOrder=isBbcWorkflow&&batchState?.phase==="DRAIN_STARTED_AND_NEW"?"CASE WHEN stage='DISCOVERY' AND attempt=0 THEN 1 ELSE 0 END,":"";
     const stageRank=definition.stages.map((stage,index)=>`WHEN '${stage.id}' THEN ${index+1}`).join(" ");
@@ -696,11 +819,11 @@ export function claimNextJob(db: Database.Database, workerId: string, workflowId
     const sourceParams=sourceChannelId?[sourceChannelId]:[];
     const requestedVideo=isBbcWorkflow&&jobKey?bbcVideoId(jobKey):undefined;
     const candidates = recovery
-      ? db.prepare(`SELECT * FROM coordinator_jobs WHERE workflow_id=? AND job_id=? AND status=? AND lease_owner IS NULL${deferredFilter} AND NOT EXISTS (SELECT 1 FROM coordinator_publications p WHERE p.job_id=coordinator_jobs.job_id AND p.state<>'PERMANENT_FAILURE')${stageFilter}${compatibleSourceFilter}`).all(workflowId,recovery.jobId,recovery.expectedStatus,...saturated) as Array<Record<string,unknown>>
+      ? db.prepare(`SELECT * FROM coordinator_jobs WHERE workflow_id=? AND job_id=? AND status=? AND lease_owner IS NULL${laneFilter}${deferredFilter} AND NOT EXISTS (SELECT 1 FROM coordinator_publications p WHERE p.job_id=coordinator_jobs.job_id AND p.state<>'PERMANENT_FAILURE')${stageFilter}${compatibleSourceFilter}`).all(workflowId,recovery.jobId,recovery.expectedStatus,...laneParams,...saturated) as Array<Record<string,unknown>>
       : jobKey
-      ? db.prepare(`SELECT * FROM coordinator_jobs WHERE workflow_id=? AND job_key IN (?,?) AND status IN ('PENDING','RETRYABLE') AND available_at_ms<=?${stageFilter}${contentStageFilter}${paidAdmissionFilter}${deferredFilter}${sourceFilter}${compatibleSourceFilter}`).all(workflowId,requestedVideo??jobKey,requestedVideo?`bbc-${requestedVideo}`:jobKey,now,...saturated,...sourceParams) as Array<Record<string,unknown>>
-      : db.prepare(`SELECT * FROM coordinator_jobs WHERE workflow_id=? AND status IN ('PENDING','RETRYABLE') AND available_at_ms<=?${stageFilter}${contentStageFilter}${paidAdmissionFilter}${deferredFilter}${sourceFilter}${compatibleSourceFilter}
-        ORDER BY ${startedFirstOrder}${ageOrder}priority DESC,CASE stage ${stageRank} ELSE 0 END DESC,${captionOrder}CASE status WHEN 'RETRYABLE' THEN 0 ELSE 1 END,updated_at_ms ASC,job_id ASC LIMIT 100`).all(workflowId,now,...saturated,...sourceParams) as Array<Record<string,unknown>>;
+      ? db.prepare(`SELECT * FROM coordinator_jobs WHERE workflow_id=? AND job_key IN (?,?) AND status IN ('PENDING','RETRYABLE') AND available_at_ms<=?${laneFilter}${stageFilter}${contentStageFilter}${paidAdmissionFilter}${deferredFilter}${sourceFilter}${compatibleSourceFilter}`).all(workflowId,requestedVideo??jobKey,requestedVideo?`bbc-${requestedVideo}`:jobKey,now,...laneParams,...saturated,...sourceParams) as Array<Record<string,unknown>>
+      : db.prepare(`SELECT * FROM coordinator_jobs WHERE workflow_id=? AND status IN ('PENDING','RETRYABLE') AND available_at_ms<=?${laneFilter}${stageFilter}${contentStageFilter}${paidAdmissionFilter}${deferredFilter}${sourceFilter}${compatibleSourceFilter}
+        ORDER BY ${startedFirstOrder}${ageOrder}priority DESC,CASE stage ${stageRank} ELSE 0 END DESC,${captionOrder}CASE status WHEN 'RETRYABLE' THEN 0 ELSE 1 END,updated_at_ms ASC,job_id ASC LIMIT 100`).all(workflowId,now,...laneParams,...saturated,...sourceParams) as Array<Record<string,unknown>>;
     const job = candidates.find(row => {
       if(workflowId==="original-content-v1"&&row.stage==="AUDIO_GENERATION"){
         const generation=db.prepare("SELECT g.state,b.capture_json FROM coordinator_original_generation g LEFT JOIN coordinator_original_budget_ledger b USING(job_id) WHERE g.job_id=?").get(row.job_id) as {state:string;capture_json:string|null}|undefined;
@@ -733,16 +856,16 @@ export function claimNextJob(db: Database.Database, workerId: string, workflowId
     const stageDefinition = definition.stages.find(stage=>stage.id===job.stage);
     if (!stageDefinition) throw new Error("COORDINATOR_JOB_STAGE_INVALID");
     const fencingToken = Number(job.fencing_token)+1, leaseUntil = now+leaseMs;
-    const changed = db.prepare(`UPDATE coordinator_jobs SET status='RUNNING',attempt=attempt+?,lease_owner=?,lease_until_ms=?,fencing_token=?,updated_at_ms=?
+    const changed = fixedStatement(db,`UPDATE coordinator_jobs SET status='RUNNING',attempt=attempt+?,lease_owner=?,lease_until_ms=?,fencing_token=?,updated_at_ms=?
       WHERE job_id=? AND status=? AND fencing_token=?`)
       .run(recovery?0:1,workerId,leaseUntil,fencingToken,now,job.job_id,job.status,job.fencing_token).changes;
     if (changed !== 1) throw new Error("COORDINATOR_CLAIM_CONFLICT");
-    if(usesPool)db.prepare(`INSERT INTO coordinator_bbc_agent_slots(job_id,worker_id,agent_slot,fencing_token)
+    if(usesPool)fixedStatement(db,`INSERT INTO coordinator_bbc_agent_slots(job_id,worker_id,agent_slot,fencing_token)
       VALUES(?,?,?,?) ON CONFLICT(job_id) DO UPDATE SET worker_id=excluded.worker_id,agent_slot=excluded.agent_slot,fencing_token=excluded.fencing_token`)
       .run(job.job_id,workerId,agentSlot,fencingToken);
-    if(recovery)db.prepare("INSERT INTO coordinator_bbc_recovery_leases(job_id,fencing_token,original_status) VALUES(?,?,?) ON CONFLICT(job_id) DO UPDATE SET fencing_token=excluded.fencing_token,original_status=excluded.original_status").run(job.job_id,fencingToken,recovery.expectedStatus);
+    if(recovery)fixedStatement(db,"INSERT INTO coordinator_bbc_recovery_leases(job_id,fencing_token,original_status) VALUES(?,?,?) ON CONFLICT(job_id) DO UPDATE SET fencing_token=excluded.fencing_token,original_status=excluded.original_status").run(job.job_id,fencingToken,recovery.expectedStatus);
     event(db,{workflow_id:workflowId,job_id:String(job.job_id),worker_id:workerId,event_type:recovery?"RECOVERY_LEASE_CLAIMED":"JOB_CLAIMED",fencing_token:fencingToken,payload:{lease_until_ms:leaseUntil,stage:job.stage,...(usesPool?{agent_slot:agentSlot}:{})},now});
-    const claimed=decodeJob(db.prepare("SELECT * FROM coordinator_jobs WHERE job_id=?").get(job.job_id) as Record<string,unknown>);
+    const claimed=decodeJob(fixedStatement(db,"SELECT * FROM coordinator_jobs WHERE job_id=?").get(job.job_id) as Record<string,unknown>);
     return usesPool?{...claimed,agent_slot:agentSlot}:claimed;
   });
   return tx.immediate();
@@ -843,6 +966,17 @@ function assertV3FinalPreflight(db:Database.Database,jobId:string,checkpoint:Rec
   if(p.status!=="READY"||p.dependency_hash!==dep||!v3Ref(db,jobId,"v3_final_preflight",p.sha256,dep))throw Error("COORDINATOR_V3_FINAL_PREFLIGHT_REQUIRED");
 }
 
+function acceptedQualityEvidence(db:Database.Database,jobId:string,stage:string,type:string,dependency:string,
+  accepts:(payload:Record<string,unknown>)=>boolean):string|undefined {
+  const rows=db.prepare("SELECT receipt_id,receipt_sha256,payload_json FROM coordinator_quality_receipts WHERE job_id=? AND stage=? AND receipt_type=? AND dependency_hash=? ORDER BY created_at_ms DESC,receipt_id ASC")
+    .all(jobId,stage,type,dependency) as {receipt_id:string;receipt_sha256:string;payload_json:string}[];
+  for(const receipt of rows){
+    const payload=v3Object(JSON.parse(receipt.payload_json));
+    if(hashCanonical(payload)===receipt.receipt_sha256&&accepts(payload))return receipt.receipt_id;
+  }
+  return undefined;
+}
+
 // Narrow repair of an imported placeholder title, not a general job editor.
 // Only an active BLOCKED recovery lease before publication may change identity metadata.
 function repairHistoricalBbcTitle(db:Database.Database,jobId:string,lease:Lease,raw:unknown,now:number){
@@ -885,7 +1019,12 @@ function repairHistoricalBbcTitle(db:Database.Database,jobId:string,lease:Lease,
   }).immediate();
 }
 
-export function reportCheckpoint(db: Database.Database, jobId: string, lease: Lease, input: { stage:string;status:CoordinatorStatus;patch?:Record<string,unknown>;checkpoint?:Record<string,unknown>;receipt_types?:string[] }, now = Date.now()) {
+type CheckpointInput = {stage:string;status:CoordinatorStatus;patch?:Record<string,unknown>;checkpoint?:Record<string,unknown>;receipt_types?:string[]};
+export function reportCheckpoint(db: Database.Database, jobId: string, lease: Lease, input: CheckpointInput, now = Date.now()) {
+  return applyCoordinatorCheckpoint(db,jobId,lease,input,now,false);
+}
+
+function applyCoordinatorCheckpoint(db: Database.Database, jobId: string, lease: Lease, input: CheckpointInput, now: number, validatedSkill: boolean) {
   if(input.patch&&Object.hasOwn(input.patch,"historical_title_repair")){
     if(input.stage!=="LOCAL_PUBLICATION"||input.status!=="RUNNING"||Object.keys(input.patch).length!==1||input.checkpoint!==undefined)
       throw Error("COORDINATOR_HISTORICAL_TITLE_REPAIR_INPUT_INVALID");
@@ -895,7 +1034,11 @@ export function reportCheckpoint(db: Database.Database, jobId: string, lease: Le
   if (!COORDINATOR_STATUSES.includes(input.status)) throw new Error("COORDINATOR_STATUS_INVALID");
   const definition = workflow(db,row.workflow_id), stageIndex = definition.stages.findIndex(x=>x.id===row.stage);
   if (input.stage !== row.stage || stageIndex < 0) throw new Error("COORDINATOR_STAGE_OUT_OF_ORDER");
-  if (input.status === "COMPLETED" && stageIndex !== definition.stages.length-1) throw new Error("COORDINATOR_ONLY_FINAL_STAGE_CAN_COMPLETE");
+  if (input.status === "COMPLETED" && stageIndex !== definition.stages.length-1 && !validatedSkill)
+    throw new Error("COORDINATOR_ONLY_FINAL_STAGE_CAN_COMPLETE");
+  if (input.status === "PENDING" && row.stage === "NATIVE_VALIDATION" && schedulerRoot(db) &&
+      db.prepare("SELECT 1 FROM sqlite_schema WHERE name='bbc_skill_bindings'").get() &&
+      db.prepare("SELECT 1 FROM bbc_skill_bindings WHERE job_id=?").get(jobId)) throw Error("COORDINATOR_SKILL_PUBLICATION_FORBIDDEN");
   const stage = definition.stages[stageIndex]!;
   const previous=JSON.parse(String((db.prepare("SELECT checkpoint_json FROM coordinator_jobs WHERE job_id=?").get(jobId) as {checkpoint_json:string}).checkpoint_json)) as Record<string,unknown>;
   const checkpoint = { ...previous, ...(input.patch??{}), ...(input.checkpoint??{}) };
@@ -1195,11 +1338,8 @@ export function deriveV3PublicationQualityReceipt(db:Database.Database,jobId:str
   const h=v3Object(checkpoint.hashes);
   const combined=hashCanonical({media:h.media,subtitle:h.subtitle,learning_content:h.learning_content});
   const evidence=(stage:string,type:string,dependency:string,accept:(p:Record<string,unknown>)=>boolean)=>{
-    const rows=db.prepare("SELECT receipt_id,receipt_sha256,payload_json FROM coordinator_quality_receipts WHERE job_id=? AND stage=? AND receipt_type=? AND dependency_hash=? ORDER BY created_at_ms DESC,receipt_id ASC").all(jobId,stage,type,dependency) as Array<{receipt_id:string;receipt_sha256:string;payload_json:string}>;
-    for(const receipt of rows){
-      const p=v3Object(JSON.parse(receipt.payload_json));
-      if(hashCanonical(p)===receipt.receipt_sha256&&accept(p))return receipt.receipt_id;
-    }
+    const id=acceptedQualityEvidence(db,jobId,stage,type,dependency,accept);
+    if(id)return id;
     throw new Error("COORDINATOR_PUBLICATION_QUALITY_EVIDENCE_REQUIRED:"+type);
   };
   const passed=(p:Record<string,unknown>)=>p.ok===true||p.status==="PASS"||p.status==="PASSED";
@@ -1234,11 +1374,129 @@ export function submitQualityReceipt(db: Database.Database, jobId: string, lease
   return {receipt_id:saved.receipt_id,receipt_type:input.receipt_type,receipt_sha256:input.receipt_sha256,dependency_hash:input.dependency_hash,validator_version:input.validator_version};
 }
 
-export function preparePublication(db: Database.Database, jobId: string, lease: Lease, input: {idempotency_key:string;manifest_hash:string;target:PublicationTarget;quality_receipt_id:string}, now = Date.now()) {
+/** Reuse the durable V3 evidence when the synthetic skill stops before publication. */
+export function validatedBbcSkillEvidence(db: Database.Database, jobId: string, lease: Lease, now: number) {
+  assertLease(db,jobId,lease,now);
+  return collectValidatedBbcSkillEvidence(db,jobId);
+}
+
+function collectValidatedBbcSkillEvidence(db: Database.Database,jobId:string) {
+  const job=getJob(db,jobId), root=schedulerRoot(db);
+  if (!root || !job || job.workflow_id!==BBC_WORKFLOW_ID || job.stage!=="NATIVE_VALIDATION" ||
+      job.lane!=="SCHEDULED" || job.checkpoint.quality_pipeline_version!==3 ||
+      !db.prepare("SELECT 1 FROM bbc_skill_bindings WHERE job_id=?").get(jobId))
+    throw Error("COORDINATOR_SKILL_VALIDATION_UNAUTHORIZED");
+  assertV3Freeze(db,jobId,job.checkpoint);
+  assertV3Learning(db,jobId,job.checkpoint);
+  const h=v3Object(job.checkpoint.hashes), combined=hashCanonical({media:h.media,subtitle:h.subtitle,learning_content:h.learning_content});
+  const evidence=(stage:string,type:string,dep:string,verify:(p:Record<string,unknown>)=>boolean)=>{
+    const id=acceptedQualityEvidence(db,jobId,stage,type,dep,verify);
+    if(id)return id;
+    throw Error("COORDINATOR_SKILL_EVIDENCE_REQUIRED:"+type);
+  };
+  if (!v3Ref(db,jobId,"learning_content",h.learning_content,h.subtitle) ||
+      !v3Ref(db,jobId,"elp_kit_plan",job.checkpoint.elp_kit_plan_sha256,h.subtitle) ||
+      !v3Ref(db,jobId,"skill_source",job.checkpoint.skill_source_sha256,job.checkpoint.skill_source_dependency) ||
+      !v3Ref(db,jobId,"media_audio",h.media,job.checkpoint.skill_source_sha256))
+    throw Error("COORDINATOR_SKILL_ARTIFACTS_REQUIRED");
+  return {
+    hashes:{media:String(h.media),subtitle:String(h.subtitle),learning_content:String(h.learning_content)},dependency:combined,
+    media:evidence("DOWNLOAD","media_validation",String(h.media),p=>p.full_decode===true&&p.media_sha256===h.media),
+    subtitle:evidence("SUBTITLE_REVIEW","subtitle_review",String(h.subtitle),p=>hashCanonical(p)===hashCanonical(job.checkpoint.v3_freeze)),
+    learning:evidence("LEARNING_CONTENT_GENERATION","learning_review",String(h.learning_content),p=>p.kit_validation==="valid"&&p.learning_content_sha256===h.learning_content),
+    content:evidence("CONTENT_VALIDATION","content_validation",combined,p=>p.ok===true&&p.stale===false&&hashCanonical(p.hashes)===combined),
+    native:evidence("NATIVE_VALIDATION","native_validation",combined,p=>
+      p.status==="PASSED"&&p.subtitle_sha256===h.subtitle&&p.learning_content_sha256===h.learning_content&&
+      (p.validation_scope==="portable-kit-fixture"||
+        (root.scope.environment==="staging-local"&&p.validation_scope==="windows-dart-vm"&&
+          p.engine==="ELP Dart VM"&&typeof p.report_digest==="string"&&/^[0-9a-f]{64}$/.test(p.report_digest)))),
+  };
+}
+
+export function completedBbcSkillEvidence(db:Database.Database,jobId:string,manifestSha:string) {
+  const job=getJob(db,jobId);
+  if (!job || job.status!=="COMPLETED" || job.checkpoint.validated_elp_artifact!==manifestSha)
+    throw Error("COORDINATOR_SKILL_MANIFEST_REQUIRED");
+  const evidence=collectValidatedBbcSkillEvidence(db,jobId);
+  if (!v3Ref(db,jobId,"validated_elp_artifact",manifestSha,evidence.dependency))
+    throw Error("COORDINATOR_SKILL_MANIFEST_REQUIRED");
+  const authority=db.prepare(`SELECT receipt_id,receipt_sha256,dependency_hash,validator_version,producer_worker_id,fencing_token
+    FROM coordinator_quality_receipts WHERE receipt_id IN (?,?,?,?,?) ORDER BY receipt_id`)
+    .all(evidence.media,evidence.subtitle,evidence.learning,evidence.content,evidence.native) as
+    Array<{receipt_id:string;producer_worker_id:string;fencing_token:number}>;
+  const native=authority.find(receipt=>receipt.receipt_id===evidence.native);
+  if (!native || authority.length!==5) throw Error("COORDINATOR_SKILL_EVIDENCE_REQUIRED");
+  return {job,evidence,native,qualityDigest:commandDigest({evidence,authority})};
+}
+
+export function completeValidatedBbcSkill(db: Database.Database, jobId: string, lease: Lease, manifestSha: string, now: number) {
+  if (!db.inTransaction) throw Error("COORDINATOR_SKILL_TRANSACTION_REQUIRED");
+  const evidence=validatedBbcSkillEvidence(db,jobId,lease,now);
+  if (!v3Ref(db,jobId,"validated_elp_artifact",manifestSha,evidence.dependency)) throw Error("COORDINATOR_SKILL_MANIFEST_REQUIRED");
+  return applyCoordinatorCheckpoint(db,jobId,lease,{stage:"NATIVE_VALIDATION",status:"COMPLETED",
+    checkpoint:{validated_elp_artifact:manifestSha}},now,true);
+}
+
+type PrepareInput = {idempotency_key:string;manifest_hash:string;target:PublicationTarget;quality_receipt_id:string};
+
+function insertCoordinatorPublication(db:Database.Database,jobId:string,input:PrepareInput,lease:Lease,targetKey:string,requestHash:string,now:number) {
+  const generationRow=db.prepare("SELECT MAX(publication_generation) AS generation FROM coordinator_publications WHERE target_key=?")
+    .get(targetKey) as {generation:number|null};
+  const generation=(generationRow.generation??0)+1,publicationId=randomUUID();
+  const target=input.target;
+  db.prepare(`INSERT INTO coordinator_publications(publication_id,job_id,idempotency_key,manifest_hash,state,request_hash,receipt_json,target_key,target_json,
+    publication_generation,authorized_fencing_token,quality_receipt_id,request_worker_id,created_at_ms,updated_at_ms)
+    VALUES(?,?,?,?,'REQUESTED',?,NULL,?,?,?,?,?,?,?,?)`)
+    .run(publicationId,jobId,input.idempotency_key,input.manifest_hash,requestHash,targetKey,JSON.stringify(target),
+      generation,lease.fencing_token,input.quality_receipt_id,lease.worker_id,now,now);
+  return {publication_id:publicationId,manifest_hash:input.manifest_hash,state:"REQUESTED",request_hash:requestHash,receipt_json:null,
+    idempotency_key:input.idempotency_key,publication_generation:generation,target_key:targetKey,target_json:JSON.stringify(target)};
+}
+
+/** Called inside the authorized effect writer after revalidating a completed P3.2 artifact. */
+export function reserveCompletedBbcEffect(db:Database.Database,jobId:string,manifestSha:string,runId:string,
+  expectedSkill:string,target:PublicationTarget,actor:SchedulerActor,now:number,catalogContract:string):Decision<PublicationBinding> {
+  if (!db.inTransaction) throw Error("COORDINATOR_EFFECT_TRANSACTION_REQUIRED");
+  const root=schedulerRoot(db);
+  if (!root || !schedulerWorkRun(db,{actor,runId},BBC_WORKFLOW_ID,now) ||
+      target.project!==root.scope.target.project || target.bucket!==root.scope.target.bucket || target.uid!==root.scope.target.ownerUid)
+    return reject("COORDINATOR_EFFECT_NOT_ADMITTED");
+  const {job,evidence,native,qualityDigest}=completedBbcSkillEvidence(db,jobId,manifestSha);
+  const source=db.prepare("SELECT source_json FROM bbc_skill_bindings WHERE job_id=? AND run_id=? AND contract_digest=?")
+    .pluck().get(jobId,runId,expectedSkill);
+  if (typeof source!=="string" || target.material_id!=="bbc_"+job.job_key) return reject("COORDINATOR_EFFECT_SCOPE_MISMATCH");
+  const key=commandDigest([jobId,runId,expectedSkill,manifestSha,target]);
+  const input={idempotency_key:"effect-"+key,manifest_hash:manifestSha,target,quality_receipt_id:evidence.native};
+  const targetKey=hashCanonical({project:target.project,bucket:target.bucket,uid:target.uid,material_id:target.material_id});
+  try {
+    return db.transaction(()=>{
+      const prepared=insertCoordinatorPublication(db,jobId,input,{worker_id:native.producer_worker_id,fencing_token:native.fencing_token},targetKey,key,now);
+      const binding:PublicationBinding={publicationId:prepared.publication_id,generation:prepared.publication_generation,
+        manifestHash:manifestSha,target:root.scope.target,videoId:job.job_key,mediaHash:evidence.hashes.media,
+        subtitleHash:evidence.hashes.subtitle,learningHash:evidence.hashes.learning_content,catalogHash:catalogContract,
+        qualityReceiptId:evidence.native,qualityDigest,publisherContract:root.contract.publisherContract,catalogProtocol:3};
+      const decision=applySchedulerCommand(db,{type:"RESERVE_PUBLICATION",runId,binding,source:JSON.parse(source) as SourceEvidence,
+        qualityVerified:true},{...actor,requestId:"effect-reserve-"+key},now,{maintenance:!!effectiveSession(db)});
+      if (!decision.ok) throw new SchedulerRejection(decision.reason);
+      event(db,{workflow_id:job.workflow_id,job_id:jobId,event_type:"PUBLICATION_PREPARED",
+        payload:{publication_id:binding.publicationId,publication_generation:binding.generation,manifest_hash:manifestSha,scope:"I03"},now});
+      return accept(binding);
+    })();
+  } catch(error) {
+    if (error instanceof SchedulerRejection) return reject(error.message);
+    throw error;
+  }
+}
+
+export function preparePublication(db: Database.Database, jobId: string, lease: Lease, input: PrepareInput, now = Date.now()) {
+  return prepareCoordinatorPublication(db, jobId, lease, input, now, false);
+}
+function prepareCoordinatorPublication(db: Database.Database, jobId: string, lease: Lease, input: PrepareInput, now: number, scheduled: boolean) {
   if (!validId(input.idempotency_key) || !HASH.test(input.manifest_hash)) throw new Error("COORDINATOR_PUBLICATION_INVALID");
   const create=db.transaction(()=>{
     const job=db.prepare("SELECT job_key,workflow_id FROM coordinator_jobs WHERE job_id=?").get(jobId) as {job_key:string;workflow_id:string}|undefined;
     if(!job)throw new Error("COORDINATOR_JOB_NOT_FOUND");
+    if (isScheduledJob(db,jobId) !== scheduled) throw Error("COORDINATOR_JOB_LANE_CONFLICT");
     if(isContentWorkflow(job.workflow_id))throw Error("CONTENT_PUBLICATION_NOT_ENABLED");
     if(job.workflow_id===BBC_WORKFLOW_ID&&!youtubeJobAdmissionAllowed(db,jobId,bbcVideoId(job.job_key)??job.job_key,getJob(db,jobId)?.checkpoint.source_channel_id,now))throw Error("YOUTUBE_ADMISSION_REQUIRED");
     const target={...input.target,material_id:input.target.material_id||`bbc_${bbcVideoId(job.job_key)??job.job_key}`},targetKey=hashCanonical({project:target.project,bucket:target.bucket,uid:target.uid,material_id:target.material_id});
@@ -1255,21 +1513,74 @@ export function preparePublication(db: Database.Database, jobId: string, lease: 
     const qualityPayload=v3Object(JSON.parse(quality.payload_json));
     if(hashCanonical(qualityPayload)!==quality.receipt_sha256)throw new Error("COORDINATOR_PUBLICATION_QUALITY_RECEIPT_INVALID");
     assertPublicationQualityPayload(qualityPayload);
-    const generationRow=db.prepare("SELECT MAX(publication_generation) AS generation FROM coordinator_publications WHERE target_key=?").get(targetKey) as {generation:number|null};
-    const generation=(generationRow.generation??0)+1,publicationId=randomUUID();
-    db.prepare(`INSERT INTO coordinator_publications(publication_id,job_id,idempotency_key,manifest_hash,state,request_hash,receipt_json,target_key,target_json,
-      publication_generation,authorized_fencing_token,quality_receipt_id,request_worker_id,created_at_ms,updated_at_ms)
-      VALUES(?,?,?,?,'REQUESTED',?,NULL,?,?,?,?,?,?,?,?)`)
-      .run(publicationId,jobId,input.idempotency_key,input.manifest_hash,requestHash,targetKey,JSON.stringify(target),generation,lease.fencing_token,input.quality_receipt_id,lease.worker_id,now,now);
+    const saved=insertCoordinatorPublication(db,jobId,{...input,target},lease,targetKey,requestHash,now);
     // Atomically fence all subsequent writes from the submitting Worker while publication owns the job.
     db.prepare("UPDATE coordinator_jobs SET status='BLOCKED',lease_owner=NULL,lease_until_ms=NULL,fencing_token=fencing_token+1,updated_at_ms=? WHERE job_id=? AND fencing_token=?")
       .run(now,jobId,lease.fencing_token);
     clearRecovery(db,jobId,lease.fencing_token);
-    event(db,{workflow_id:row.workflow_id,job_id:jobId,worker_id:lease.worker_id,event_type:"PUBLICATION_PREPARED",fencing_token:lease.fencing_token,payload:{publication_id:publicationId,idempotency_key:input.idempotency_key,manifest_hash:input.manifest_hash,state:"REQUESTED",publication_generation:generation},now});
-    return {publication_id:publicationId,manifest_hash:input.manifest_hash,state:"REQUESTED",request_hash:requestHash,receipt_json:null,idempotency_key:input.idempotency_key,publication_generation:generation,target_key:targetKey,target_json:JSON.stringify(target)};
+    event(db,{workflow_id:row.workflow_id,job_id:jobId,worker_id:lease.worker_id,event_type:"PUBLICATION_PREPARED",fencing_token:lease.fencing_token,payload:{publication_id:saved.publication_id,idempotency_key:input.idempotency_key,manifest_hash:input.manifest_hash,state:"REQUESTED",publication_generation:saved.publication_generation},now});
+    return saved;
   });
   const saved=create.immediate() as {publication_id:string;manifest_hash:string;state:string;request_hash:string;receipt_json:string|null;idempotency_key:string;publication_generation:number;target_json:string};
   return {publication_id:saved.publication_id,idempotency_key:saved.idempotency_key,manifest_hash:saved.manifest_hash,state:saved.state,publication_generation:saved.publication_generation,target:JSON.parse(saved.target_json),prior_receipt:saved.receipt_json?JSON.parse(saved.receipt_json):null};
+}
+
+function isScheduledJob(db: Database.Database, jobId: string): boolean {
+  return !!schedulerRoot(db) && !!db.prepare("SELECT 1 FROM coordinator_jobs WHERE job_id=? AND lane='SCHEDULED'").get(jobId);
+}
+
+export function isScheduledPublication(db: Database.Database, publicationId: string): boolean {
+  return !!schedulerRoot(db) && !!db.prepare("SELECT 1 FROM scheduler_reservations WHERE publication_id=?").get(publicationId);
+}
+
+class SchedulerRejection extends Error {}
+
+/** Reserve capacity with the original quality, publication and worker-fencing writes. */
+export function prepareScheduledPublication(db: Database.Database, jobId: string, lease: Lease, input: PrepareInput,
+  work: SchedulerWork, hashes: Pick<PublicationBinding,"mediaHash"|"subtitleHash"|"learningHash"|"catalogHash">,
+  now = Date.now()): Decision<PublicationBinding> {
+  const root = schedulerRoot(db);
+  if (!root) return reject("SCHEDULER_NOT_ENABLED");
+  return db.transaction(() => {
+    if (!observeSchedulerClock(db,now)) return reject("CLOCK_REVIEW");
+    if (work.actor.role !== "OWNER" || !runtimeAdmission(root.contract,work.actor.contract,true).ok ||
+        work.actor.principal !== lease.worker_id) return reject("ACTION_NOT_AUTHORIZED");
+    const relation = db.prepare(`SELECT x.source,j.job_key,j.fencing_token,j.status FROM scheduler_run_jobs x
+      JOIN coordinator_jobs j USING(job_id) WHERE x.job_id=? AND x.run_id=? AND j.lane='SCHEDULED' AND j.workflow_id=?`)
+      .get(jobId,work.runId,root.scope.workflowId) as {source:string;job_key:string;fencing_token:number;status:string}|undefined;
+    if (!relation || input.target.project !== root.scope.target.project || input.target.bucket !== root.scope.target.bucket ||
+        input.target.uid !== root.scope.target.ownerUid || input.target.material_id !== `bbc_${relation.job_key}`)
+      return reject("PUBLICATION_INPUT_MISMATCH");
+    const prior = db.prepare(`SELECT authorized_fencing_token FROM coordinator_publications
+      WHERE job_id=? AND idempotency_key=? AND request_worker_id=?`).get(jobId,input.idempotency_key,lease.worker_id) as
+      {authorized_fencing_token:number}|undefined;
+    if (prior && (prior.authorized_fencing_token !== lease.fencing_token ||
+        relation.fencing_token !== lease.fencing_token+1 || !["BLOCKED","COMPLETED"].includes(relation.status)))
+      return reject("STALE_FENCE");
+    try {
+      return db.transaction(() => {
+        if (!prior) {
+          try { assertLease(db,jobId,lease,now); }
+          catch { throw new SchedulerRejection("STALE_FENCE"); }
+        }
+        const prepared = prepareCoordinatorPublication(db,jobId,lease,input,now,true);
+        const quality = db.prepare("SELECT receipt_sha256 FROM coordinator_quality_receipts WHERE receipt_id=?")
+          .get(input.quality_receipt_id) as {receipt_sha256:string};
+        const binding: PublicationBinding = {
+          ...hashes, publicationId:prepared.publication_id,generation:prepared.publication_generation,manifestHash:prepared.manifest_hash,
+          target:root.scope.target,videoId:relation.job_key,qualityReceiptId:input.quality_receipt_id,qualityDigest:quality.receipt_sha256,
+          publisherContract:root.contract.publisherContract,catalogProtocol:3,
+        };
+        const result = applySchedulerCommand(db,{type:"RESERVE_PUBLICATION",runId:work.runId,binding,
+          source:JSON.parse(relation.source) as SourceEvidence,qualityVerified:true},work.actor,now,{maintenance:!!effectiveSession(db)});
+        if (!result.ok) throw new SchedulerRejection(result.reason);
+        return accept(binding);
+      })();
+    } catch (error) {
+      if (error instanceof SchedulerRejection) return reject(error.message);
+      throw error;
+    }
+  }).immediate();
 }
 
 /** Read-only evidence gate for the owner-authorized private Sync V3 canary.
@@ -1365,15 +1676,61 @@ export function preparePrivateContentCanary(db:Database.Database,jobId:string,ta
 
 export type PublicationRow={publication_id:string;job_id:string;manifest_hash:string;state:string;target_key:string;target_json:string;publication_generation:number;quality_receipt_id:string;publisher_owner:string|null;publisher_lease_until_ms:number|null;execution_attempt:number;request_worker_id:string|null;authorized_fencing_token:number|null};
 export function claimPublication(db:Database.Database,owner:string,now=Date.now(),leaseMs=120_000,canaryMaterialId?:string,unifiedMaterialId?:string,productionWorkerId?:string):PublicationRow|null{
-  if(canaryMaterialId!==undefined&&!/^[A-Za-z0-9_-]{1,128}$/.test(canaryMaterialId))throw Error("COORDINATOR_PROJECTION_CANARY_INVALID");
-  if(unifiedMaterialId!==undefined&&(!/^content_[a-f0-9]{64}$/.test(unifiedMaterialId)||canaryMaterialId!==undefined))throw Error("CONTENT_PUBLICATION_CANARY_INVALID");
-  const unifiedFilter=unifiedMaterialId===undefined?
+  return claimCoordinatorPublication(db,owner,now,leaseMs,undefined,canaryMaterialId,unifiedMaterialId,productionWorkerId);
+}
+export function claimScheduledPublication(db:Database.Database,actor:SchedulerActor,publicationId:string,now=Date.now(),leaseMs=120_000):PublicationRow|null{
+  return claimCoordinatorPublication(db,actor.principal,now,leaseMs,{actor,publicationId});
+}
+export function claimI03Publication(db:Database.Database,actor:SchedulerActor,publicationId:string,now:number,leaseMs:number,recovery:boolean):PublicationRow|null {
+  if (!db.inTransaction) throw Error("COORDINATOR_EFFECT_TRANSACTION_REQUIRED");
+  return claimCoordinatorPublication(db,actor.principal,now,leaseMs,{actor,publicationId,i03:true,recovery});
+}
+function isI03Publication(db:Database.Database,publicationId:string):boolean {
+  return !!db.prepare("SELECT 1 FROM sqlite_schema WHERE name='publication_effect_intents'").get() &&
+    !!db.prepare("SELECT 1 FROM publication_effect_intents WHERE publication_id=?").get(publicationId);
+}
+function claimCoordinatorPublication(db:Database.Database,owner:string,now:number,leaseMs:number,
+  scheduled?: {actor:SchedulerActor;publicationId:string;i03?:boolean;recovery?:boolean},
+  canaryMaterialId?:string,unifiedMaterialId?:string,productionWorkerId?:string):PublicationRow|null{
+  if(!scheduled){
+    if(canaryMaterialId!==undefined&&!/^[A-Za-z0-9_-]{1,128}$/.test(canaryMaterialId))throw Error("COORDINATOR_PROJECTION_CANARY_INVALID");
+    if(unifiedMaterialId!==undefined&&(!/^content_[a-f0-9]{64}$/.test(unifiedMaterialId)||canaryMaterialId!==undefined))throw Error("CONTENT_PUBLICATION_CANARY_INVALID");
+  }
+  const unifiedFilter=scheduled?"":unifiedMaterialId===undefined?
    " AND NOT EXISTS (SELECT 1 FROM coordinator_jobs j WHERE j.job_id=coordinator_publications.job_id AND j.workflow_id IN ('authentic-content-v1','original-content-v1'))":
    " AND (json_extract(target_json,'$.material_id')=? OR (? IS NOT NULL AND EXISTS (SELECT 1 FROM coordinator_original_production p JOIN coordinator_workers w ON w.worker_id=p.worker_id WHERE p.job_id=coordinator_publications.job_id AND p.material_id=json_extract(target_json,'$.material_id') AND p.worker_id=? AND w.platform='linux' AND w.revoked_at_ms IS NULL AND EXISTS (SELECT 1 FROM json_each(w.capabilities_json) c WHERE c.value='content.production.publish')))) AND EXISTS (SELECT 1 FROM coordinator_jobs j WHERE j.job_id=coordinator_publications.job_id AND j.workflow_id IN ('authentic-content-v1','original-content-v1'))";
   const claim=db.transaction(()=>{
+    const root = schedulerRoot(db);
+    if (scheduled && (!root || !observeSchedulerClock(db,now) || scheduled.actor.role !== "PUBLISHER" ||
+        !runtimeAdmission(root.contract,scheduled.actor.contract,true).ok ||
+        isI03Publication(db,scheduled.publicationId)!==(scheduled.i03===true) ||
+        !Number.isSafeInteger(leaseMs) || leaseMs < 1000 || leaseMs > 120_000)) return null;
     if(effectiveSession(db)||activeSession(db,{type:"PUBLISHER",id:"PUBLISHER"}))return null;
-    const rightsFilter=" AND NOT EXISTS (SELECT 1 FROM coordinator_youtube_daily_admission a WHERE a.job_id=coordinator_publications.job_id AND NOT EXISTS (SELECT 1 FROM coordinator_youtube_admission g JOIN coordinator_discovery_registry r ON r.id=1 JOIN json_each(r.sources_json) s WHERE g.video_id=a.video_id AND g.channel_id=a.channel_id AND g.source_id=a.source_id AND g.enabled=1 AND g.valid_until_ms>? AND json_extract(s.value,'$.sourceId')=g.source_id AND json_extract(s.value,'$.channelId')=g.channel_id AND json_extract(s.value,'$.enabled')=1))";
-    const row=db.prepare(`SELECT * FROM coordinator_publications WHERE state IN ('REQUESTED','RECONCILE_REQUIRED','RETRYABLE_FAILURE') AND (publisher_lease_until_ms IS NULL OR publisher_lease_until_ms<=?) AND (? IS NULL OR (json_extract(target_json,'$.material_id')=? AND NOT EXISTS (SELECT 1 FROM coordinator_publications prior WHERE prior.state='COMPLETED' AND json_extract(prior.target_json,'$.material_id')=?)))${unifiedFilter}${rightsFilter} ORDER BY created_at_ms LIMIT 1`).get(now,canaryMaterialId??null,canaryMaterialId??null,canaryMaterialId??null,...(unifiedMaterialId===undefined?[]:[unifiedMaterialId,productionWorkerId??null,productionWorkerId??null]),now) as PublicationRow|undefined;
+    const states = scheduled?.recovery ? "'PUBLISHING','VERIFYING','RECONCILE_REQUIRED','COMPLETED'" :
+      scheduled ? "'REQUESTED','PUBLISHING','RECONCILE_REQUIRED','RETRYABLE_FAILURE'" : "'REQUESTED','RECONCILE_REQUIRED','RETRYABLE_FAILURE'";
+    const filter = scheduled
+      ? ` AND publication_id=? AND EXISTS (SELECT 1 FROM scheduler_reservations sr JOIN scheduler_runs run ON run.run_id=sr.run_id
+          WHERE sr.publication_id=coordinator_publications.publication_id AND (
+            EXISTS (SELECT 1 FROM scheduler_effects e WHERE e.publication_id=sr.publication_id AND e.unresolved=1)
+            OR EXISTS (SELECT 1 FROM json_each(run.body,'$.reservations') x
+              WHERE json_extract(x.value,'$.binding.publicationId')=sr.publication_id
+                AND json_extract(x.value,'$.status') IN ('RESERVED','VERIFIED'))))`
+      : (root ? " AND NOT EXISTS (SELECT 1 FROM scheduler_run_jobs WHERE job_id=coordinator_publications.job_id)" : "") +
+        " AND (? IS NULL OR (json_extract(target_json,'$.material_id')=? AND NOT EXISTS (SELECT 1 FROM coordinator_publications prior WHERE prior.state='COMPLETED' AND json_extract(prior.target_json,'$.material_id')=?)))" +
+        unifiedFilter +
+        " AND NOT EXISTS (SELECT 1 FROM coordinator_youtube_daily_admission a WHERE a.job_id=coordinator_publications.job_id AND NOT EXISTS (SELECT 1 FROM coordinator_youtube_admission g JOIN coordinator_discovery_registry r ON r.id=1 JOIN json_each(r.sources_json) s WHERE g.video_id=a.video_id AND g.channel_id=a.channel_id AND g.source_id=a.source_id AND g.enabled=1 AND g.valid_until_ms>? AND json_extract(s.value,'$.sourceId')=g.source_id AND json_extract(s.value,'$.channelId')=g.channel_id AND json_extract(s.value,'$.enabled')=1))";
+    if (scheduled && root && !db.prepare("SELECT 1 FROM scheduler_effects WHERE publication_id=?").get(scheduled.publicationId)) {
+      const run = db.prepare("SELECT run_id FROM scheduler_reservations WHERE publication_id=?")
+        .get(scheduled.publicationId) as {run_id:string}|undefined;
+      if (!run || !activeSchedulerRun(db,run.run_id,now) || scheduled.actor.grantActive !== true ||
+          !scheduledFlagsAllow(schedulerFlags(scheduled.actor),"DISPATCH") ||
+          !resourceAdmission({...scheduled.actor.resources,manualDemand:scheduled.actor.resources.manualDemand ||
+            schedulerManualDemand(db,root.scope.workflowId,now)}).ok) return null;
+    }
+    const params = scheduled
+      ? [scheduled.publicationId]
+      : [canaryMaterialId??null,canaryMaterialId??null,canaryMaterialId??null,...(unifiedMaterialId===undefined?[]:[unifiedMaterialId,productionWorkerId??null,productionWorkerId??null]),now];
+    const row=db.prepare(`SELECT * FROM coordinator_publications WHERE state IN (${states}) AND (publisher_lease_until_ms IS NULL OR publisher_lease_until_ms<=?)${filter} ORDER BY created_at_ms LIMIT 1`).get(now,...params) as PublicationRow|undefined;
     if(!row)return null;
     const changed=db.prepare("UPDATE coordinator_publications SET state='PUBLISHING',publisher_owner=?,publisher_lease_until_ms=?,execution_attempt=execution_attempt+1,updated_at_ms=? WHERE publication_id=? AND (publisher_lease_until_ms IS NULL OR publisher_lease_until_ms<=?)").run(owner,now+leaseMs,now,row.publication_id,now).changes;
     if(changed!==1)return null;
@@ -1394,10 +1751,15 @@ export function readContentPublicationClaim(db:Database.Database,publicationId:s
 }
 
 export function renewPublicationOwnership(db:Database.Database,publicationId:string,owner:string,now=Date.now(),leaseMs=120_000){
+  if (isScheduledPublication(db,publicationId)) throw Error("COORDINATOR_PUBLICATION_LANE_CONFLICT");
   const changed=db.prepare("UPDATE coordinator_publications SET publisher_lease_until_ms=?,updated_at_ms=? WHERE publication_id=? AND publisher_owner=? AND state='PUBLISHING' AND publisher_lease_until_ms>?").run(now+leaseMs,now,publicationId,owner,now).changes;
   if(changed!==1)throw new Error("COORDINATOR_PUBLISHER_OWNERSHIP_LOST");
 }
 export function finishPublication(db:Database.Database,row:PublicationRow,owner:string,receipt:Record<string,unknown>,now=Date.now()){
+  if (isScheduledPublication(db,row.publication_id)) throw Error("COORDINATOR_PUBLICATION_LANE_CONFLICT");
+  finishCoordinatorPublication(db,row,owner,receipt,now);
+}
+function finishCoordinatorPublication(db:Database.Database,row:PublicationRow,owner:string,receipt:Record<string,unknown>,now:number){
   const finish=db.transaction(()=>{
     const current=db.prepare("SELECT * FROM coordinator_publications WHERE publication_id=?").get(row.publication_id) as PublicationRow|undefined;
     if(!current||current.publisher_owner!==owner||!current.publisher_lease_until_ms||current.publisher_lease_until_ms<=now||current.state!=="PUBLISHING")throw new Error("COORDINATOR_PUBLISHER_OWNERSHIP_LOST");
@@ -1408,12 +1770,50 @@ export function finishPublication(db:Database.Database,row:PublicationRow,owner:
   });finish.immediate();
 }
 export function failPublication(db:Database.Database,row:PublicationRow,owner:string,errorCode:string,now=Date.now()){
+  if (isScheduledPublication(db,row.publication_id)) throw Error("COORDINATOR_PUBLICATION_LANE_CONFLICT");
   if(!/^[A-Z0-9_]{1,100}$/.test(errorCode))errorCode="COORDINATOR_PUBLICATION_FAILED";
   const permanent=/_INVALID|_MISMATCH|_MISSING|_REQUIRED|_AMBIGUOUS|_CONFLICT|_UNSUPPORTED|_TOO_LONG|_STALE|VIDEO_ID_INVALID|LOCAL_QUALITY_GATE_FAILED/.test(errorCode);
   const next=permanent?"PERMANENT_FAILURE":"RECONCILE_REQUIRED";
   const changed=db.prepare("UPDATE coordinator_publications SET state=?,publisher_owner=NULL,publisher_lease_until_ms=?,last_error_code=?,updated_at_ms=? WHERE publication_id=? AND publisher_owner=? AND publisher_lease_until_ms>?").run(next,permanent?null:now+5_000,errorCode,now,row.publication_id,owner,now).changes;
   if(changed!==1)throw new Error("COORDINATOR_PUBLISHER_OWNERSHIP_LOST");
   if(permanent)db.prepare("UPDATE coordinator_jobs SET status='FAILED',lease_owner=NULL,lease_until_ms=NULL,updated_at_ms=? WHERE job_id=? AND status='BLOCKED'").run(now,row.job_id);
+}
+
+type PublisherCommand = Extract<CoreCommand, {type:"RECORD_DISPATCH"|"OBSERVE_EFFECT"|"RECORD_RECEIPT"}>;
+type WithoutOwnership<T> = T extends PublisherCommand ? Omit<T,"ownership"> : never;
+export function applyScheduledPublisherCommand(db: Database.Database, actor: SchedulerActor, submittedFence: number,
+  input: WithoutOwnership<PublisherCommand>, now = Date.now(), releaseUnsent: readonly string[] = []): Decision<string> {
+  const root = schedulerRoot(db);
+  if (!root) return reject("SCHEDULER_NOT_ENABLED");
+  return db.transaction(() => {
+    if (!observeSchedulerClock(db,now)) return reject("CLOCK_REVIEW");
+    if (isI03Publication(db,input.publicationId)) return reject("COORDINATOR_EFFECT_PERMIT_REQUIRED");
+    if (actor.role !== "PUBLISHER" || !runtimeAdmission(root.contract,actor.contract,true).ok ||
+        !["RECORD_DISPATCH","OBSERVE_EFFECT","RECORD_RECEIPT"].includes(input.type)) return reject("ACTION_NOT_AUTHORIZED");
+    const row = db.prepare(`SELECT p.* FROM coordinator_publications p JOIN scheduler_reservations x USING(publication_id)
+      WHERE p.publication_id=? AND x.run_id=?`).get(input.publicationId,input.runId) as
+      (PublicationRow & {receipt_json:string|null})|undefined;
+    const final = row?.state === "COMPLETED" && row.receipt_json ? JSON.parse(row.receipt_json) as {scheduler_owner?:string} : null;
+    const active = row?.state === "PUBLISHING" && row.publisher_owner === actor.principal &&
+      row.publisher_lease_until_ms !== null && row.publisher_lease_until_ms > now;
+    if (!row || row.execution_attempt !== submittedFence ||
+        (!active && !(input.type === "RECORD_RECEIPT" && final?.scheduler_owner === actor.principal))) return reject("STALE_FENCE");
+    const proofs = input.type === "OBSERVE_EFFECT" && instant(input.effectAtMs) && releaseUnsent.length > 0
+      ? (db.prepare(`SELECT publication_id FROM coordinator_publications JOIN scheduler_reservations USING(publication_id)
+          WHERE publication_id IN (SELECT value FROM json_each(?)) AND state='REQUESTED'
+          AND execution_attempt=0 AND run_id IN
+          (SELECT run_id FROM scheduler_runs WHERE business_date=?)`)
+          .all(JSON.stringify(releaseUnsent),taipeiBusinessDate(input.effectAtMs)) as {publication_id:string}[])
+        .map(value => ({publicationId:value.publication_id,evidenceDigest:commandDigest(["coordinator-unsent",value.publication_id])}))
+      : [];
+    const command = {...input,ownership:{submittedFence,currentFence:row.execution_attempt}} as PublisherCommand;
+    const decision = applySchedulerCommand(db,command,actor,now,{
+      maintenance:!!effectiveSession(db)||!!activeSession(db,{type:"PUBLISHER",id:"PUBLISHER"}),provenUnsentHolds:proofs,
+    });
+    if (active && decision.ok && ["CREDIT_RECORDED","LATE_RECORDED"].includes(decision.value) && input.type === "RECORD_RECEIPT")
+      finishCoordinatorPublication(db,row,actor.principal,{source:"scheduler-synthetic",scheduler_owner:actor.principal,binding:input.binding},now);
+    return decision;
+  }).immediate();
 }
 
 export type EmergencyResource =

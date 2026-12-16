@@ -4,7 +4,7 @@ import { promisify } from "node:util";
 const exec=promisify(execFile);
 function safeEnvironment(){const env={...process.env};for(const key of Object.keys(env))if(/TOKEN|SECRET|PASSWORD|CREDENTIAL|FIREBASE|AUTHORIZATION|API_KEY/i.test(key))delete env[key];return env;}
 import { lstatSync, readFileSync, realpathSync, mkdtempSync, copyFileSync, constants, rmSync } from "node:fs";
-import { basename, dirname, join, relative, resolve, sep } from "node:path";
+import { basename, dirname, join, relative, resolve, sep, isAbsolute } from "node:path";
 import { fileURLToPath } from "node:url";
 import { homedir } from "node:os";
 
@@ -152,12 +152,15 @@ async function validateAudioLearningCore(input:AudioLearningValidationInput,vide
 }
 
 /** Reuses the bundled ELP Kit validator and verifies it receives an adjacent same-stem pair. */
-export async function validateBbcLearningSidecar(srtPath: string, documentPath: string, libraryRoot?:string,signal?:AbortSignal): Promise<Record<string, unknown>> {
+export async function validateBbcLearningSidecar(srtPath: string, documentPath: string, libraryRoot?:string,signal?:AbortSignal,
+  nativePython?:{readonly executable:string;readonly environment:NodeJS.ProcessEnv}): Promise<Record<string, unknown>> {
   const srt = assertBbcLibraryPath(srtPath,libraryRoot), document = assertBbcLibraryPath(documentPath,libraryRoot);
   if (dirname(srt) !== dirname(document) || basename(srt).replace(/\.srt$/i, "") !== basename(document).replace(/\.learning\.json$/i, "")) throw new Error("BBC_SIDECAR_STEM_MISMATCH");
   const kit = fileURLToPath(new URL("../../skills/learning-content/chatgpt-learning-kit/learning_kit.py", import.meta.url));
-  const python=process.env.PYTHON_PATH??(process.platform==="win32"?"python":"python3");
-  const {stdout:output} = await exec(python, [kit, "validate", "--srt", srt, "--document", document], { env:safeEnvironment(),encoding: "utf8", timeout: 120_000, maxBuffer: 2 * 1024 * 1024, windowsHide: true,...(signal?{signal}:{}) });
+  const python=nativePython?.executable??process.env.PYTHON_PATH??(process.platform==="win32"?"python":"python3");
+  if(nativePython&&!isAbsolute(python))throw Error("BBC_NATIVE_PYTHON_REQUIRED");
+  const env=nativePython?{...nativePython.environment,PYTHONUTF8:"1"}:safeEnvironment();
+  const {stdout:output} = await exec(python, [kit, "validate", "--srt", srt, "--document", document], { env,encoding: "utf8", timeout: 120_000, maxBuffer: 2 * 1024 * 1024, windowsHide: true,...(signal?{signal}:{}) });
   const report = JSON.parse(output) as Array<Record<string, unknown>>;
   return { status: "valid", srt_path: srt, learning_content_path: document, srt_sha256: await sha256(srt), learning_content_sha256: await sha256(document), kit_report: report };
 }

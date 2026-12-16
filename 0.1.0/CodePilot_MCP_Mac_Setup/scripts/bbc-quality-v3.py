@@ -13,8 +13,8 @@ def sha(path):
             digest.update(chunk)
     return digest.hexdigest()
 
-def run(args, timeout=150):
-    r=subprocess.run([str(a) for a in args], capture_output=True, timeout=timeout)
+def run(args, timeout=150, *, cwd=None):
+    r=subprocess.run([str(a) for a in args], capture_output=True, timeout=timeout, cwd=cwd)
     if r.returncode:
         raise RuntimeError("TOOL_FAILED:"+Path(str(args[0])).name+":"+str(r.returncode))
     return r.stdout
@@ -229,9 +229,12 @@ def recognize(r):
         if method=="qwen":
             raw=qwen_infer(model,wav,language);segments=[] # Qwen without aligner is text-only.
         else:
-            base=Path(tmp)/"asr"
-            run([tool("BBC_WHISPER_PATH","whisper-cli"),"-m",model,"-f",wav,"-l",language,"-t","8","-ng","-oj","-of",base],150)
-            raw=json.loads(base.with_suffix(".json").read_bytes())
+            output=Path(tmp)/"asr.json"
+            run([tool("BBC_WHISPER_PATH","whisper-cli"),"-m",model.absolute(),"-f",wav.absolute(),"-l",language,"-t","8","-ng","-oj","-of","asr"],150,cwd=tmp)
+            if not output.is_file() or output.is_symlink():raise RuntimeError("WHISPER_JSON_OUTPUT_MISSING")
+            if not 0<output.stat().st_size<=8*1024*1024:raise ValueError("WHISPER_JSON_OUTPUT_INVALID")
+            raw=json.loads(output.read_bytes())
+            if not isinstance(raw,dict) or not isinstance(raw.get("transcription"),list):raise ValueError("WHISPER_JSON_OUTPUT_INVALID")
             segments=[dict(start_ms=start+int(x["offsets"]["from"]),end_ms=start+int(x["offsets"]["to"]),text=x["text"]) for x in raw["transcription"]]
             if any(not start<=x["start_ms"]<=x["end_ms"]<=end+100 for x in segments):raise ValueError("ASR_OFFSETS_INVALID")
         return dict(schema="bbc-asr-evidence-v3",media_sha256=sha(media),kind="full" if full else "targeted",method=method,model_sha256=identity,model_name=model.name,language=language,window_index=idx,window_count=len(plan) if full else None,start_ms=start,end_ms=end,decoded_ms=decoded,wav_sha256=wav_hash,elapsed_seconds=round(time.monotonic()-t,3),segments=segments,raw=raw,issue_id=r.get("issue_id"))

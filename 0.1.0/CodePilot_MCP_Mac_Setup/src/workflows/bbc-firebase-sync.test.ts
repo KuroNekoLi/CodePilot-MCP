@@ -90,7 +90,7 @@ for(const sourceKind of ["youtube","authentic","original"] as const)test("Storag
   const folderRow = (field:string,id:string,value:string) => ({name:"projects/adapter-test-project/databases/(default)/documents/users/adapter-test-owner/libraryChanges/"+field+"_"+id,fields:{ownerId:{stringValue:"adapter-test-owner"},field:{stringValue:field},entityId:{stringValue:id},value:{stringValue:value}}});
 
   // Simulate immutable pre-existing objects and Firestore atomic write preconditions.
-  let fullPublication=false,revision=0,competingFolder=false,categoryQueries=0;
+  let fullPublication=false,allowGenerationReservation=false,revision=0,competingFolder=false,categoryQueries=0;
   let snapshotReads=0,fences=0,rollbacks=0,changeBeforeFence=false,changeAtCommit=false;
   let transactionReadVersion:string|undefined;
   const snapshotSuffix="/syncV3/categoryTaxonomy";
@@ -106,7 +106,8 @@ for(const sourceKind of ["youtube","authentic","original"] as const)test("Storag
     ["users/"+uid+"/learning/"+materialId+"/"+canonicalLearning.sha256,{bytes:canonicalLearning.bytes,metadata:{ownerId:uid,sha256:canonicalLearning.sha256}}],
   ]);
   const stub = createServer((req, res) => {
-    if(fullPublication){
+    if(fullPublication||(allowGenerationReservation&&
+      (req.url?.includes("/publicationGenerations/")||req.url?.endsWith("/documents:commit")))){
       const url=new URL(req.url??"/","http://127.0.0.1/");
       const send=(status:number,value:unknown)=>res.writeHead(status,{"content-type":"application/json"}).end(JSON.stringify(value));
       if(req.method==="GET"&&url.pathname.startsWith("/v0/b/")){
@@ -229,12 +230,13 @@ for(const sourceKind of ["youtube","authentic","original"] as const)test("Storag
     await assert.rejects(publish("國際新聞"), /BBC_FIREBASE_CATEGORY_TARGET_INVALID/);
     assert.equal(Boolean(uploadUrl),false,"Unresolved category must fail before Storage upload");
     categoryDocs.push(folderRow("folderName","international","國際局勢與戰爭"),folderRow("folderParent","international","root"));
+    allowGenerationReservation=true;
     await assert.rejects(publish("國際新聞"), /BBC_FIREBASE_HTTP_412/);
     assert.ok(uploadUrl, "Storage upload adapter was reached");
     assert.equal(uploadUrl.searchParams.get("ifGenerationMatch"), "0");
     assert.equal(uploadUrl.searchParams.get("uploadType"), "multipart");
     // Actual publication code, simulated HTTP service: create a folder and its material together.
-    fullPublication=true;uploadUrl=undefined;
+    fullPublication=true;allowGenerationReservation=false;uploadUrl=undefined;
     for(const row of categoryDocs)db.set(row.name,{...row,updateTime:"2026-01-01T00:00:00Z"});
     const snapshot=bbcCategoryTaxonomy(categoryDocs.map(row=>({id:row.name.split("/").at(-1)!,document:{fields:Object.fromEntries(Object.entries(row.fields).map(([k,v])=>[k,(v as {stringValue:string}).stringValue]))}})),uid);
     const decision={mode:"create",category:"語言與溝通",taxonomy_hash:snapshot.taxonomy_hash,reason:"現有國際分類不適合本教材的語言與溝通主題"};

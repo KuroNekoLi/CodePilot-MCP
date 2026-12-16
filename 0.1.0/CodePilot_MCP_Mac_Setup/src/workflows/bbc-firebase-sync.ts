@@ -16,7 +16,7 @@ import { BBC_PUBLICATION_MAX_MEDIA as MAX_MEDIA, BBC_PUBLICATION_MAX_SMALL as MA
 const HASH = /^[a-f0-9]{64}$/;
 
 type Config = BbcFirebaseTarget;
-type FirestoreDoc = { fields: Record<string, unknown>; updateTime?: string };
+export type FirestoreDoc = { fields: Record<string, unknown>; createTime?: string; updateTime?: string };
 type AudioPublicationFields = {
   title:string;category:string|null;media_path:string|null;subtitle_path:string|null;learning_content_path:string|null;
   media_hash:string|null;subtitle_hash:string|null;learning_content_hash:string|null;quality_review_status:string|null;checkpoint_json:string;
@@ -29,6 +29,9 @@ type AudioPublicationContext<J extends AudioPublicationFields> = {
   requireReadOnlyAtomicCategorySnapshot?:boolean;
   requireCatalogProjection?:boolean;
   catalogProtocol?:2|3;
+  /** Trusted Scheduled projection entry. The decision is independently loaded here. */
+  scheduledPublication?:string;
+  projectSharedContent?:(input:{target:BbcFirebaseTarget&{material_id:string};readback:Record<string,string>;scheduledDecisionId:string})=>Promise<unknown>;
   publisherIdentity:{service:string;publication_id:string;generation:number};
   credentialProvider:()=>Promise<string>|string;
   artifactProvider:{root:string;resolve:(job:J)=>Promise<{media_path:string;subtitle_path:string;learning_content_path:string}>};
@@ -154,7 +157,8 @@ export class FirebaseOwnerClient {
   };
   readBudget():PublisherReadBudget{return {...this.budget};}
   noteCategoryReuse(){this.budget.category_query_reused++;}
-  constructor(readonly cfg: Config, private readonly credentialProvider: string) {}
+  constructor(readonly cfg: Config, private readonly credentialProvider: string,
+    private readonly transport: typeof fetch = (input, init) => fetch(input, init)) {}
   private firestore(path: readonly string[], params?: Record<string, string>): URL {
     const url = new URL(`${this.cfg.firestoreBase??"https://firestore.googleapis.com"}/v1/projects/${this.cfg.project}/databases/(default)/documents/${path.map(encodeURIComponent).join("/")}`);
     for (const [k, v] of Object.entries(params ?? {})) url.searchParams.set(k, v);
@@ -168,7 +172,7 @@ export class FirebaseOwnerClient {
     return url;
   }
   private async request(url: URL, init: RequestInit = {}): Promise<Response> {
-    const response = await fetch(url, { ...init, headers: { ...(init.headers as Record<string, string> | undefined), authorization: `Bearer ${this.credentialProvider}` } });
+    const response = await this.transport(url, { ...init, headers: { ...(init.headers as Record<string, string> | undefined), authorization: `Bearer ${this.credentialProvider}` } });
     if (!response.ok) throw new Error(`BBC_FIREBASE_HTTP_${response.status}`);
     return response;
   }
@@ -188,15 +192,17 @@ export class FirebaseOwnerClient {
       if(row?.missing===name&&!found){this.budget.point_read_missing++;return null;}
       if(!found||found.name!==name||typeof found.updateTime!=="string"||!record(found.fields)||row?.missing!==undefined)
         throw new Error("BBC_FIREBASE_TRANSACTION_READ_INVALID");
-      return {fields:decodeFields(found.fields as Record<string,Record<string,any>>),updateTime:found.updateTime};
+      return {fields:decodeFields(found.fields as Record<string,Record<string,any>>),updateTime:found.updateTime,
+        ...(typeof found.createTime==="string"?{createTime:found.createTime}:{})};
     }
     const url = this.firestore(path);
     for(const field of fieldMask ?? []) url.searchParams.append("mask.fieldPaths",field);
-    const response = await fetch(url, { ...(transaction?{signal:AbortSignal.timeout(10_000)}:{}), headers: { authorization: `Bearer ${this.credentialProvider}` } });
+    const response = await this.transport(url, { ...(transaction?{signal:AbortSignal.timeout(10_000)}:{}), headers: { authorization: `Bearer ${this.credentialProvider}` } });
     if (response.status === 404) {this.budget.point_read_missing++;return null;}
     if (!response.ok) throw new Error(`BBC_FIREBASE_HTTP_${response.status}`);
-    const value = await response.json() as { fields?: Record<string, Record<string, any>>; updateTime?: string };
-    return { fields: decodeFields(value.fields ?? {}), ...(value.updateTime ? { updateTime: value.updateTime } : {}) };
+    const value = await response.json() as { fields?: Record<string, Record<string, any>>; createTime?: string; updateTime?: string };
+    return { fields: decodeFields(value.fields ?? {}), ...(value.updateTime ? { updateTime: value.updateTime } : {}),
+      ...(typeof value.createTime==="string"?{createTime:value.createTime}:{}) };
   }
   async listDocs(collectionPath: readonly string[]): Promise<Array<{ id: string; document: FirestoreDoc }>> {
     const result: Array<{ id: string; document: FirestoreDoc }> = [];
@@ -266,6 +272,28 @@ export class FirebaseOwnerClient {
     const url=new URL(`${this.cfg.firestoreBase??"https://firestore.googleapis.com/"}/v1/projects/${this.cfg.project}/databases/(default)/documents:${method}`);
     return this.request(url,{method:"POST",signal:AbortSignal.timeout(10_000),headers:{"content-type":"application/json"},body:JSON.stringify(body)});
   }
+  /** Recheck the independent read set in the transaction that writes a receipt.
+   * GCS and the first pass over the Catalog stay outside the transaction. */
+  async commitReadFenced(writes:PlannedWrite[], reads:ReadonlyArray<{
+    path:readonly string[]; version:string|null;
+  }>):Promise<void>{
+    const begin=await this.transactionRequest("beginTransaction",{options:{readWrite:{}}});
+    const result=await begin.json() as {transaction?:string};
+    if(typeof result.transaction!=="string"||!result.transaction)throw Error("BBC_FIREBASE_TRANSACTION_READ_INVALID");
+    const transaction=result.transaction;
+    let committed=false;
+    try{
+      const current=await Promise.all(reads.map(async ({path,version})=>{
+        const doc=await this.readDoc(path,undefined,transaction);
+        return doc===null?version===null:typeof doc.updateTime==="string"&&doc.updateTime===version;
+      }));
+      if(!current.every(Boolean))throw Error("CATALOG_REVISION_CONFLICT");
+      await this.commitDocuments(writes,transaction);
+      committed=true;
+    }finally{
+      if(!committed)try{await this.transactionRequest("rollback",{transaction});}catch{/* server expires it */}
+    }
+  }
   async commitCategoryFenced(uid:string,expected:AtomicCategorySnapshot,writes:PlannedWrite[],category:CategoryPlan){
     this.budget.category_fence_transactions++;
     const begin=await this.transactionRequest("beginTransaction",{options:{readWrite:{}}});
@@ -294,7 +322,7 @@ export class FirebaseOwnerClient {
     }
   }
   async storageMetadata(path: string): Promise<Record<string, any> | null> {
-    const response = await fetch(this.storage(path), { headers: { authorization: `Bearer ${this.credentialProvider}` } });
+    const response = await this.transport(this.storage(path), { headers: { authorization: `Bearer ${this.credentialProvider}` } });
     if (response.status === 404) return null;
     if (!response.ok) {
       const detail = await response.clone().json().catch(() => null) as { error?: { message?: unknown } } | null;
@@ -315,6 +343,20 @@ export class FirebaseOwnerClient {
     };
     const endpoint=this.cfg.storageUploadBase??"https://storage.googleapis.com";
     await this.request(new URL(`${endpoint}/upload/storage/v1/b/${encodeURIComponent(this.cfg.bucket)}/o?uploadType=multipart&ifGenerationMatch=0&name=${encodeURIComponent(path)}`), init as RequestInit);
+  }
+  async verifyGeneration(path: string, generation: string, expectedHash: string, expectedSize: number): Promise<void> {
+    if (!/^[1-9][0-9]{0,19}$/.test(generation) || !HASH.test(expectedHash) ||
+        !Number.isSafeInteger(expectedSize) || expectedSize <= 0) throw Error("BBC_FIREBASE_GENERATION_INVALID");
+    const response = await this.request(this.storage(path, {alt:"media", generation, ifGenerationMatch:generation}));
+    if (!response.body) throw Error("BBC_FIREBASE_STORAGE_READBACK_MISMATCH");
+    const hash = createHash("sha256");
+    let size = 0;
+    for await (const chunk of Readable.fromWeb(response.body as Parameters<typeof Readable.fromWeb>[0])) {
+      size += chunk.length;
+      if (size > expectedSize) throw Error("BBC_FIREBASE_STORAGE_READBACK_MISMATCH");
+      hash.update(chunk);
+    }
+    if (size !== expectedSize || hash.digest("hex") !== expectedHash) throw Error("BBC_FIREBASE_STORAGE_READBACK_MISMATCH");
   }
   async verifyObject(path: string, expectedHash: string, expectedSize: number, metadataExpected: Record<string, string>): Promise<void> {
     const meta = await this.storageMetadata(path);
@@ -345,7 +387,7 @@ export class FirebaseOwnerClient {
   }
 }
 
-type CatalogExpected = {
+export type CatalogExpected = {
   materialId:string;title:string;assetId:string;mediaHash:string;mediaBytes:number;
   subtitleHash:string;subtitleBytes:number;learningHash:string;learningBytes:number;
   documentId:string;folderId:string|null;rootId:string|null;folderName:string|null;
@@ -416,7 +458,8 @@ export async function requireCatalogV3(client:Pick<FirebaseOwnerClient,"readDoc"
     client.readDoc(["users",uid,"syncV3","catalogState"]),
   ]);
   if(manifest?.fields.protocolVersion!==3||manifest.fields.status!=="ACTIVE")throw new Error("BBC_FIREBASE_V3_NOT_ACTIVE");
-  return v3CatalogState(state?.fields);
+  return {...v3CatalogState(state?.fields),retentionFloor:Number(state?.fields.retentionFloor),
+    manifestDigest:hash(Buffer.from(JSON.stringify(canonical(manifest.fields))))};
 }
 export async function publicationProjectionPlan(client:Pick<FirebaseOwnerClient,"readDoc">,uid:string,
   materialId:string,identity:BbcPublicationContext["publisherIdentity"],inboxId:string,payloadHash:string,writes:readonly PlannedWrite[]):Promise<PlannedWrite[]>{
@@ -452,9 +495,18 @@ export async function publicationProjectionPlan(client:Pick<FirebaseOwnerClient,
       publicationGeneration:identity.generation,payloadHash,sourcePaths,status:"PENDING",attempts:0,dueAtMs:0}}];
 }
 const v3Partition=(scope:string,id:string,count:number)=>createHash("sha256").update(scope+"\n"+id).digest().readUInt32BE(0)%count;
+export type CatalogV3Readback = {
+  generation:number;revision:number;sequence:number;manifestDigest:string;projectionDigest:string;
+};
 export async function catalogV3ProjectionEvidence(client:Pick<FirebaseOwnerClient,"readDoc">,uid:string,
   expected:CatalogExpected,identity:BbcPublicationContext["publisherIdentity"],inboxId:string,payloadHash:string):Promise<string|null>{
-  const inbox=await client.readDoc(["users",uid,"publicationProjectionInbox",inboxId]);
+  return (await readCatalogV3Projection(client,uid,expected,identity,inboxId,payloadHash))?.projectionDigest??null;
+}
+export async function readCatalogV3Projection(client:Pick<FirebaseOwnerClient,"readDoc">,uid:string,
+  expected:CatalogExpected,identity:BbcPublicationContext["publisherIdentity"],inboxId:string,payloadHash:string,
+  verifyContent?:()=>Promise<boolean>):Promise<CatalogV3Readback|null>{
+  const inboxPath=["users",uid,"publicationProjectionInbox",inboxId];
+  const inbox=await client.readDoc(inboxPath);
   const q=inbox?.fields;
   if(!q)return null;
   if(q.protocolVersion!==3||q.ownerId!==uid||q.inboxId!==inboxId||q.materialId!==expected.materialId||
@@ -464,6 +516,7 @@ export async function catalogV3ProjectionEvidence(client:Pick<FirebaseOwnerClien
   if(q.status!=="COMPLETED")return null;
   const before=await requireCatalogV3(client,uid);
   if(q.projectionGeneration!==before.generation||!v3Integer(q.projectionSequence)||q.projectionSequence>before.revision)return null;
+  if(verifyContent && (q.projectionSequence===0||q.projectionSequence<before.retentionFloor))return null;
   const keys=[v3Partition("materials",expected.materialId,before.count)];
   if(expected.folderId)keys.push(v3Partition("folders",expected.folderId,before.count));
   if(expected.rootId)keys.push(v3Partition("folders",expected.rootId,before.count));
@@ -473,7 +526,8 @@ export async function catalogV3ProjectionEvidence(client:Pick<FirebaseOwnerClien
     const part=doc?.fields,index=indexes[offset]!,snap=record(part?.snapshot);
     if(!part||part.protocolVersion!==3||part.domain!=="catalog"||part.generation!==before.generation||
       part.partitionCount!==before.count||part.index!==index||!snap||snap.schemaVersion!==1||snap.epoch!==before.generation||
-      !v3Integer(snap.highWater)||snap.revision!==snap.highWater||snap.highWater>before.revision)return null;
+      !v3Integer(snap.highWater)||snap.revision!==snap.highWater||snap.highWater>before.revision||
+      (verifyContent && snap.highWater<q.projectionSequence))return null;
     for(const scope of ["materials","folders","standaloneSubtitles","tombstones"]){
       const rows=snap[scope];if(!Array.isArray(rows))return null;
       for(const row of rows){
@@ -489,10 +543,24 @@ export async function catalogV3ProjectionEvidence(client:Pick<FirebaseOwnerClien
     }
   }
   for(const key of tombstones)if(seen.has(key))return null;
-  const after=await requireCatalogV3(client,uid);
-  if(after.generation!==before.generation||after.revision!==before.revision||after.count!==before.count)return null;
-  return catalogProjectionEvidence({epoch:before.generation,revision:before.revision,highWater:before.revision,materials,folders},
+  if(verifyContent) {
+    if(["materials","subtitles","learning"].some(kind=>tombstones.has(kind+":"+expected.materialId)))return null;
+    const item=materials.map(record).find(row=>row?.id===expected.materialId);
+    if(!item||!Array.isArray(item.subtitleTracks)||item.subtitleTracks.length!==2||
+      (expected.folderId===null && (!Array.isArray(item.folderIds)||item.folderIds.length!==0)))return null;
+  }
+  const projectionDigest=catalogProjectionEvidence({epoch:before.generation,revision:before.revision,highWater:before.revision,materials,folders},
     {epoch:before.generation,catalogRevision:before.revision,catalogReady:true},expected);
+  if(!projectionDigest||verifyContent && !await verifyContent())return null;
+  if(verifyContent) {
+    const current=await client.readDoc(inboxPath);
+    if(JSON.stringify(canonical(current?.fields))!==JSON.stringify(canonical(q)))return null;
+  }
+  const after=await requireCatalogV3(client,uid);
+  if(after.generation!==before.generation||after.revision!==before.revision||after.count!==before.count||
+    (verifyContent&&(after.manifestDigest!==before.manifestDigest||after.retentionFloor!==before.retentionFloor)))return null;
+  return {generation:before.generation,revision:before.revision,sequence:q.projectionSequence,
+    manifestDigest:before.manifestDigest,projectionDigest};
 }
 async function waitForCatalogV3Projection(client:FirebaseOwnerClient,uid:string,expected:CatalogExpected,
   identity:BbcPublicationContext["publisherIdentity"],inboxId:string,payloadHash:string){
@@ -607,6 +675,18 @@ async function publishAudioArtifactsCore<J extends AudioPublicationFields>(job:J
   try{
   const useV3=context.catalogProtocol===3;
   if(useV3)await requireCatalogV3(client,cfg.uid);
+  let scheduled:Record<string,string>={};
+  if(context.scheduledPublication!==undefined){
+    if(identity.legacyVideoId===undefined||!useV3||!context.projectSharedContent||context.scheduledPublication!==context.publisherIdentity.publication_id)
+      throw Error("P422_SCHEDULED_PROJECTION_REFUSED");
+    const {openScheduledPublication}=await import("../publisher/scheduled-publication.js");
+    const view=await openScheduledPublication(client,cfg).reconcile(context.scheduledPublication);
+    if(view.status!=="VALID"||view.pointer.material!==materialId||
+      view.pointer.generation!==context.publisherIdentity.generation||view.pointer.media!==mediaHash||
+      view.pointer.subtitle!==subtitleHash||view.pointer.learning!==learningHash)
+      throw Error("P422_SCHEDULED_PROJECTION_REFUSED");
+    scheduled={scheduledDecisionId:view.pointer.decisionId,scheduledBinding:view.pointer.binding};
+  }
   const identityRef = ["users", uid, "materialIdentities", mediaHash];
   const identityDocument = {schemaVersion:1,ownerId:uid,sha256:mediaHash,materialId};
   const priorIdentity = await client.readDoc(identityRef);
@@ -624,17 +704,51 @@ async function publishAudioArtifactsCore<J extends AudioPublicationFields>(job:J
   if(context.requireReadOnlyAtomicCategorySnapshot&&destination?.provision)throw Error("BBC_FIREBASE_CATEGORY_SNAPSHOT_READ_ONLY");
   const folderId = destination?.id ?? null;
   const opId = randomUUID(), payloadHash = hash(Buffer.from([identity.sourceKey, mediaHash, subtitleHash, reviewedLearningHash].join("\n")));
+  const materialRef = ["users", uid, "materials", materialId];
+  const markerPath = ["users", uid, "publicationGenerations", materialId];
+  const [priorMaterial, priorMarker] = await Promise.all([client.readDoc(materialRef), client.readDoc(markerPath)]);
+  const generation=context.publisherIdentity.generation;
+  let replaceExpiredScheduled=false;
+  if(priorMarker?.fields.scheduledDecisionId!==undefined &&
+    priorMarker.fields.scheduledDecisionId!==scheduled.scheduledDecisionId){
+    if(!scheduled.scheduledDecisionId){
+      const {openScheduledPublication}=await import("../publisher/scheduled-publication.js");
+      replaceExpiredScheduled=await openScheduledPublication(client,cfg).expiredGeneration(priorMarker,materialId);
+    }
+    if(!replaceExpiredScheduled)throw Error("P422_PROJECTION_LANE_CONFLICT");
+  }
+  if(scheduled.scheduledDecisionId &&
+    (priorMarker?.fields.scheduledBinding!==scheduled.scheduledBinding ||
+      (priorMaterial && priorMaterial.fields.scheduledDecisionId!==scheduled.scheduledDecisionId)))
+    throw Error("P422_PROJECTION_LANE_CONFLICT");
+  if(priorMarker&&!replaceExpiredScheduled){
+    const fields=priorMarker.fields;
+    if(Number(fields.generation)>generation)throw new Error("BBC_FIREBASE_STALE_PUBLICATION_GENERATION");
+    if(fields.generation===generation&&fields.publicationId!==context.publisherIdentity.publication_id)
+      throw new Error("BBC_FIREBASE_PUBLICATION_GENERATION_CONFLICT");
+    if(fields.generation===generation&&fields.scheduledPending!==true&&fields.payloadHash!==payloadHash)
+      throw new Error("BBC_FIREBASE_PUBLICATION_PAYLOAD_CONFLICT");
+  }
+  const marker={ownerId:uid,materialId,generation,publicationId:context.publisherIdentity.publication_id,
+    publisherService:context.publisherIdentity.service,payloadHash,...scheduled};
+  // Manual and Scheduled share the generation record. Reserve it before any
+  // Storage write so the losing lane cannot leave bytes at reader-facing keys.
+  if(!priorMarker||Object.entries(marker).some(([key,value])=>priorMarker.fields[key]!==value))
+    await client.commitDocuments([{path:markerPath,fields:marker,previous:priorMarker}]);
+  const reservedMarker=await client.readDoc(markerPath);
+  if(!reservedMarker||Object.entries(marker).some(([key,value])=>reservedMarker.fields[key]!==value))
+    throw Error("BBC_FIREBASE_PUBLICATION_RESERVATION_LOST");
   const uploaded: string[] = [], skipped: string[] = [];
   const mediaPath = `users/${uid}/assets/${assetId}/${mediaHash}`;
-  const mediaMeta = { ownerId: uid, assetId, sha256: mediaHash, opId, payloadHash };
+  const mediaMeta = { ownerId: uid, assetId, sha256: mediaHash, opId, payloadHash, ...scheduled };
   (await client.ensureObject(mediaPath, media.path, mediaType, mediaHash, mediaBytes, mediaMeta) === "uploaded" ? uploaded : skipped).push("media");
   const subtitlePath = `users/${uid}/subtitles/${materialId}/${subtitleHash}`;
-  const subtitleMeta = { ownerId: uid, sha256: subtitleHash };
+  const subtitleMeta = { ownerId: uid, sha256: subtitleHash, ...scheduled };
   (await client.ensureObject(subtitlePath, srt.path, "application/x-subrip", subtitleHash, subtitleBytes, subtitleMeta) === "uploaded" ? uploaded : skipped).push("subtitle");
   // ELP Immutable Publication V1 stores create-only bytes at the SHA-256 path.
   // The seven-field current Manifest remains ELP's sole authoritative pointer.
   const learningPath = `users/${uid}/learning/${materialId}/${learningHash}`;
-  const learningMeta = { ownerId: uid, sha256: learningHash };
+  const learningMeta = { ownerId: uid, sha256: learningHash, ...scheduled };
   (await client.ensureObject(learningPath, canonicalLearning.bytes, "application/json", learningMeta.sha256, learningBytes, learningMeta) === "uploaded" ? uploaded : skipped).push("learning_content");
   await context.hooks?.afterStorageUploaded?.();
 
@@ -644,13 +758,11 @@ async function publishAudioArtifactsCore<J extends AudioPublicationFields>(job:J
     if(prior&&Object.entries(fields).some(([key,value])=>!(["opId","payloadHash"].includes(key))&&prior.fields[key]!==value))throw new Error(conflictCode);
     if(!prior||Object.entries(fields).some(([key,value])=>prior.fields[key]!==value))writes.push({path,fields,previous:prior});
   };
-  const assetDocument = { schemaVersion: 1, ownerId: uid, assetId, sha256: mediaHash, byteLength: mediaBytes, mediaType, storagePath: mediaPath, opId, payloadHash };
+  const assetDocument = { schemaVersion: 1, ownerId: uid, assetId, sha256: mediaHash, byteLength: mediaBytes, mediaType, storagePath: mediaPath, opId, payloadHash, ...scheduled };
   const assetRef = ["users", uid, "mediaAssets", assetId];
   await stage(assetRef,assetDocument,"BBC_FIREBASE_ASSET_INDEX_CONFLICT");
-  const materialRef = ["users", uid, "materials", materialId];
-  const priorMaterial = await client.readDoc(materialRef);
   const sourceMetadata = publicationSourceMetadata(checkpoint, priorMaterial?.fields);
-  const materialDocument = { schemaVersion: 1, ownerId: uid, materialId, title: job.title, audioAssetId: assetId, assetSha256: mediaHash, byteLength: mediaBytes, mediaType, storagePath: mediaPath, opId, payloadHash, status: "cloudReady", ...sourceMetadata };
+  const materialDocument = { schemaVersion: 1, ownerId: uid, materialId, title: job.title, audioAssetId: assetId, assetSha256: mediaHash, byteLength: mediaBytes, mediaType, storagePath: mediaPath, opId, payloadHash, status: "cloudReady", ...sourceMetadata, ...scheduled };
   // Existing published metadata is authoritative; allow missing optional fields
   // to be filled under the same updateTime precondition as the material index.
   const sourceKeys = new Set(["publishedAt","publishedAtPrecision","sourceChannelId","sourceChannelName"]);
@@ -674,31 +786,23 @@ async function publishAudioArtifactsCore<J extends AudioPublicationFields>(job:J
     const subtitleRef = [...materialRef, "subtitleTracks", language];
     const current = await client.readDoc(subtitleRef);
     const revision = typeof current?.fields.revision === "number" ? (current.fields.sha256 === subtitleHash ? current.fields.revision : current.fields.revision + 1) : 1;
-    const manifest = { schemaVersion: 1, ownerId: uid, materialId, languageTag, sha256: subtitleHash, byteLength: subtitleBytes, revision, offsetMs: 0, storagePath: subtitlePath, cueProjection: "bilingual" };
+    const manifest = { schemaVersion: 1, ownerId: uid, materialId, languageTag, sha256: subtitleHash, byteLength: subtitleBytes, revision, offsetMs: 0, storagePath: subtitlePath, cueProjection: "bilingual", ...scheduled };
     if (!current || Object.entries(manifest).some(([k, v]) => current.fields[k] !== v)) writes.push({path:subtitleRef,fields:manifest,previous:current});
   }
   const learningRef = [...materialRef, "learningDocuments", "current"];
   const documentId = canonicalLearning.documentId;
-  const learningManifest = { schemaVersion: 1, ownerId: uid, materialId, documentId, sha256: learningHash, byteLength: learningBytes, storagePath: learningPath };
+  const learningManifest = { schemaVersion: 1, ownerId: uid, materialId, documentId, sha256: learningHash, byteLength: learningBytes, storagePath: learningPath, ...scheduled };
   const currentLearning = await client.readDoc(learningRef);
   if (!currentLearning || Object.entries(learningManifest).some(([k, v]) => currentLearning.fields[k] !== v)) writes.push({path:learningRef,fields:learningManifest,previous:currentLearning});
-  const markerPath=["users",uid,"publicationGenerations",materialId];
-  const priorMarker=await client.readDoc(markerPath);
-  const generation=context.publisherIdentity.generation;
-  if(priorMarker&&Number(priorMarker.fields.generation)>generation)throw new Error("BBC_FIREBASE_STALE_PUBLICATION_GENERATION");
-  if(priorMarker&&Number(priorMarker.fields.generation)===generation&&priorMarker.fields.publicationId!==context.publisherIdentity.publication_id)throw new Error("BBC_FIREBASE_PUBLICATION_GENERATION_CONFLICT");
-  if(priorMarker&&Number(priorMarker.fields.generation)===generation&&priorMarker.fields.payloadHash!==payloadHash)throw new Error("BBC_FIREBASE_PUBLICATION_PAYLOAD_CONFLICT");
-  const marker={ownerId:uid,materialId,generation,publicationId:context.publisherIdentity.publication_id,publisherService:context.publisherIdentity.service,payloadHash};
-  if(!priorMarker||Object.entries(marker).some(([key,value])=>priorMarker.fields[key]!==value)){
-    await client.commitDocuments([{path:markerPath,fields:marker,previous:priorMarker}]);
-  }
-  const reservedMarker=await client.readDoc(markerPath);
-  if(!reservedMarker||reservedMarker.fields.generation!==generation||reservedMarker.fields.publicationId!==context.publisherIdentity.publication_id)throw new Error("BBC_FIREBASE_PUBLICATION_RESERVATION_LOST");
   // The generation marker is part of the same atomic Firestore commit as every
   // ELP-visible pointer. Its updateTime precondition rejects a publisher whose
   // reservation was superseded while Storage uploads or validation were running.
   writes.push({path:markerPath,fields:marker,previous:reservedMarker});
-  if(useV3)writes.push(...await publicationProjectionPlan(client,uid,materialId,context.publisherIdentity,opId,payloadHash,writes));
+  if(useV3){
+    const plan=await publicationProjectionPlan(client,uid,materialId,context.publisherIdentity,opId,payloadHash,writes);
+    for(const row of plan)if(row.path[2]==="publicationProjectionInbox")Object.assign(row.fields,scheduled);
+    writes.push(...plan);
+  }
   await context.hooks?.beforeFirestoreCommit?.();
   if(destination?.provision)invalidateCategoryReads(cfg,context.credentialProvider);
   try{
@@ -749,6 +853,8 @@ async function publishAudioArtifactsCore<J extends AudioPublicationFields>(job:J
   // Separate verified cloud-byte identity from the reviewed source artifact identity.
   checks.reviewed_learning_content = reviewedLearningHash;
   checks.learning_document_id = canonicalLearning.documentId;
+  if(scheduled.scheduledDecisionId)await context.projectSharedContent!({target:{...cfg,material_id:materialId},readback:checks,
+    scheduledDecisionId:scheduled.scheduledDecisionId});
   await context.hooks?.afterFirebaseReadback?.();
   readBudgetResult="success";
   return { owner_uid: uid, material_id: materialId, uploaded, skipped, readback: checks, firebase_sync_status: "VERIFIED" };

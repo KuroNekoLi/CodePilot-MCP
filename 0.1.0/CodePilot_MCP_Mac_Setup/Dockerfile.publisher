@@ -4,7 +4,8 @@ COPY package.json package-lock.json ./
 RUN npm ci --ignore-scripts
 COPY tsconfig.json tsconfig.publisher.json ./
 COPY src/publisher ./src/publisher
-COPY src/coordinator/firebase-service-account.ts ./src/coordinator/
+COPY src/coordinator/firebase-service-account.ts src/coordinator/schedule-policy.ts src/coordinator/staging-scope.ts ./src/coordinator/
+COPY scripts/scheduled-publication-view.cjs ./scripts/
 COPY src/workflows/bbc-firebase-sync.ts src/workflows/bbc-quality.ts src/workflows/bbc-publication-limits.ts ./src/workflows/
 COPY src/storage.ts ./src/
 COPY skills/learning-content/chatgpt-learning-kit ./skills/learning-content/chatgpt-learning-kit
@@ -27,6 +28,9 @@ COPY --from=build --chown=node:node /app/skills/learning-content/chatgpt-learnin
 COPY --from=build --chown=node:node /app/node_modules/zod ./node_modules/zod
 COPY --from=build --chown=node:node /app/dist/publisher ./dist/publisher
 COPY --from=build --chown=node:node /app/dist/coordinator/firebase-service-account.js ./dist/coordinator/firebase-service-account.js
+COPY --from=build --chown=node:node /app/dist/coordinator/schedule-policy.js ./dist/coordinator/schedule-policy.js
+COPY --from=build --chown=node:node /app/dist/coordinator/staging-scope.js ./dist/coordinator/staging-scope.js
+COPY --from=build --chown=node:node /app/scripts/scheduled-publication-view.cjs ./scripts/scheduled-publication-view.cjs
 COPY --from=build --chown=node:node /app/dist/workflows/bbc-firebase-sync.js ./dist/workflows/bbc-firebase-sync.js
 COPY --from=build --chown=node:node /app/dist/workflows/bbc-quality.js ./dist/workflows/bbc-quality.js
 COPY --from=build --chown=node:node /app/dist/workflows/bbc-publication-limits.js ./dist/workflows/bbc-publication-limits.js
