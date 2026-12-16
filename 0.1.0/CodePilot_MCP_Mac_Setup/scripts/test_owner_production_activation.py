@@ -197,6 +197,7 @@ class ActivationTests(unittest.TestCase):
         import subprocess
         import tempfile
         from pathlib import Path
+        from types import SimpleNamespace
         configured = os.environ.get("DOCKER_COMPOSE_CLI")
         if configured:
             compose = [configured]
@@ -234,10 +235,7 @@ secrets:
   workflow-coordinator-production:
     environment:
       ELP_PUBLISHER_PROJECTION_REQUIRED: "false"
-    volumes: !override
-      - coordinator_sqlite:/var/lib/workflow-coordinator
-      - coordinator_artifacts:/var/lib/workflow-coordinator/artifacts
-      - /opt/owner-artifacts:/srv/artifacts:ro
+    volumes: !override [{"type":"volume","source":"coordinator_sqlite","target":"/var/lib/workflow-coordinator","volume":{}},{"type":"volume","source":"coordinator_artifacts","target":"/var/lib/workflow-coordinator/artifacts","volume":{}},{"type":"bind","source":"/opt/owner-artifacts","target":"/srv/artifacts","read_only":true,"bind":{"create_host_path":false}}]
   firebase-publisher:
     environment:
       ELP_PUBLISHER_PROJECTION_MODE: enabled
@@ -263,6 +261,11 @@ secrets:
             target = a.render_service(overlay.encode(), env, mounts, "workflow-coordinator-production")
             self.assertIn(b"volumes: !override", target)
             overlay_path.write_bytes(target)
+            host = a.Host.__new__(a.Host)
+            host.base = root
+            host.d = SimpleNamespace(SERVICE="workflow-coordinator-production")
+            with patch("projection_native_config.read_regular", side_effect=lambda path: path.read_bytes()):
+                self.assertEqual(host.configuration_path(), overlay_path)
             after = resolve(base_path, overlay_path)
 
         a.verify_delta(before, after, "workflow-coordinator-production", env, mounts)

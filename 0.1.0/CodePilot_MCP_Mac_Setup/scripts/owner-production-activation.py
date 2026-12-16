@@ -114,6 +114,24 @@ def render_service(raw, env_additions, mounts, service):
     def add_section(block, name, lines):
         if not lines:
             return block
+        inline = list(re.finditer(r"(?m)^    " + re.escape(name) +
+            r":[ \t]+!override[ \t]+(\[[^\n]*\])([ \t]+#.*)?[ \t]*$", block))
+        require(len(inline) <= 1, "COMPOSE_SECTION_AMBIGUOUS")
+        if inline:
+            require(name == "volumes", "COMPOSE_INLINE_OVERRIDE_UNSUPPORTED")
+            try:
+                existing = json.loads(inline[0].group(1))
+                additions = [json.loads(line.strip()[2:]) for line in lines]
+            except (TypeError, ValueError, json.JSONDecodeError):
+                require(False, "COMPOSE_INLINE_OVERRIDE_UNSUPPORTED")
+            require(isinstance(existing, list) and all(isinstance(v, dict) for v in existing + additions),
+                    "COMPOSE_INLINE_OVERRIDE_UNSUPPORTED")
+            targets = [v.get("target") for v in existing]
+            require(len(targets) == len(set(targets)) and
+                    not any(v.get("target") in targets for v in additions), "COMPOSE_MOUNT_COLLISION")
+            comment = inline[0].group(2) or ""
+            replacement = "    volumes: !override " + json.dumps(existing + additions, separators=(",", ":")) + comment
+            return block[:inline[0].start()] + replacement + block[inline[0].end():]
         found = list(re.finditer(r"(?m)^    " + name + r":(?:[ \t]+!override)?[ \t]*$", block))
         require(len(found) <= 1, "COMPOSE_SECTION_AMBIGUOUS")
         if found:
@@ -247,8 +265,8 @@ class Host:
         tail = re.search(r"(?m)^(?:  [A-Za-z0-9_.-]+:|[^ #\t\n])", text[start:])
         end = start + tail.start() if tail else len(text)
         block = text[start:end]
-        if re.search(r"(?m)^    volumes:[ \t]+!override(?:[ \t]+#.*)?[ \t]*$", block):
-            require(not re.search(r"(?m)^    environment:[ \t]+!override(?:[ \t]+#.*)?[ \t]*$", block),
+        if re.search(r"(?m)^    volumes:[ \t]+!override(?:[ \t]+[^\n]*)?$", block):
+            require(not re.search(r"(?m)^    environment:[ \t]+!override(?:[ \t]+[^\n]*)?$", block),
                     "COMPOSE_ENV_OVERRIDE_UNSUPPORTED")
             return overlay
         return base
