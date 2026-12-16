@@ -1050,7 +1050,7 @@ function applyCoordinatorCheckpoint(db: Database.Database, jobId: string, lease:
     for(const key of ["media","subtitle","learning_content"]){
       if(oldHashes[key]!==undefined&&oldHashes[key]!==nextHashes[key])throw Error("CONTENT_REVIEWED_HASH_IMMUTABLE");
     }
-    for(const key of ["transcript_sha256","alignment_sha256","asr_summary_sha256","content_publication_manifest_sha256","content_occurrence_index_sha256"]){
+    for(const key of ["transcript_sha256","alignment_sha256","asr_summary_sha256","forced_alignment_sha256","content_publication_manifest_sha256","content_occurrence_index_sha256"]){
       if(previous[key]!==undefined&&previous[key]!==checkpoint[key])throw Error("CONTENT_REVIEWED_EVIDENCE_IMMUTABLE");
     }
     if(input.status==="PENDING"){
@@ -1068,9 +1068,14 @@ function applyCoordinatorCheckpoint(db: Database.Database, jobId: string, lease:
         reviewed(row.stage,"transcript_review",checkpoint.transcript_sha256,p=>p.approved===true&&p.mediaSha256===media);
       }
       if(row.stage==="ALIGNMENT"){
-        artifact(row.stage,"asr_summary",checkpoint.asr_summary_sha256,media);
+        const forced=row.workflow_id==="original-content-v1"&&checkpoint.forced_alignment_sha256!==undefined;
+        const production=row.workflow_id==="original-content-v1"&&!!db.prepare("SELECT 1 FROM coordinator_original_production WHERE job_id=?").get(jobId);
+        if(production&&!forced)throw Error("ORIGINAL_FORCED_ALIGNMENT_REQUIRED");
+        if(forced&&checkpoint.asr_summary_sha256!==undefined)throw Error("ORIGINAL_ALIGNMENT_EVIDENCE_AMBIGUOUS");
+        const summary=forced?checkpoint.forced_alignment_sha256:checkpoint.asr_summary_sha256;
+        artifact(row.stage,forced?"forced_alignment_evidence":"asr_summary",summary,media);
         artifact(row.stage,"aligned_transcript",alignment,media);
-        reviewed(row.stage,"alignment_review",alignment,p=>p.approved===true&&p.mediaSha256===media&&p.summarySha256===checkpoint.asr_summary_sha256);
+        reviewed(row.stage,"alignment_review",alignment,p=>p.approved===true&&p.mediaSha256===media&&p.summarySha256===summary&&(!forced||p.method==="forced_alignment"&&p.scriptSha256===checkpoint.script_sha256&&p.quality==="structural-only"));
       }
       if(row.stage==="SUBTITLE_GENERATION")artifact(row.stage,"bilingual_srt",subtitle,alignment);
       if(row.stage==="SUBTITLE_REVIEW")reviewed(row.stage,"subtitle_review",subtitle,p=>p.approved===true&&p.mediaSha256===media&&p.alignmentSha256===alignment);
@@ -1623,9 +1628,12 @@ export function inspectPrivateContentPublication(db:Database.Database,jobId:stri
   const g=db.prepare("SELECT state,result_json FROM coordinator_original_generation WHERE job_id=?").get(jobId) as {state:string;result_json:string|null}|undefined;
   if(g?.state!=="COMPLETED"||generationResultSchema.parse(JSON.parse(g.result_json!)).mediaSha256!==h.media)throw Error("CONTENT_PUBLICATION_GENERATION_INCOMPLETE");
  }
- evidence("ALIGNMENT","asr_summary",cp.asr_summary_sha256,h.media);
+ const forced=i.identity.productionType==="ai_generated"&&cp.forced_alignment_sha256!==undefined;
+ if(forced&&cp.asr_summary_sha256!==undefined)throw Error("ORIGINAL_ALIGNMENT_EVIDENCE_AMBIGUOUS");
+ const summary=forced?cp.forced_alignment_sha256:cp.asr_summary_sha256;
+ evidence("ALIGNMENT",forced?"forced_alignment_evidence":"asr_summary",summary,h.media);
  evidence("ALIGNMENT","aligned_transcript",cp.alignment_sha256,h.media);
- reviewed("ALIGNMENT","alignment_review",cp.alignment_sha256,p=>approved(p)&&p.mediaSha256===h.media&&p.summarySha256===cp.asr_summary_sha256);
+ reviewed("ALIGNMENT","alignment_review",cp.alignment_sha256,p=>approved(p)&&p.mediaSha256===h.media&&p.summarySha256===summary&&(!forced||p.method==="forced_alignment"&&p.scriptSha256===cp.script_sha256&&p.quality==="structural-only"));
  evidence("SUBTITLE_GENERATION","bilingual_srt",h.subtitle,cp.alignment_sha256);
  reviewed("SUBTITLE_REVIEW","subtitle_review",h.subtitle,p=>approved(p)&&p.mediaSha256===h.media&&p.alignmentSha256===cp.alignment_sha256);
  evidence("LEARNING_CONTENT_GENERATION","learning_content",h.learning_content,h.subtitle);

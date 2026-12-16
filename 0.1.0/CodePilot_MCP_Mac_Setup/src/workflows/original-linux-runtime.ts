@@ -5,6 +5,7 @@ import { isAbsolute, resolve } from "node:path";
 import { promisify } from "node:util";
 import { coordinatorRequest, remoteConfig, type RemoteConfig } from "../coordinator/bbc-client.js";
 import { ORIGINAL_PRODUCTION_CAPABILITIES } from "../coordinator/store.js";
+import {verifyMfaConfig} from "./original-forced-alignment.js";
 
 const execute = promisify(execFile);
 
@@ -36,18 +37,17 @@ export async function originalLinuxPreflight(
     ["python", env.PYTHON_PATH ?? "python3"],
     ["ffmpeg", env.FFMPEG_PATH ?? "ffmpeg"],
     ["ffprobe", env.FFPROBE_PATH ?? "ffprobe"],
-    ["whisper", env.BBC_WHISPER_PATH ?? "whisper-cli"],
   ] as const) {
     try {
-      await execute(command, [name === "whisper" ? "--help" : name === "python" ? "--version" : "-version"],
+      await execute(command, [name === "python" ? "--version" : "-version"],
         { env: cleanEnv, timeout: 10000, maxBuffer: 1024 * 1024 });
       checks[name] = true;
     } catch { checks[name] = false; }
   }
   try {
-    const model = env.BBC_WHISPER_MODEL;
-    checks.whisper_model = Boolean(model && isAbsolute(model) && (await stat(model)).isFile());
-  } catch { checks.whisper_model = false; }
+    await verifyMfaConfig(env);
+    checks.forced_alignment = true;
+  } catch { checks.forced_alignment = false; }
   try {
     const python = env.PYTHON_PATH ?? "python3";
     await execute(python, ["-c", "import google.auth; google.auth.default()"],

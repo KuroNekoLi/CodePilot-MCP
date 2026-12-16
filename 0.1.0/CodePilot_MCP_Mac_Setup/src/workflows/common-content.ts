@@ -8,7 +8,8 @@ import {contentIdentity} from "../publisher/content-identity.js";
 import {getRemoteJob,downloadArtifactRemote,uploadArtifactRemote,submitReceiptRemote,checkpointRemote,resolveBbcArtifactRoot,startLeaseHeartbeat,hashCanonical,type RemoteConfig} from "../coordinator/bbc-client.js";
 import {validateBbcSrt,validateBbcLearningSidecar} from "./bbc-quality.js";
 import {prepareAudioContentCandidate} from "./bbc-firebase-sync.js";
-import {sha256} from "../coordinator/original-content-contract.js";
+import {sha256,scriptSchema} from "../coordinator/original-content-contract.js";
+import {forceAlignOriginal} from "./original-forced-alignment.js";
 
 const exec=promisify(execFile),hash=z.string().regex(/^[a-f0-9]{64}$/);
 const reviewSchema=z.object({approved:z.literal(true),reviewer:z.string().trim().min(1).max(120),notes:z.string().trim().min(1).max(2000)}).strict();
@@ -93,6 +94,23 @@ export async function recordCommonAlignment(config:RemoteConfig,id:string,fence:
   const alignedHash=await put(config,id,fence,dir,"alignment.json","aligned_transcript",Buffer.from(JSON.stringify(aligned)),hashes.media);
   await receipt(config,id,fence,"alignment_review",alignedHash,{...approved,mediaSha256:hashes.media,summarySha256:summary,...(options.omissionReason?{omissionReason:options.omissionReason}:{})});
   return checkpointRemote(config,id,fence,{stage:"ALIGNMENT",status:"PENDING",patch:{alignment_sha256:alignedHash,asr_summary_sha256:summary}});
+ });
+}
+/** Align the immutable reviewed TTS script, without running ASR. */
+export async function recordOriginalForcedAlignment(config:RemoteConfig,id:string,fence:number,review:unknown,signal:AbortSignal){
+ const {cp,identity,hashes}=await current(config,id,fence,"ALIGNMENT"),approved=reviewSchema.parse(review);
+ if(identity.identity.productionType!=="ai_generated")throw Error("ORIGINAL_ALIGNMENT_WORKFLOW_INVALID");
+ const scriptHash=hash.parse(cp.script_sha256);
+ const script=scriptSchema.parse(JSON.parse((await bytes(config,id,fence,scriptHash)).toString("utf8")));
+ return workspace(async dir=>{
+  const media=join(dir,"original.m4a");
+  await writeFile(media,await bytes(config,id,fence,hashes.media),{flag:"wx",mode:0o600});
+  const aligned=await forceAlignOriginal(media,dir,script.turns,hashes.media,scriptHash,signal);
+  const summary=await put(config,id,fence,dir,"forced-alignment-evidence.json","forced_alignment_evidence",Buffer.from(JSON.stringify(aligned)),hashes.media);
+  const result:Alignment=alignmentSchema.parse({schema:"content-alignment-v1",mediaSha256:hashes.media,summarySha256:summary,durationMs:aligned.duration_ms,segments:aligned.segments.map((s,i)=>({...s,sourceIndex:i}))});
+  const alignedHash=await put(config,id,fence,dir,"alignment.json","aligned_transcript",Buffer.from(JSON.stringify(result)),hashes.media);
+  await receipt(config,id,fence,"alignment_review",alignedHash,{...approved,mediaSha256:hashes.media,summarySha256:summary,scriptSha256:scriptHash,method:"forced_alignment",quality:"structural-only"});
+  return checkpointRemote(config,id,fence,{stage:"ALIGNMENT",status:"PENDING",patch:{alignment_sha256:alignedHash,forced_alignment_sha256:summary}});
  });
 }
 function timestamp(ms:number){return [Math.floor(ms/3600000),Math.floor(ms/60000)%60,Math.floor(ms/1000)%60].map(v=>String(v).padStart(2,"0")).join(":")+","+String(ms%1000).padStart(3,"0");}
