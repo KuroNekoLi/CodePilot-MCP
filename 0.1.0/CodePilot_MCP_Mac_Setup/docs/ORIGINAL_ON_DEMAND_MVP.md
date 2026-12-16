@@ -25,3 +25,20 @@ No scheduler or management UI is included.
 
 Local tests do not establish production readiness. Do not deploy without completing
 authorized ADC handoff and the normal release/acceptance gates.
+
+
+## Original forced alignment candidate
+
+Original Worker uses Montreal Forced Aligner 3.3.7 (align_one, JSON), the
+reviewed TTS script and the immutable normalized media; BBC/YouTube ASR is
+unchanged. Install the pinned MFA CPU environment and matching English acoustic
+model and pronunciation dictionary before activation. Set ORIGINAL_MFA_PATH,
+ORIGINAL_MFA_ACOUSTIC_MODEL, ORIGINAL_MFA_DICTIONARY and the corresponding
+ORIGINAL_MFA_ACOUSTIC_SHA256 / ORIGINAL_MFA_DICTIONARY_SHA256. Model files must
+be immutable, locally readable absolute paths. No automatic download.
+The candidate rejects missing words, unknown tokens, mismatched word order,
+overlapping or implausible timestamps, unresolved numbers and excessive gaps.
+The evidence is labeled structural-only, not independent acoustic validation.
+Keep original production disabled until real two-speaker TTS acceptance
+(including omission and mispronunciation cases), resource checks and deployment
+are complete. These checks cannot establish the transcript was spoken verbatim.

@@ -7,7 +7,7 @@ import { sha256 } from "../coordinator/original-content-contract.js";
 import { originalDraftSchema, resolveOriginalDraft } from "../coordinator/original-catalog.js";
 import { coordinatorRequest, downloadArtifactRemote, checkpointRemote, resolveBbcArtifactRoot, startLeaseHeartbeat, type RemoteConfig } from "../coordinator/bbc-client.js";
 import { recordOriginalTopic, recordReviewedFacts, recordReviewedScript, generateOriginalAudio, vertexTts } from "./original-content.js";
-import { recordCommonAlignment, recordCommonSubtitle, reviewCommonSubtitle, recordCommonLearning, prepareCommonContentValidation } from "./common-content.js";
+import { recordOriginalForcedAlignment, recordCommonSubtitle, reviewCommonSubtitle, recordCommonLearning, prepareCommonContentValidation } from "./common-content.js";
 
 const exec = promisify(execFile);
 const words = (s:string) => s.toLowerCase().replace(/[^a-z0-9 ]/g," ").trim().split(/\s+/).filter(Boolean).join(" ");
@@ -69,7 +69,7 @@ export async function runAssignedOriginal(config:RemoteConfig,key:string,project
       else if(job.stage==="SCRIPT_GENERATION")await recordReviewedScript(config,id,fence,catalog.script,catalog.review);
       else if(job.stage==="AUDIO_GENERATION")await generateOriginalAudio(config,id,fence,provider);
       else if(job.stage==="ALIGNMENT"){
-        await recordCommonAlignment(config,id,fence,review,{verifySummary:s=>{matchCatalogAlignment(s,catalog.script.turns,catalog.translations);}});
+        await recordOriginalForcedAlignment(config,id,fence,review,hb.signal);
       }else if(job.stage==="SUBTITLE_GENERATION"){
         const alignment=JSON.parse((await artifact(config,job,job.checkpoint.alignment_sha256)).toString("utf8"));
         await recordCommonSubtitle(config,id,fence,matchCatalogAlignment(alignment,catalog.script.turns,catalog.translations));
@@ -97,7 +97,7 @@ export async function runAssignedOriginal(config:RemoteConfig,key:string,project
         await coordinatorRequest(config,route+"advance",{method:"POST",body:JSON.stringify({fencing_token:fence})});
       }else if(job.stage==="PUBLICATION"){
         await coordinatorRequest(config,"/jobs/"+encodeURIComponent(id)+"/original-production/prepare",{method:"POST",
-          body:JSON.stringify({category:catalog.category,review_evidence:"Gemini grounded self-review, exact transcript alignment and validated learning sidecar; not independent human review."})});
+          body:JSON.stringify({category:catalog.category,review_evidence:"Gemini grounded self-review, forced alignment structural checks and validated learning sidecar; not independent acoustic or human review."})});
         return {state:"PUBLICATION_REQUESTED",job_id:id};
       }else throw Error("ORIGINAL_STAGE_UNSUPPORTED");
     }catch(error){
