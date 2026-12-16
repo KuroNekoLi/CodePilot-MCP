@@ -214,7 +214,7 @@ function publisherWorkPackage(db:ReturnType<typeof openCoordinatorDatabase>,row:
   if(isContentWorkflow(job.workflow_id)){
     const target=JSON.parse(row.target_json) as BbcFirebaseTarget&{material_id:string};
     const cfg=options?.publisherTarget;
-    if(!options?.museNativeValidator||options.publisherProjectionRequired===true||options.unifiedContentCanaryMaterialId!==target.material_id||!cfg||target.project!==cfg.project||target.bucket!==cfg.bucket||target.uid!==cfg.uid)throw Error("CONTENT_PUBLICATION_CANARY_DISABLED");
+    if(!options?.museNativeValidator||options.unifiedContentCanaryMaterialId!==target.material_id||!cfg||target.project!==cfg.project||target.bucket!==cfg.bucket||target.uid!==cfg.uid)throw Error("CONTENT_PUBLICATION_CANARY_DISABLED");
     const plan=inspectPrivateContentPublication(db,row.job_id,target,options.museNativeValidator.manifestSha256);
     if(plan.manifestSha256!==row.manifest_hash||plan.native.receipt_id!==row.quality_receipt_id||job.stage!=="PUBLICATION"||job.status!=="BLOCKED")throw Error("CONTENT_PUBLICATION_APPROVAL_MISMATCH");
     return {publication:{publication_id:row.publication_id,job_id:row.job_id,manifest_hash:row.manifest_hash,publication_generation:row.publication_generation,execution_attempt:row.execution_attempt,state:row.state,reconciliation_required:row.state==="RECONCILE_REQUIRED"},job:{job_id:job.job_id,job_key:job.job_key,content_identity:plan.identity,title:job.title,category:typeof job.checkpoint.category==="string"?job.checkpoint.category:null,checkpoint:{...job.checkpoint,quality_gate:plan.qualityGate}},target,quality_receipt:{receipt_id:plan.native.receipt_id,receipt_sha256:plan.native.receipt_sha256,payload:plan.native.payload},artifacts:{media:{sha256:media.sha256,size_bytes:Number(media.size_bytes)},subtitle:{sha256:subtitle.sha256,size_bytes:Number(subtitle.size_bytes)},learning_content:{sha256:learning.sha256,size_bytes:Number(learning.size_bytes)}}};
@@ -235,7 +235,7 @@ function publisherWorkPackage(db:ReturnType<typeof openCoordinatorDatabase>,row:
 }
 export function createCoordinatorServer(options:CoordinatorServerOptions):Server {
   const contentSources=authenticRegistry(options.authenticSources??[]);
-  if(options.unifiedContentCanaryMaterialId!==undefined&&(!/^content_[a-f0-9]{64}$/.test(options.unifiedContentCanaryMaterialId)||options.publisherProjectionRequired||options.publisherProjectionCanaryMaterialId!==undefined||!options.publisherTarget||!options.publisherToken||!options.publisherBaseUrl||!options.museNativeValidator))throw Error("CONTENT_PUBLICATION_CANARY_CONFIG_INVALID");
+  if(options.unifiedContentCanaryMaterialId!==undefined&&(!/^content_[a-f0-9]{64}$/.test(options.unifiedContentCanaryMaterialId)||options.publisherProjectionCanaryMaterialId!==undefined||!options.publisherTarget||!options.publisherToken||!options.publisherBaseUrl||!options.museNativeValidator))throw Error("CONTENT_PUBLICATION_CANARY_CONFIG_INVALID");
   if(options.publisherProjectionCanaryMaterialId!==undefined&&(!options.publisherProjectionRequired||!/^[A-Za-z0-9_-]{1,128}$/.test(options.publisherProjectionCanaryMaterialId)))throw Error("COORDINATOR_PROJECTION_CANARY_INVALID");
   if(options.adminToken.length<32)throw new Error("COORDINATOR_ADMIN_TOKEN_TOO_SHORT");
   if(options.migrationToken!==undefined&&options.migrationToken.length<32)throw new Error("COORDINATOR_MIGRATION_TOKEN_TOO_SHORT");
@@ -278,7 +278,7 @@ export function createCoordinatorServer(options:CoordinatorServerOptions):Server
     const requestId=randomUUID(),method=req.method??"GET",url=new URL(req.url??"/","http://coordinator.local"),path=url.pathname;
     try{
       if(method==="GET"&&path==="/healthz")return send(res,200,{status:"ok"});
-      if(method==="GET"&&path==="/readyz"){db.prepare("SELECT 1").get();return send(res,200,{status:"ready",schema_version:4,database_schema_version:Number(db.pragma("user_version",{simple:true})),maintenance_protocol:MAINTENANCE_PROTOCOL,private_projection_mode:"off",projection_config_recovery_contract:1,publisher_projection_required:options.publisherProjectionRequired===true,publisher_projection_canary:options.publisherProjectionCanaryMaterialId!==undefined});}
+      if(method==="GET"&&path==="/readyz"){db.prepare("SELECT 1").get();return send(res,200,{status:"ready",schema_version:4,database_schema_version:Number(db.pragma("user_version",{simple:true})),maintenance_protocol:MAINTENANCE_PROTOCOL,private_projection_mode:"off",projection_config_recovery_contract:1,publisher_projection_required:options.publisherProjectionRequired===true,publisher_projection_canary:options.publisherProjectionCanaryMaterialId!==undefined,...(options.unifiedContentCanaryMaterialId?{unified_content_canary_protocol:1}:{})});}
       if(path.startsWith(`${API}/publisher/`)){
         if(!publisherAllowed(req,options.publisherToken))return fail(res,401,"COORDINATOR_PUBLISHER_AUTH_REQUIRED",requestId);
         if(method==="GET"&&path===`${API}/publisher/readiness`){
@@ -290,7 +290,10 @@ export function createCoordinatorServer(options:CoordinatorServerOptions):Server
           const input=parsed(z.object({owner:idSchema,content_projection_protocol:z.literal(1).optional(),unified_content_canary_protocol:z.literal(1).optional()}).strict(),await jsonBody(req));
           if((input.content_projection_protocol===1)!==(options.publisherProjectionRequired===true))return fail(res,409,"COORDINATOR_PUBLISHER_PROJECTION_PROTOCOL_MISMATCH",requestId);
           if((input.unified_content_canary_protocol===1)!==Boolean(options.unifiedContentCanaryMaterialId))return fail(res,409,"CONTENT_PUBLICATION_CANARY_PROTOCOL_MISMATCH",requestId);
-          const row=claimPublication(db,input.owner,Date.now(),120_000,options.publisherProjectionCanaryMaterialId,options.unifiedContentCanaryMaterialId);
+          const row=claimPublication(db,input.owner,Date.now(),120_000,options.publisherProjectionCanaryMaterialId,options.unifiedContentCanaryMaterialId)
+            ??(options.publisherProjectionRequired&&options.unifiedContentCanaryMaterialId
+              ?claimPublication(db,input.owner,Date.now(),120_000,options.publisherProjectionCanaryMaterialId)
+              :null);
           if(!row)return send(res,200,{publication:null});
           try{return send(res,200,{publication:publisherWorkPackage(db,row,options)});}
           catch(error){const code=error instanceof Error?error.message:"COORDINATOR_PUBLICATION_INVALID";try{failPublication(db,row,input.owner,code);}catch{}return fail(res,409,code,requestId);}
@@ -336,7 +339,9 @@ export function createCoordinatorServer(options:CoordinatorServerOptions):Server
             if(receipt.execution_attempt!==row.execution_attempt||canonicalLearning!==readback.learning_content)throw Error("CONTENT_PUBLICATION_READBACK_INVALID");
             if(result.owner_uid!==expected.target.uid||result.material_id!==expected.target.material_id||hashCanonical(result.content_ref)!==hashCanonical(ref)||!HASH.test(readback.catalog_projection??"")||!HASH.test(readback.category??"")||!HASH.test(readback.learning_content??""))throw Error("CONTENT_PUBLICATION_READBACK_INVALID");
           }
-          if(options.publisherProjectionRequired){
+          const unifiedPrivateCanary="content_identity" in expected.job&&
+            options.unifiedContentCanaryMaterialId===expected.target.material_id;
+          if(options.publisherProjectionRequired&&!unifiedPrivateCanary){
             const live=readContentPublicationClaim(db,publicationId,input.owner,expected.target),projected=receipt.content_projection;
             if(result.owner_uid!==expected.target.uid||result.material_id!==expected.target.material_id||!HASH.test(readback.learning_content??"")||!projected||
               projected.schema_version!==1||projected.scope!=="private"||projected.materialId!==expected.target.material_id||projected.publicationId!==publicationId||
@@ -359,13 +364,13 @@ export function createCoordinatorServer(options:CoordinatorServerOptions):Server
         if(!adminAllowed(req,options.adminToken))return fail(res,401,"COORDINATOR_ADMIN_AUTH_REQUIRED",requestId);
         if(method==="POST"&&path===`${API}/admin/unified-content-canary/revalidate`){
           const cfg=options.publisherTarget,materialId=options.unifiedContentCanaryMaterialId;
-          if(!cfg||!materialId||!options.museNativeValidator||options.publisherProjectionRequired)return fail(res,409,"CONTENT_PUBLICATION_CANARY_DISABLED",requestId);
+          if(!cfg||!materialId||!options.museNativeValidator)return fail(res,409,"CONTENT_PUBLICATION_CANARY_DISABLED",requestId);
           const input=parsed(z.object({job_id:idSchema,material_id:z.literal(materialId),release_id:z.string().regex(/^release_[a-f0-9]{64}$/),manifest_sha256:z.string().regex(/^[a-f0-9]{64}$/)}).strict(),await jsonBody(req));
           return send(res,200,revalidatePrivateContentCanary(db,input.job_id,{project:cfg.project,bucket:cfg.bucket,uid:cfg.uid,material_id:materialId},input.release_id,input.manifest_sha256));
         }
         if(method==="POST"&&path===`${API}/admin/unified-content-canary/prepare`){
           const cfg=options.publisherTarget,materialId=options.unifiedContentCanaryMaterialId,native=options.museNativeValidator;
-          if(!cfg||!materialId||!native||options.publisherProjectionRequired)return fail(res,409,"CONTENT_PUBLICATION_CANARY_DISABLED",requestId);
+          if(!cfg||!materialId||!native)return fail(res,409,"CONTENT_PUBLICATION_CANARY_DISABLED",requestId);
           const input=parsed(z.object({job_id:idSchema,material_id:z.literal(materialId),release_id:z.string().regex(/^release_[a-f0-9]{64}$/),manifest_sha256:z.string().regex(/^[a-f0-9]{64}$/),category:z.string().trim().min(1).max(80),review_evidence:z.string().trim().min(12).max(2000)}).strict(),await jsonBody(req));
           const target={project:cfg.project,bucket:cfg.bucket,uid:cfg.uid,material_id:materialId};
           const plan=inspectPrivateContentPublication(db,input.job_id,target,native.manifestSha256);
@@ -402,13 +407,13 @@ export function createCoordinatorServer(options:CoordinatorServerOptions):Server
         if(method==="PUT"&&path===`${API}/admin/discovery-registry`)return send(res,200,updateDiscoveryRegistry(db,parsed(discoveryUpdateSchema,await jsonBody(req))));
         if(method==="POST"&&path===`${API}/admin/original-canary/plan`){
           const input=parsed(originalCanaryInput,await jsonBody(req));
-          const policy={...(options.publisherTarget?{target:options.publisherTarget}:{}),...(options.unifiedContentCanaryMaterialId?{materialId:options.unifiedContentCanaryMaterialId}:{}),generationEnabled:options.originalGenerationEnabled===true,publisherConfigured:!!options.publisherToken&&!!options.publisherBaseUrl,nativeReady:!!options.museNativeValidator,projectionConflict:!!options.publisherProjectionRequired||!!options.publisherProjectionCanaryMaterialId};
+          const policy={...(options.publisherTarget?{target:options.publisherTarget}:{}),...(options.unifiedContentCanaryMaterialId?{materialId:options.unifiedContentCanaryMaterialId}:{}),generationEnabled:options.originalGenerationEnabled===true,publisherConfigured:!!options.publisherToken&&!!options.publisherBaseUrl,nativeReady:!!options.museNativeValidator,projectionConflict:!!options.publisherProjectionCanaryMaterialId};
           const plan=planOriginalCanary(db,input,policy);
           return send(res,200,{ref:plan.identity.ref,jobKey:plan.identity.jobKey,requestHash:plan.requestHash,budget:plan.budget,blockers:plan.blockers,jobId:plan.prior?.job_id??null,activationReady:plan.blockers.length===0});
         }
         if(method==="POST"&&path===`${API}/admin/original-canary/activate`){
           const {expectedRequestHash,...input}=parsed(originalCanaryInput.extend({expectedRequestHash:z.string().regex(HASH)}),await jsonBody(req));
-          const policy={...(options.publisherTarget?{target:options.publisherTarget}:{}),...(options.unifiedContentCanaryMaterialId?{materialId:options.unifiedContentCanaryMaterialId}:{}),generationEnabled:options.originalGenerationEnabled===true,publisherConfigured:!!options.publisherToken&&!!options.publisherBaseUrl,nativeReady:!!options.museNativeValidator,projectionConflict:!!options.publisherProjectionRequired||!!options.publisherProjectionCanaryMaterialId};
+          const policy={...(options.publisherTarget?{target:options.publisherTarget}:{}),...(options.unifiedContentCanaryMaterialId?{materialId:options.unifiedContentCanaryMaterialId}:{}),generationEnabled:options.originalGenerationEnabled===true,publisherConfigured:!!options.publisherToken&&!!options.publisherBaseUrl,nativeReady:!!options.museNativeValidator,projectionConflict:!!options.publisherProjectionCanaryMaterialId};
           return send(res,201,activateOriginalCanary(db,input,policy,expectedRequestHash));
         }
         if(method==="GET"&&path===`${API}/admin/original-budget`)return send(res,200,originalBudgetStatus(db));

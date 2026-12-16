@@ -317,9 +317,9 @@ class Host:
                 (p.get("ELP_PUBLISHER_PROJECTION_MODE") or "off"), "CONFIG_LIVE_MISMATCH")
         maintenance = d.api("GET", "/status")
         coord = json.loads(run(["docker", "exec", d.CONTAINER, "node", "-e",
-            "fetch('http://127.0.0.1:8090/readyz').then(r=>r.json()).then(x=>console.log(JSON.stringify({status:x.status,publisher_projection_required:x.publisher_projection_required,publisher_projection_canary:x.publisher_projection_canary,projection_config_recovery_contract:x.projection_config_recovery_contract}))).catch(()=>process.exit(1))"]))
+            "fetch('http://127.0.0.1:8090/readyz').then(r=>r.json()).then(x=>console.log(JSON.stringify({status:x.status,publisher_projection_required:x.publisher_projection_required,publisher_projection_canary:x.publisher_projection_canary,unified_content_canary_protocol:x.unified_content_canary_protocol,projection_config_recovery_contract:x.projection_config_recovery_contract}))).catch(()=>process.exit(1))"]))
         pub = json.loads(run(["docker", "exec", "migration-firebase-publisher", "node", "-e",
-            "fetch('http://127.0.0.1:8091/readyz').then(r=>r.json()).then(x=>console.log(JSON.stringify({status:x.status,coordinator_ready:x.coordinator_ready,content_projection_mode:x.content_projection_mode}))).catch(()=>process.exit(1))"]))
+            "fetch('http://127.0.0.1:8091/readyz').then(r=>r.json()).then(x=>console.log(JSON.stringify({status:x.status,coordinator_ready:x.coordinator_ready,content_projection_mode:x.content_projection_mode,unified_content_canary_protocol:x.unified_content_canary_protocol}))).catch(()=>process.exit(1))"]))
         journals = any((self.base / n).exists() for n in (".deployment-state", ".publisher-deployment-state", ".publisher-activation-state"))
         try:
             health_ready = d.ready()
@@ -331,6 +331,7 @@ class Host:
                 "native": self.probe(), "coordinator": coord, "publisher": pub,
                 "projection": {"required": c.get("ELP_PUBLISHER_PROJECTION_REQUIRED", "false"),
                     "legacy_canary": c.get("ELP_PUBLISHER_PROJECTION_CANARY_MATERIAL_ID", ""),
+                    "unified_canary_material_id": c.get(ORIGINAL_ENV[1], ""),
                     "publisher_mode": p.get("ELP_PUBLISHER_PROJECTION_MODE", "off"),
                     "private_mode": c.get("ELP_PRIVATE_PROJECTION_MODE", "off")},
                 "original": {"enabled": c.get(ORIGINAL_ENV[0], "false") == "true",
@@ -341,13 +342,25 @@ class Host:
                 "config_sha256": digest(canonical(config))}
 
 
-def compatible(status):
+def compatible(status, material_id=None):
     p = status["projection"]
     c, pub = status["coordinator"], status["publisher"]
-    return (p == {"required": "false", "legacy_canary": "", "publisher_mode": "off", "private_mode": "off"}
-            and c.get("status") == "ready" and c.get("publisher_projection_required") is False
-            and c.get("publisher_projection_canary") is False and pub.get("status") == "ready"
-            and pub.get("coordinator_ready") is True and pub.get("content_projection_mode") == "off")
+    services_ready = (c.get("status") == "ready" and pub.get("status") == "ready" and
+                      pub.get("coordinator_ready") is True and
+                      c.get("publisher_projection_canary") is False and p.get("legacy_canary") == "" and
+                      p.get("private_mode") == "off")
+    if not services_ready:
+        return False
+    projection_off = (p.get("required") == "false" and p.get("publisher_mode") == "off" and
+                      c.get("publisher_projection_required") is False and pub.get("content_projection_mode") == "off")
+    projection_on = (p.get("required") == "true" and p.get("publisher_mode") == "enabled" and
+                     c.get("publisher_projection_required") is True and pub.get("content_projection_mode") == "enabled")
+    if material_id is None:
+        return projection_off
+    return ((projection_off or projection_on) and
+            p.get("unified_canary_material_id") == material_id and
+            c.get("unified_content_canary_protocol") == 1 and
+            pub.get("unified_content_canary_protocol") == 1)
 
 
 def native_values(request, wrapper):
@@ -387,18 +400,30 @@ def build_plan(host, scope, request, created=None):
         if not (n.get("self_test") == "PASS" and n.get("mount_readonly") is True and
                 n.get("manifest_sha256") == request["manifest_sha256"] and n.get("elp_revision") == request["elp_revision"]):
             operations.append("MOUNT_NATIVE_BUNDLE")
-    if wants_projection and not compatible(s):
-        p = s["projection"]
-        if p.get("required") == "true" and p.get("legacy_canary") and p.get("publisher_mode") == "enabled":
-            operations.append("CANCEL_EXACT_LEGACY_CANARY")
-        else:
-            blockers.append("PROJECTION_REQUIRES_OWNER_REVIEW")
     if wants_original or wants_projection:
         plan = host.admin("plan", canary_input(request))
         ref = plan.get("ref") or {}
         material = ref.get("materialId", "")
         require(re.fullmatch(r"content_[a-f0-9]{64}", material) and HASH.fullmatch(plan.get("requestHash", "")),
                 "CANARY_IDENTITY_UNVERIFIED")
+        if (wants_original or wants_projection) and not compatible(s, material):
+            p = s["projection"]
+            if p.get("unified_canary_material_id") not in ("", material):
+                blockers.append("OTHER_UNIFIED_CANARY_CONFIGURED")
+            elif p.get("required") == "true" and p.get("publisher_mode") == "enabled" and p.get("private_mode") == "off":
+                if p.get("legacy_canary"):
+                    if p.get("legacy_canary") == material:
+                        operations.append("CANCEL_EXACT_LEGACY_CANARY")
+                    else:
+                        blockers.append("LEGACY_PROJECTION_CANARY_CONFLICT")
+                else:
+                    operations.append("CONFIGURE_UNIFIED_CONTENT_COMPATIBILITY")
+            elif p.get("required") == "false" and p.get("publisher_mode") == "off" and p.get("private_mode") == "off":
+                operations.append("CONFIGURE_UNIFIED_CONTENT_COMPATIBILITY")
+            else:
+                blockers.append("PROJECTION_STATE_UNSUPPORTED")
+            if "CANCEL_EXACT_LEGACY_CANARY" in operations and "CONFIGURE_UNIFIED_CONTENT_COMPATIBILITY" not in operations:
+                operations.append("CONFIGURE_UNIFIED_CONTENT_COMPATIBILITY")
         if "CANCEL_EXACT_LEGACY_CANARY" in operations:
             if s["projection"]["legacy_canary"] != material:
                 blockers.append("LEGACY_CANARY_SCOPE_MISMATCH")
@@ -417,7 +442,7 @@ def build_plan(host, scope, request, created=None):
             blockers += [b for b in plan.get("blockers", []) if b not in expected]
         if wants_original and not wants_native and s["native"].get("self_test") != "PASS":
             blockers.append("NATIVE_VALIDATION_REQUIRED")
-        if wants_original and not wants_projection and not compatible(s):
+        if wants_original and not wants_projection and not compatible(s, material) and "CONFIGURE_UNIFIED_CONTENT_COMPATIBILITY" not in operations:
             blockers.append("PROJECTION_COMPATIBILITY_REQUIRED")
         if wants_original and not (s["original"].get("enabled") and s["original"].get("material_id") == material):
             operations.append("CONFIGURE_ORIGINAL_CANARY")
@@ -430,7 +455,7 @@ def build_plan(host, scope, request, created=None):
     created = int(time.time() * 1000) if created is None else created
     changes = []
     raw = None
-    if any(op in operations for op in ("MOUNT_NATIVE_BUNDLE", "CONFIGURE_ORIGINAL_CANARY")):
+    if any(op in operations for op in ("MOUNT_NATIVE_BUNDLE", "CONFIGURE_ORIGINAL_CANARY", "CONFIGURE_UNIFIED_CONTENT_COMPATIBILITY")):
         from projection_native_config import read_regular
         raw_path = host.configuration_path()
         raw = read_regular(raw_path)
@@ -442,12 +467,15 @@ def build_plan(host, scope, request, created=None):
             raw, proof = preview_configuration(host, raw, {ORIGINAL_ENV[0]: "true",
                 ORIGINAL_ENV[1]: canary["ref"]["materialId"]}, [], raw_path)
             changes.append(proof)
+        elif "CONFIGURE_UNIFIED_CONTENT_COMPATIBILITY" in operations:
+            raw, proof = preview_configuration(host, raw, {ORIGINAL_ENV[1]: canary["ref"]["materialId"]}, [], raw_path)
+            changes.append(proof)
     body = {"schema": 1, "scope": scope, "request": request, "created_at_ms": created,
             "expires_at_ms": created + TTL, "expected": snapshot(s), "canary": canary,
             "operations": operations, "configuration_differences": changes, "blocking_reasons": sorted(set(blockers)),
             "owner_approval_required": "EXISTING_OWNER_NATIVE_ROOT_AND_ADMIN",
             "expected_downtime_scope": "COORDINATOR_GLOBAL_SAFE_DRAIN" if any(
-                x in operations for x in ("MOUNT_NATIVE_BUNDLE", "CONFIGURE_ORIGINAL_CANARY", "CANCEL_EXACT_LEGACY_CANARY")) else "NONE",
+                x in operations for x in ("MOUNT_NATIVE_BUNDLE", "CONFIGURE_ORIGINAL_CANARY", "CONFIGURE_UNIFIED_CONTENT_COMPATIBILITY", "CANCEL_EXACT_LEGACY_CANARY")) else "NONE",
             "rollback_capability": "JOURNALED_CONFIGURATION_ONLY; PUBLICATION_RECONCILIATION_REQUIRED"}
     return {**body, "plan_id": digest(canonical(body))}
 
@@ -606,7 +634,8 @@ def apply_plan(host, plan):
             s["native"].get("self_test") == "PASS" and s["native"].get("mount_readonly") is True and
             s["native"].get("manifest_sha256") == request["manifest_sha256"] and
             s["native"].get("elp_revision") == request["elp_revision"])
-        projection_done = plan["scope"] not in ("projection-compatibility", "all") or compatible(s)
+        material = (plan.get("canary") or {}).get("ref", {}).get("materialId")
+        projection_done = plan["scope"] not in ("projection-compatibility", "all") or compatible(s, material)
         original_done = True
         if plan["scope"] in ("original-canary", "all"):
             current = host.admin("plan", canary_input(request))
@@ -644,8 +673,16 @@ def apply_plan(host, plan):
             current_status = host.status()
             require(compatible(current_status), "PROJECTION_READBACK_FAILED")
             expected_config = current_status["config_sha256"]
+        elif op == "CONFIGURE_UNIFIED_CONTENT_COMPATIBILITY":
+            material = (plan.get("canary") or {}).get("ref", {}).get("materialId")
+            require(material and s["projection"].get("unified_canary_material_id") in ("", material),
+                    "UNIFIED_CANARY_SCOPE_MISMATCH")
+            expected_config = configure(host, {ORIGINAL_ENV[1]: material}, [], s["config_sha256"])
+            current_status = host.status()
+            require(current_status["config_sha256"] == expected_config and compatible(current_status, material),
+                    "PROJECTION_READBACK_FAILED")
         elif op == "CONFIGURE_ORIGINAL_CANARY":
-            require(compatible(s) and s["native"].get("self_test") == "PASS", "ACTIVATION_PREREQUISITES_REQUIRED")
+            require(compatible(s, plan["canary"]["ref"]["materialId"]) and s["native"].get("self_test") == "PASS", "ACTIVATION_PREREQUISITES_REQUIRED")
             material = plan["canary"]["ref"]["materialId"]
             current = host.admin("plan", canary_input(request))
             require(current.get("ref") == plan["canary"]["ref"] and current.get("requestHash") == plan["canary"]["requestHash"],
@@ -655,7 +692,7 @@ def apply_plan(host, plan):
             require(current_status["config_sha256"] == expected_config and
                     current_status["original"] == {"enabled": True, "material_id": material}, "CANARY_CONFIG_READBACK_FAILED")
         elif op == "VERIFY_OR_ACTIVATE_ORIGINAL_CANARY":
-            require(compatible(s) and s["native"].get("self_test") == "PASS", "ACTIVATION_PREREQUISITES_REQUIRED")
+            require(compatible(s, plan["canary"]["ref"]["materialId"]) and s["native"].get("self_test") == "PASS", "ACTIVATION_PREREQUISITES_REQUIRED")
             current = host.admin("plan", canary_input(request))
             require(current.get("ref") == plan["canary"]["ref"] and current.get("requestHash") == plan["canary"]["requestHash"]
                     and current.get("activationReady") is True and not current.get("blockers"), "CANARY_NOT_READY")
@@ -845,7 +882,7 @@ def publish(host, plan, review):
     require(set(review) == {"job_id", "material_id", "release_id", "manifest_sha256", "category", "review_evidence"},
             "REVIEW_INPUT_INVALID")
     s = host.status()
-    require(compatible(s) and s["native"].get("self_test") == "PASS" and s["maintenance"] == "OPEN" and
+    require(compatible(s, plan["canary"]["ref"]["materialId"]) and s["native"].get("self_test") == "PASS" and s["maintenance"] == "OPEN" and
             s["deployment_lock"] == "FREE" and s["recovery"] == "NONE", "PUBLICATION_PREREQUISITES_REQUIRED")
     ref = plan["canary"]["ref"]
     observed = host.admin("plan", canary_input(plan["request"]))
@@ -933,7 +970,7 @@ def main():
                     n.get("mount_readonly") is True and n.get("manifest_sha256") == r["manifest_sha256"] and
                     n.get("elp_revision") == r["elp_revision"]) else "NOT_VERIFIED"
             if plan["scope"] in ("projection-compatibility", "all"):
-                checks["projection_compatibility"] = "PASS" if compatible(status) else "NOT_VERIFIED"
+                checks["projection_compatibility"] = "PASS" if compatible(status, (plan.get("canary") or {}).get("ref", {}).get("materialId")) else "NOT_VERIFIED"
             if plan.get("canary"):
                 result["canary"] = verify_canary(host, plan)
             if plan["scope"] in ("original-canary", "all"):
