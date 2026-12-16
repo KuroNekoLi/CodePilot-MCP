@@ -28,6 +28,9 @@ class FakeHost:
                        "blockers": ["ORIGINAL_GENERATION_DISABLED", "ORIGINAL_CANARY_NATIVE_NOT_READY",
                                     "ORIGINAL_CANARY_MATERIAL_NOT_ENABLED"]}
 
+    def configuration_path(self):
+        return self.base / "compose.yml"
+
     def status(self):
         self.calls.append("status")
         return self.value
@@ -187,23 +190,92 @@ class ActivationTests(unittest.TestCase):
                 a.configure(h, {}, [], a.digest(a.canonical(h.config())))
             recover.assert_not_called()
 
-    def test_compose_resolved_delta(self):
+    def test_compose_override_overlay_resolved_delta_and_preserves_services(self):
         import json
+        import os
         import shutil
         import subprocess
-        if not shutil.which("docker"):
+        import tempfile
+        from pathlib import Path
+        configured = os.environ.get("DOCKER_COMPOSE_CLI")
+        if configured:
+            compose = [configured]
+        elif shutil.which("docker"):
+            compose = ["docker", "compose"]
+        elif shutil.which("docker-compose"):
+            compose = ["docker-compose"]
+        else:
             self.skipTest("Docker Compose is unavailable")
-        version = subprocess.run(["docker", "compose", "version"], capture_output=True)
+        version = subprocess.run([*compose, "version"], capture_output=True)
         if version.returncode:
             self.skipTest("Docker Compose is unavailable")
-        raw = b"services:\n  coordinator:\n    image: example\n    environment:\n      X: old\n  other:\n    image: other\n"
-        def resolve(data):
-            result = subprocess.run(["docker", "compose", "--project-name", "activation-test", "-f", "-",
-                                     "config", "--format", "json"], input=data, capture_output=True, check=True)
+        base = """services:
+  workflow-coordinator-production:
+    image: example/coordinator
+    environment:
+      BASE_CONTRACT: preserved
+    volumes:
+      - coordinator_sqlite:/var/lib/workflow-coordinator
+  firebase-publisher:
+    image: example/publisher
+    environment:
+      PUBLISHER_FIREBASE_SERVICE_ACCOUNT_FILE: /run/secrets/firebase_service_account
+      PUBLISHER_ELP_SYNC_PROTOCOL: "3"
+    secrets:
+      - firebase_service_account
+volumes:
+  coordinator_sqlite:
+  coordinator_artifacts:
+secrets:
+  firebase_service_account:
+    file: ./firebase-service-account.json
+"""
+        overlay = """services:
+  workflow-coordinator-production:
+    environment:
+      ELP_PUBLISHER_PROJECTION_REQUIRED: "false"
+    volumes: !override
+      - coordinator_sqlite:/var/lib/workflow-coordinator
+      - coordinator_artifacts:/var/lib/workflow-coordinator/artifacts
+      - /opt/owner-artifacts:/srv/artifacts:ro
+  firebase-publisher:
+    environment:
+      ELP_PUBLISHER_PROJECTION_MODE: enabled
+"""
+        env = {"MUSE_NATIVE_BUNDLE": "/opt/codepilot-native/bundle",
+               "MUSE_NATIVE_DART": "/opt/codepilot-native/dart"}
+        mounts = [("/opt/elp-bundle", "/opt/codepilot-native/bundle"),
+                  ("/opt/dart-sdk", "/opt/codepilot-native/dart")]
+
+        def resolve(base_path, overlay_path):
+            result = subprocess.run([*compose, "--project-name", "activation-test",
+                                     "-f", str(base_path), "-f", str(overlay_path),
+                                     "config", "--format", "json"], capture_output=True, check=True)
             return json.loads(result.stdout)
-        mounts = [("/opt/fixture", "/opt/native")]
-        target = a.render_service(raw, {"X": "new", "Y": "value"}, mounts, "coordinator")
-        a.verify_delta(resolve(raw), resolve(target), "coordinator", {"X": "new", "Y": "value"}, mounts)
+
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / "firebase-service-account.json").write_text("{}", encoding="utf-8")
+            base_path, overlay_path = root / "compose.yml", root / "compose.publisher.yml"
+            base_path.write_text(base, encoding="utf-8")
+            overlay_path.write_text(overlay, encoding="utf-8")
+            before = resolve(base_path, overlay_path)
+            target = a.render_service(overlay.encode(), env, mounts, "workflow-coordinator-production")
+            self.assertIn(b"volumes: !override", target)
+            overlay_path.write_bytes(target)
+            after = resolve(base_path, overlay_path)
+
+        a.verify_delta(before, after, "workflow-coordinator-production", env, mounts)
+        coordinator = after["services"]["workflow-coordinator-production"]
+        targets = {volume["target"]: volume for volume in coordinator["volumes"]}
+        self.assertIn("/var/lib/workflow-coordinator", targets)
+        self.assertIn("/var/lib/workflow-coordinator/artifacts", targets)
+        self.assertIn("/srv/artifacts", targets)
+        for _, destination in mounts:
+            self.assertIs(targets[destination]["read_only"], True)
+        self.assertEqual(after["services"]["firebase-publisher"], before["services"]["firebase-publisher"])
+        self.assertNotIn("PUBLISHER_FIREBASE_SERVICE_ACCOUNT_FILE", coordinator["environment"])
+        self.assertNotIn("/run/secrets/firebase_service_account", str(coordinator.get("secrets", [])))
 
     def test_missing_owner_apply_never_writes(self):
         h = FakeHost()
