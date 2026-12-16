@@ -5,6 +5,7 @@
     "src/coordinator/main.ts",
     "src/coordinator/backup-db.ts",
     "src/coordinator/verify-backup.ts",
-    "src/coordinator/maintenance-native-admin.ts"
+    "src/coordinator/maintenance-native-admin.ts",
+    "src/coordinator/schedule-native-admin.ts"
   ]
 }

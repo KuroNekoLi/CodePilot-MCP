@@ -46,7 +46,16 @@ function idempotencyKey(prefix: string, explicitRequestId: string | undefined, s
   return `${prefix}-${digest}`;
 }
 
+import { ownerScheduleEnabled, ownerScheduleRequest } from "./schedule-owner-admin.js";
+
 async function adminRequest<T>(path: string, init: RequestInit = {}): Promise<T> {
+  if (ownerScheduleEnabled()) {
+    const method = init.method ?? "GET";
+    if (method !== "GET" && method !== "POST" && method !== "PUT") throw Error("AUTONOMOUS_SCHEDULE_REQUEST_INVALID");
+    const key = new Headers(init.headers).get("idempotency-key");
+    if (init.body !== undefined && typeof init.body !== "string") throw Error("AUTONOMOUS_SCHEDULE_REQUEST_INVALID");
+    return ownerScheduleRequest({ method, path, ...(key ? { key } : {}), ...(typeof init.body === "string" ? { body: JSON.parse(init.body) } : {}) }) as T;
+  }
   const url = new URL(path, `${coordinatorBaseUrl()}/`);
   const headers = new Headers(init.headers);
   headers.set("x-coordinator-admin-token", adminToken());

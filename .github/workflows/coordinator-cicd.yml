@@ -72,7 +72,9 @@ jobs:
           bash -n scripts/coordinator-deployment-state.sh
           bash scripts/coordinator-deployment-state.test.sh
           node --check scripts/deploy-coordinator-production.mjs
+          bash -n scripts/coordinator-schedule-admin.sh scripts/install-coordinator-schedule-owner.sh
           npx --no-install tsc -p tsconfig.coordinator-tests.json
+          node --test dist/coordinator/schedule-native-admin.test.js scripts/provision-autonomous-schedule-owner.test.mjs
           node scripts/muse-contract-docs.mjs --check
           node --test --test-concurrency=1 dist/muse/gateway.test.js dist/workflows/bbc-quality-v3.test.js
           node --test --test-concurrency=1 dist/coordinator/maintenance.test.js dist/coordinator/store.test.js dist/coordinator/server.test.js dist/coordinator/bbc-client.test.js dist/coordinator/firebase-service-account.test.js dist/workflows/bbc-quality.test.js dist/workflows/bbc-firebase-sync.test.js
