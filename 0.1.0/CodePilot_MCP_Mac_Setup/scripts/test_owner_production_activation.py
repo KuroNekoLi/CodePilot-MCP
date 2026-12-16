@@ -51,6 +51,58 @@ class ActivationTests(unittest.TestCase):
         p.start()
         self.addCleanup(p.stop)
 
+    def autonomous_plan(self, host, created=None):
+        with patch.object(a, "preview_configuration", return_value=(b"next", {"target_config_sha256": "3" * 64})), \
+             patch("projection_native_config.read_regular", return_value=b"compose"):
+            return a.build_plan(host, "autonomous-publication", {}, created)
+
+    def test_autonomous_publication_plan_uses_exact_flag_and_existing_gate(self):
+        h = FakeHost()
+        h.autonomous_publication = lambda: {"flag": "false", "enabled": False, "publisher_configured": True, "schedule_count": 0}
+        with patch.object(a, "preview_configuration", return_value=(b"next", {"target_config_sha256": "3" * 64})) as preview, \
+             patch("projection_native_config.read_regular", return_value=b"compose"):
+            p = a.build_plan(h, "autonomous-publication", {})
+        self.assertEqual(p["operations"], ["ENABLE_AUTONOMOUS_PUBLICATION"])
+        self.assertFalse(p["blocking_reasons"])
+        self.assertEqual(preview.call_args.args[2:4], ({a.AUTONOMOUS_ENV: "true"}, []))
+        self.assertEqual(p["expected_downtime_scope"], "COORDINATOR_GLOBAL_SAFE_DRAIN")
+        self.assertEqual(h.calls, ["status"])
+
+    def test_autonomous_publication_rejects_missing_publisher_or_existing_schedule(self):
+        h = FakeHost()
+        h.autonomous_publication = lambda: {"flag": "false", "enabled": False, "publisher_configured": False, "schedule_count": 1}
+        p = self.autonomous_plan(h)
+        self.assertIn("AUTONOMOUS_PUBLICATION_PREREQUISITES_REQUIRED", p["blocking_reasons"])
+        self.assertIn("EXISTING_SCHEDULE_REVIEW_REQUIRED", p["blocking_reasons"])
+        self.assertEqual(p["operations"], [])
+        with patch.object(a, "configure") as configure:
+            with self.assertRaisesRegex(RuntimeError, "PLAN_INTEGRITY_MISMATCH"):
+                a.apply_plan(h, p)
+            configure.assert_not_called()
+
+    def test_autonomous_publication_noop_and_verified_apply(self):
+        h = FakeHost()
+        state = {"flag": "false", "enabled": False, "publisher_configured": True, "schedule_count": 0}
+        h.autonomous_publication = lambda: copy.deepcopy(state)
+        p = self.autonomous_plan(h)
+        def configured(host, env, mounts, expected):
+            self.assertEqual(env, {a.AUTONOMOUS_ENV: "true"})
+            self.assertEqual(mounts, [])
+            self.assertEqual(expected, "c" * 64)
+            h.value["config_sha256"] = "3" * 64
+            state.update(flag="true", enabled=True)
+            return "3" * 64
+        with patch.object(a, "preview_configuration", return_value=(b"next", {"target_config_sha256": "3" * 64})), \
+             patch("projection_native_config.read_regular", return_value=b"compose"), \
+             patch.object(a, "configure", side_effect=configured) as configure:
+            self.assertEqual(a.apply_plan(h, p)["state"], "APPLIED")
+            configure.assert_called_once()
+        p2 = self.autonomous_plan(h)
+        self.assertEqual(p2["operations"], [])
+        with patch.object(a, "configure") as configure:
+            self.assertEqual(a.apply_plan(h, p2)["state"], "ALREADY_APPLIED")
+            configure.assert_not_called()
+
     def request(self):
         return {"bundle": "/opt/muse-elp", "dart_root": "/opt/dart-sdk",
                 "manifest_sha256": "1" * 64, "elp_revision": "2" * 40,
