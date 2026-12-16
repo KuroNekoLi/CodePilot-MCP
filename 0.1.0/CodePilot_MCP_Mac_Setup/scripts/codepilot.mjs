@@ -11,6 +11,7 @@ import { createInterface } from 'node:readline/promises';
 import { coordinatorReadiness } from './bbc-coordinator-tunnel.mjs';
 import { applySerenaEnvironment, ensureSerenaRuntime } from './serena-runtime-lifecycle.mjs';
 import { assertImmutableRelease, cleanupLegacyReleaseJobs, releaseTargetMatches, withReleaseLock, readReleaseReceipt, withReleaseReceipt, createOwnerHandoff } from './release-lifecycle.mjs';
+import { main as runWindowsOwnerRecoveryCli } from './windows-owner-recovery.mjs';
 
 export const projectRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const tunnelPattern = /^tunnel_[a-z0-9_]{16,80}$/;
@@ -346,7 +347,7 @@ export async function main(args = process.argv.slice(2)) {
   const [action = 'help', ...rest] = args;
   if (action === 'setup') return setup(paths, rest);
   if (['help', '--help', '-h'].includes(action)) {
-    console.log('CodePilot Windows/macOS launcher\nsetup [--tunnel-id ID] | key [postman|bbc-worker] | connect | update-v2 --previous-root ABSOLUTE_PATH | cutover-v2-install --previous-root ABSOLUTE_PATH --session UUID --generation UUID | update-status | status | stop | doctor | start | cli [...args]\nSecrets are accepted only through local hidden prompts or process environment.');
+    console.log('CodePilot Windows/macOS launcher\nsetup [--tunnel-id ID] | key [postman|bbc-worker] | connect | update-v2 --previous-root ABSOLUTE_PATH | cutover-v2-install --previous-root ABSOLUTE_PATH --session UUID --generation UUID | recover-windows [--check | --execute --plan KIND --plan-digest SHA256] | update-status | status | stop | doctor | start | cli [...args]\nSecrets are accepted only through local hidden prompts or process environment.');
     return;
   }
   if(action==='cutover-v2-install'){
@@ -470,6 +471,9 @@ export async function main(args = process.argv.slice(2)) {
     const journal=existsSync(journalPath)?JSON.parse(readFileSync(journalPath,'utf8')):null;
     console.log(JSON.stringify({authority:'native-host-observation',journal,lock_present:existsSync(join(paths.configDir,'release-cutover.lock')),legacy_receipt:journal?null:readReleaseReceipt(paths.configDir)},null,2));
     return;
+  }
+  if (action === 'recover-windows') {
+    return runWindowsOwnerRecoveryCli(rest);
   }
   if (!['key', 'connect', 'update', 'status', 'stop', 'doctor', 'start', 'cli'].includes(action)) throw new Error('Unknown command. Use --help.');
   const bbcDrainGeneration = action==='update' && rest.length===2 && rest[0]==='--bbc-drain-generation' && /^[a-f0-9-]{36}$/.test(rest[1]) ? rest[1] : undefined;
