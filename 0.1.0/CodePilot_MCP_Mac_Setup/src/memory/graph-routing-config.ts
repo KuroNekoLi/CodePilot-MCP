@@ -13,7 +13,7 @@ const member=z.strictObject({project_id:id,root:absolute,branch:z.string().min(1
 const schema=z.strictObject({
  version:z.literal(1),
  runtime:z.strictObject({node:absolute,cli:absolute,cli_sha256:digest}),
- groups:z.array(z.strictObject({name:id,members:z.array(member).min(2).max(5)})).max(20)
+ groups:z.array(z.strictObject({name:id,members:z.array(member).min(1).max(5)})).max(20)
 }).superRefine((v,ctx)=>{
  const ids=v.groups.flatMap(g=>g.members.map(m=>m.project_id));
  if(new Set(ids).size!==ids.length)ctx.addIssue({code:"custom",message:"Duplicate graph group membership"});

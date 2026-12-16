@@ -17,7 +17,7 @@ type Intent="call_chain"|"impact"|"enterprise_trace";
 type Anchor={project_id:string;symbol:string;path:string};
 type Request={project_id:string;intent:Intent;query:string;anchors?:Anchor[]};
 type Project=Awaited<ReturnType<typeof getApprovedProject>>;
-const codeExtensions=new Set([".java",".kt",".ts",".tsx",".js",".jsx",".py",".go",".rs",".cs",".cpp",".c",".h"]);
+const codeExtensions=new Set([".java",".kt",".ts",".tsx",".js",".jsx",".py",".go",".rs",".cs",".cpp",".c",".h",".dart"]);
 function cleanText(s:unknown,max:number):s is string{return typeof s==="string"&&s.length>0&&s.length<=max&&!/[\x00-\x1f\x7f]/.test(s)&&scrubMemoryText(s)===s;}
 function errorCode(e:unknown){return e instanceof Error&&/^[A-Z][A-Z0-9_]{2,80}$/.test(e.message)?e.message:"GRAPH_PROVIDER_UNAVAILABLE";}
 function object(v:unknown):Record<string,any>{return v&&typeof v==="object"&&!Array.isArray(v)?v as Record<string,any>:{};}
