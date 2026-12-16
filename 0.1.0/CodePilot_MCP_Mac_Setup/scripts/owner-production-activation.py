@@ -114,7 +114,7 @@ def render_service(raw, env_additions, mounts, service):
     def add_section(block, name, lines):
         if not lines:
             return block
-        found = list(re.finditer(r"(?m)^    " + name + r":[ \t]*$", block))
+        found = list(re.finditer(r"(?m)^    " + name + r":(?:[ \t]+!override)?[ \t]*$", block))
         require(len(found) <= 1, "COMPOSE_SECTION_AMBIGUOUS")
         if found:
             pos = found[0].end()
@@ -232,12 +232,43 @@ class Host:
         require(len(rows) <= 1 and (not rows or rows[0].startswith(key + "=")), "LIVE_FLAG_AMBIGUOUS")
         return rows[0].split("=", 1)[1] if rows else default
 
-    def config(self, raw=None):
+    def configuration_path(self):
+        from projection_native_config import read_regular
+        base = self.base / "compose.yml"
+        overlay = self.base / "compose.publisher.yml"
+        if not overlay.is_file():
+            return base
+        text = read_regular(overlay).decode("utf-8")
+        service = re.escape(self.d.SERVICE)
+        matches = list(re.finditer(r"(?m)^  " + service + r":(?:[ \t]*#.*)?[ \t]*$", text))
+        if not matches:
+            return base
+        start = matches[0].end()
+        tail = re.search(r"(?m)^(?:  [A-Za-z0-9_.-]+:|[^ #\t\n])", text[start:])
+        end = start + tail.start() if tail else len(text)
+        block = text[start:end]
+        if re.search(r"(?m)^    volumes:[ \t]+!override(?:[ \t]+#.*)?[ \t]*$", block):
+            require(not re.search(r"(?m)^    environment:[ \t]+!override(?:[ \t]+#.*)?[ \t]*$", block),
+                    "COMPOSE_ENV_OVERRIDE_UNSUPPORTED")
+            return overlay
+        return base
+
+    def config(self, raw=None, raw_path=None):
+        files = [self.base / "compose.yml"]
+        overlay = self.base / "compose.publisher.yml"
+        if overlay.exists():
+            files.append(overlay)
         args = ["docker", "compose", "--project-name", self.d.PROJECT, "--project-directory", str(self.base),
-                "--env-file", str(self.base / ".env"), "-f", "-" if raw is not None else str(self.base / "compose.yml")]
-        if (self.base / "compose.publisher.yml").exists():
-            args += ["-f", str(self.base / "compose.publisher.yml")]
-        return json.loads(run([*args, "config", "--format", "json"], raw))
+                "--env-file", str(self.base / ".env")]
+        stdin = None
+        for path in files:
+            if raw is not None and path == pathlib.Path(raw_path or files[0]):
+                args += ["-f", "-"]
+                stdin = raw
+            else:
+                args += ["-f", str(path)]
+        require(raw is None or stdin is not None, "COMPOSE_OVERRIDE_PATH_UNSUPPORTED")
+        return json.loads(run([*args, "config", "--format", "json"], stdin))
 
     def lock_status(self):
         import fcntl
@@ -383,14 +414,15 @@ def build_plan(host, scope, request, created=None):
     raw = None
     if any(op in operations for op in ("MOUNT_NATIVE_BUNDLE", "CONFIGURE_ORIGINAL_CANARY")):
         from projection_native_config import read_regular
-        raw = read_regular(host.base / "compose.yml")
+        raw_path = host.configuration_path()
+        raw = read_regular(raw_path)
         if "MOUNT_NATIVE_BUNDLE" in operations:
             env, mounts = native_values(request, host.wrapper)
-            raw, proof = preview_configuration(host, raw, env, mounts)
+            raw, proof = preview_configuration(host, raw, env, mounts, raw_path)
             changes.append(proof)
         if "CONFIGURE_ORIGINAL_CANARY" in operations:
             raw, proof = preview_configuration(host, raw, {ORIGINAL_ENV[0]: "true",
-                ORIGINAL_ENV[1]: canary["ref"]["materialId"]}, [])
+                ORIGINAL_ENV[1]: canary["ref"]["materialId"]}, [], raw_path)
             changes.append(proof)
     body = {"schema": 1, "scope": scope, "request": request, "created_at_ms": created,
             "expires_at_ms": created + TTL, "expected": snapshot(s), "canary": canary,
@@ -423,15 +455,16 @@ class Configuration:
         d = self.d
         require(previous == image and os.geteuid() == 0, "SAME_IMAGE_OWNER_REQUIRED")
         d.assert_host_lock()
-        self.path = self.h.base / "compose.yml"
+        self.path = self.h.configuration_path()
         from projection_native_config import read_regular
         self.raw = read_regular(self.path)
         self.before = self.h.config()
         require(self.before["services"][d.SERVICE]["image"] == image, "CONFIG_IMAGE_MISMATCH")
         self.target = render_service(self.raw, self.env, self.mounts, d.SERVICE)
-        after = self.h.config(self.target)
+        after = self.h.config(self.target, self.path)
         verify_delta(self.before, after, d.SERVICE, self.env, self.mounts)
         self.intent = {"kind": "OWNER_COORDINATOR_CONFIGURATION", "backup_id": self.backup_id,
+            "config_file": self.path.name,
             "previous_file_sha256": digest(self.raw), "target_file_sha256": digest(self.target),
                   "previous_config_sha256": digest(canonical(self.before)), "target_config_sha256": digest(canonical(after)),
             "mounts_sha256": digest(canonical(d.mounts())), "others_sha256": digest(canonical(d.others())),
@@ -451,7 +484,7 @@ class Configuration:
         self.assert_prepared()
         directory = self.h.base / ".owner-activation-backups"
         directory.mkdir(mode=0o700, exist_ok=True)
-        write_private_backup(directory / (self.backup_id + ".compose"), self.raw)
+        write_private_backup(directory / (self.backup_id + "." + self.path.name), self.raw)
         self.d.atomic(self.path, self.target)
         require(digest(canonical(self.h.config())) == self.intent["target_config_sha256"], "CONFIG_READBACK_MISMATCH")
         self.d.compose("up", "-d", "--no-deps", "--no-build", "--pull", "never", "--force-recreate",
@@ -481,9 +514,9 @@ class Configuration:
         require(session.get("state") == "COMPLETED", "CONFIG_COMPLETION_UNVERIFIED")
 
 
-def preview_configuration(host, raw, env, mounts):
+def preview_configuration(host, raw, env, mounts, raw_path):
     d = host.d
-    before = host.config(raw)
+    before = host.config(raw, raw_path)
     live = before["services"][d.SERVICE].get("volumes", [])
     additions = []
     for src, dst in mounts:
@@ -494,9 +527,10 @@ def preview_configuration(host, raw, env, mounts):
         else:
             additions.append((src, dst))
     target = render_service(raw, env, additions, d.SERVICE)
-    after = host.config(target)
+    after = host.config(target, raw_path)
     verify_delta(before, after, d.SERVICE, env, additions)
-    return target, {"previous_config_sha256": digest(canonical(before)), "target_config_sha256": digest(canonical(after)),
+    return target, {"config_file": pathlib.Path(raw_path).name,
+        "previous_config_sha256": digest(canonical(before)), "target_config_sha256": digest(canonical(after)),
         "environment_keys": sorted(env), "read_only_mount_targets": [dst for _, dst in additions]}
 
 
@@ -700,11 +734,15 @@ def recover(host, expected_backup_id=None, expected_deployment_id=None):
                 status["central_leases"]["live_count"] == status["central_leases"]["unresolved_publisher"] == 0,
                 "RECOVERY_SESSION_MISMATCH")
         require(s["state"] in ("DEPLOYING", "VERIFYING", "RECOVERY_REQUIRED"), "RECOVERY_STATE_UNSUPPORTED")
-        path = host.base / "compose.yml"
-        raw = restore_bytes(host.base / ".owner-activation-backups" / (intent["backup_id"] + ".compose"),
+        config_name = intent.get("config_file", "compose.yml")
+        require(config_name in ("compose.yml", "compose.publisher.yml"), "RECOVERY_CONFIG_FILE_UNSUPPORTED")
+        path = host.base / config_name
+        backup_name = (intent["backup_id"] + "." + config_name if intent.get("config_file")
+                       else intent["backup_id"] + ".compose")
+        raw = restore_bytes(host.base / ".owner-activation-backups" / backup_name,
                             intent["previous_file_sha256"])
         require(digest(read_regular(path)) in (intent["previous_file_sha256"], intent["target_file_sha256"]) and
-                digest(canonical(host.config(raw))) == intent["previous_config_sha256"] and
+                digest(canonical(host.config(raw, path))) == intent["previous_config_sha256"] and
                 digest(canonical(host.config())) in (intent["previous_config_sha256"], intent["target_config_sha256"]) and
                 d.inspect("{{.Image}}") == intent["image_id"] and digest(canonical(d.others())) == intent["others_sha256"],
                 "RECOVERY_BASELINE_MISMATCH")
