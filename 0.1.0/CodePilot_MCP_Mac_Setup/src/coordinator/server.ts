@@ -24,12 +24,13 @@ import {
   registerArtifact, registerWorkflow, releaseLease, renewLease, reportCheckpoint,
   canUpdateWorkerCapabilities, getBbcWorkerToolCapabilities, hasBbcWorkflowAccess, listJobArtifacts, listJobQualityReceipts, revokeWorker, stats, submitQualityReceipt, updateBbcWorkerToolCapabilities, updateWorkerCapabilities,
   assertPublicationQualityPayload, deriveV3PublicationQualityReceipt, claimPublication, preparePublication, finishPublication, failPublication, renewPublicationOwnership, getCoordinatorMaintenance, setCoordinatorMaintenance, workerCanAccessWorkflow,
-  planOriginalCanary, activateOriginalCanary, originalCanaryAssignment, startOriginalGeneration, finishOriginalGeneration, captureOriginalGeneration, originalGenerationStatus, readContentPublicationClaim, inspectPrivateContentPublication, preparePrivateContentCanary, revalidatePrivateContentCanary, type CoordinatorStatus, type StageDefinition, type PublicationRow,
+  planOriginalCanary, activateOriginalCanary, originalCanaryAssignment, requestOriginalProduction, originalProductionAssignment, originalProductionPublication, originalRequestStatus, startOriginalGeneration, finishOriginalGeneration, captureOriginalGeneration, originalGenerationStatus, readContentPublicationClaim, inspectPrivateContentPublication, preparePrivateContentCanary, revalidatePrivateContentCanary, type CoordinatorStatus, type StageDefinition, type PublicationRow,
 } from "./store.js";
 import type { BbcFirebaseTarget } from "../publisher/contract.js";
 import { BBC_PUBLICATION_MAX_MEDIA, BBC_PUBLICATION_MAX_SMALL, BBC_PUBLICATION_MAX_TITLE_LENGTH } from "../workflows/bbc-publication-limits.js";
 
 export type CoordinatorServerOptions = { authenticSources?:unknown; originalGenerationEnabled?:boolean; unifiedContentCanaryMaterialId?:string; publisherProjectionRequired?:boolean; publisherProjectionCanaryMaterialId?:string; museNativeValidator?:NativeValidatorConfig; databasePath: string; artifactDirectory: string; adminToken: string; migrationToken?:string; dashboardToken?: string; maxArtifactBytes?: number; maxArtifactStorageBytes?: number; maxConcurrentUploads?: number; publisherTarget?:BbcFirebaseTarget; publisherToken?:string; publisherBaseUrl?:string;
+  originalProductionWorkerId?:string;
   /** @deprecated Accepted for legacy fixture compatibility only; no embedded Publisher is started. */
   firebasePublisher?:{target:BbcFirebaseTarget;credentialProvider:()=>Promise<string>|string;publisherId:string;catalogProtocol?:2|3}; publisherTestHooks?:unknown };
 const API = "/api/v1";
@@ -214,10 +215,11 @@ function publisherWorkPackage(db:ReturnType<typeof openCoordinatorDatabase>,row:
   if(isContentWorkflow(job.workflow_id)){
     const target=JSON.parse(row.target_json) as BbcFirebaseTarget&{material_id:string};
     const cfg=options?.publisherTarget;
-    if(!options?.museNativeValidator||options.unifiedContentCanaryMaterialId!==target.material_id||!cfg||target.project!==cfg.project||target.bucket!==cfg.bucket||target.uid!==cfg.uid)throw Error("CONTENT_PUBLICATION_CANARY_DISABLED");
+    const production=options?.publisherProjectionRequired===true&&originalProductionPublication(db,row.job_id,target.material_id,options.originalProductionWorkerId);
+    if(!options?.museNativeValidator||(!production&&options.unifiedContentCanaryMaterialId!==target.material_id)||!cfg||target.project!==cfg.project||target.bucket!==cfg.bucket||target.uid!==cfg.uid)throw Error("CONTENT_PUBLICATION_CANARY_DISABLED");
     const plan=inspectPrivateContentPublication(db,row.job_id,target,options.museNativeValidator.manifestSha256);
     if(plan.manifestSha256!==row.manifest_hash||plan.native.receipt_id!==row.quality_receipt_id||job.stage!=="PUBLICATION"||job.status!=="BLOCKED")throw Error("CONTENT_PUBLICATION_APPROVAL_MISMATCH");
-    return {publication:{publication_id:row.publication_id,job_id:row.job_id,manifest_hash:row.manifest_hash,publication_generation:row.publication_generation,execution_attempt:row.execution_attempt,state:row.state,reconciliation_required:row.state==="RECONCILE_REQUIRED"},job:{job_id:job.job_id,job_key:job.job_key,content_identity:plan.identity,title:job.title,category:typeof job.checkpoint.category==="string"?job.checkpoint.category:null,checkpoint:{...job.checkpoint,quality_gate:plan.qualityGate}},target,quality_receipt:{receipt_id:plan.native.receipt_id,receipt_sha256:plan.native.receipt_sha256,payload:plan.native.payload},artifacts:{media:{sha256:media.sha256,size_bytes:Number(media.size_bytes)},subtitle:{sha256:subtitle.sha256,size_bytes:Number(subtitle.size_bytes)},learning_content:{sha256:learning.sha256,size_bytes:Number(learning.size_bytes)}}};
+    return {publication:{publication_id:row.publication_id,job_id:row.job_id,manifest_hash:row.manifest_hash,publication_generation:row.publication_generation,execution_attempt:row.execution_attempt,state:row.state,reconciliation_required:row.state==="RECONCILE_REQUIRED"},job:{job_id:job.job_id,job_key:job.job_key,...(production?{original_production:true}:{}),content_identity:plan.identity,title:job.title,category:typeof job.checkpoint.category==="string"?job.checkpoint.category:null,checkpoint:{...job.checkpoint,quality_gate:plan.qualityGate}},target,quality_receipt:{receipt_id:plan.native.receipt_id,receipt_sha256:plan.native.receipt_sha256,payload:plan.native.payload},artifacts:{media:{sha256:media.sha256,size_bytes:Number(media.size_bytes)},subtitle:{sha256:subtitle.sha256,size_bytes:Number(subtitle.size_bytes)},learning_content:{sha256:learning.sha256,size_bytes:Number(learning.size_bytes)}}};
   }
   const computed=coordinatorPublicationManifestHash(job,refs)===row.manifest_hash?row.manifest_hash:coordinatorPublicationManifestHash(job,refs,true);
   if(computed!==row.manifest_hash)throw new Error("COORDINATOR_PUBLICATION_MANIFEST_MISMATCH");
@@ -274,6 +276,38 @@ export function createCoordinatorServer(options:CoordinatorServerOptions):Server
 
   mkdirSync(artifactRoot,{recursive:true,mode:0o700});
   cleanupAbandonedArtifactTemps(artifactRoot);
+  async function prepareReviewedContent(input:{job_id:string;material_id:string;release_id:string;manifest_sha256:string;category:string;review_evidence:string}){
+    const cfg=options.publisherTarget,native=options.museNativeValidator,materialId=input.material_id;
+    if(!cfg||!native)throw Error("CONTENT_PUBLICATION_CANARY_DISABLED");
+    const target={project:cfg.project,bucket:cfg.bucket,uid:cfg.uid,material_id:materialId};
+    const plan=inspectPrivateContentPublication(db,input.job_id,target,native.manifestSha256);
+    if(plan.ref.releaseId!==input.release_id||plan.manifestSha256!==input.manifest_sha256)throw Error("CONTENT_PUBLICATION_APPROVAL_MISMATCH");
+    for(const hash of [plan.hashes.media,plan.hashes.subtitle,plan.hashes.learning_content,plan.manifestSha256,plan.job.checkpoint.content_occurrence_index_sha256])await verifyStoredArtifact(artifactPath(artifactRoot,String(hash)).path,String(hash),maxArtifactBytes);
+    const readEvidence=async(sha:unknown)=>{
+      if(typeof sha!=="string"||!HASH.test(sha))throw Error("CONTENT_PUBLICATION_EVIDENCE_HASH_INVALID");
+      const path=artifactPath(artifactRoot,sha).path;
+      await verifyStoredArtifact(path,sha,256*1024);
+      return JSON.parse(readFileSync(path,"utf8"));
+    };
+    const cp=plan.job.checkpoint;
+    if(plan.identity.productionType==="authentic"){
+      const source=contentSources.get(plan.identity.sourceId);
+      if(!source)throw Error("CONTENT_SOURCE_NOT_ADMITTED");
+      const candidate=validateAuthenticCandidate({...source,discovery:"evergreen"},plan.identity,cp.source_candidate);
+      const meta=plan.refs.find(r=>r.stage==="DISCOVERY"&&r.artifact_type==="source_metadata");
+      const metadata=await readEvidence(meta?.sha256);
+      if(hashCanonical(metadata.candidate)!==hashCanonical(candidate)||metadata.termsUrl!==source.termsUrl||metadata.attribution!==source.attribution)throw Error("CONTENT_PUBLICATION_SOURCE_METADATA_INVALID");
+    }else{
+      const topic=topicSchema.parse(await readEvidence(cp.topic_sha256)),facts=topicSchema.parse(await readEvidence(cp.fact_sha256));
+      if(topic.topicId!==plan.identity.topicId||facts.topicId!==plan.identity.topicId)throw Error("ORIGINAL_TOPIC_MISMATCH");
+      const script=verifyScript(facts,await readEvidence(cp.script_sha256),String(cp.fact_sha256),plan.identity.languageLevel);
+      const row=db.prepare("SELECT request_sha256 FROM coordinator_original_generation WHERE job_id=?").get(input.job_id) as {request_sha256:string}|undefined;
+      if(row?.request_sha256!==canonicalHash({model:TTS_MODEL,payload:ttsPayload(script)}))throw Error("ORIGINAL_GENERATION_GRANT_MISMATCH");
+    }
+    const manifest=JSON.parse(readFileSync(artifactPath(artifactRoot,plan.manifestSha256).path,"utf8"));
+    if(manifest.scope!=="private"||manifest.ownerId!==target.uid||manifest.materialId!==materialId||manifest.releaseId!==input.release_id||manifest.title!==plan.job.title)throw Error("CONTENT_PUBLICATION_MANIFEST_IDENTITY_MISMATCH");
+    return preparePrivateContentCanary(db,input.job_id,target,native.manifestSha256,{releaseId:input.release_id,manifestSha256:input.manifest_sha256,category:input.category,reviewEvidence:input.review_evidence});
+  }
   const server=createServer(async(req,res)=>{
     const requestId=randomUUID(),method=req.method??"GET",url=new URL(req.url??"/","http://coordinator.local"),path=url.pathname;
     try{
@@ -284,13 +318,14 @@ export function createCoordinatorServer(options:CoordinatorServerOptions):Server
         if(method==="GET"&&path===`${API}/publisher/readiness`){
           const target=options.publisherTarget;
           if(!target||!options.publisherBaseUrl)return fail(res,503,"COORDINATOR_PUBLISHER_NOT_CONFIGURED",requestId);
-          return send(res,200,{status:"ready",schema_version:4,maintenance_protocol:MAINTENANCE_PROTOCOL,content_projection_protocol:1,content_projection_required:options.publisherProjectionRequired===true,...(options.unifiedContentCanaryMaterialId?{unified_content_canary_protocol:1}:{}),target:{project:target.project,bucket:target.bucket,uid:target.uid}});
+          return send(res,200,{status:"ready",schema_version:4,maintenance_protocol:MAINTENANCE_PROTOCOL,content_projection_protocol:1,content_projection_required:options.publisherProjectionRequired===true,...(options.unifiedContentCanaryMaterialId?{unified_content_canary_protocol:1}:{}),...(options.originalProductionWorkerId&&options.originalGenerationEnabled&&options.publisherProjectionRequired?{original_production_protocol:1}:{}),target:{project:target.project,bucket:target.bucket,uid:target.uid}});
         }
         if(method==="POST"&&path===`${API}/publisher/claim`){
-          const input=parsed(z.object({owner:idSchema,content_projection_protocol:z.literal(1).optional(),unified_content_canary_protocol:z.literal(1).optional()}).strict(),await jsonBody(req));
+          const input=parsed(z.object({owner:idSchema,content_projection_protocol:z.literal(1).optional(),unified_content_canary_protocol:z.literal(1).optional(),original_production_protocol:z.literal(1).optional()}).strict(),await jsonBody(req));
+          if((input.original_production_protocol===1)!==Boolean(options.originalProductionWorkerId&&options.originalGenerationEnabled&&options.publisherProjectionRequired))return fail(res,409,"ORIGINAL_PRODUCTION_PROTOCOL_MISMATCH",requestId);
           if((input.content_projection_protocol===1)!==(options.publisherProjectionRequired===true))return fail(res,409,"COORDINATOR_PUBLISHER_PROJECTION_PROTOCOL_MISMATCH",requestId);
           if((input.unified_content_canary_protocol===1)!==Boolean(options.unifiedContentCanaryMaterialId))return fail(res,409,"CONTENT_PUBLICATION_CANARY_PROTOCOL_MISMATCH",requestId);
-          const row=claimPublication(db,input.owner,Date.now(),120_000,options.publisherProjectionCanaryMaterialId,options.unifiedContentCanaryMaterialId)
+          const row=claimPublication(db,input.owner,Date.now(),120_000,options.publisherProjectionCanaryMaterialId,options.unifiedContentCanaryMaterialId,options.publisherProjectionRequired&&options.originalGenerationEnabled?options.originalProductionWorkerId:undefined)
             ??(options.publisherProjectionRequired&&options.unifiedContentCanaryMaterialId
               ?claimPublication(db,input.owner,Date.now(),120_000,options.publisherProjectionCanaryMaterialId)
               :null);
@@ -340,7 +375,7 @@ export function createCoordinatorServer(options:CoordinatorServerOptions):Server
             if(result.owner_uid!==expected.target.uid||result.material_id!==expected.target.material_id||hashCanonical(result.content_ref)!==hashCanonical(ref)||!HASH.test(readback.catalog_projection??"")||!HASH.test(readback.category??"")||!HASH.test(readback.learning_content??""))throw Error("CONTENT_PUBLICATION_READBACK_INVALID");
           }
           const unifiedPrivateCanary="content_identity" in expected.job&&
-            options.unifiedContentCanaryMaterialId===expected.target.material_id;
+            options.unifiedContentCanaryMaterialId===expected.target.material_id&&!("original_production" in expected.job);
           if(options.publisherProjectionRequired&&!unifiedPrivateCanary){
             const live=readContentPublicationClaim(db,publicationId,input.owner,expected.target),projected=receipt.content_projection;
             if(result.owner_uid!==expected.target.uid||result.material_id!==expected.target.material_id||!HASH.test(readback.learning_content??"")||!projected||
@@ -372,34 +407,7 @@ export function createCoordinatorServer(options:CoordinatorServerOptions):Server
           const cfg=options.publisherTarget,materialId=options.unifiedContentCanaryMaterialId,native=options.museNativeValidator;
           if(!cfg||!materialId||!native)return fail(res,409,"CONTENT_PUBLICATION_CANARY_DISABLED",requestId);
           const input=parsed(z.object({job_id:idSchema,material_id:z.literal(materialId),release_id:z.string().regex(/^release_[a-f0-9]{64}$/),manifest_sha256:z.string().regex(/^[a-f0-9]{64}$/),category:z.string().trim().min(1).max(80),review_evidence:z.string().trim().min(12).max(2000)}).strict(),await jsonBody(req));
-          const target={project:cfg.project,bucket:cfg.bucket,uid:cfg.uid,material_id:materialId};
-          const plan=inspectPrivateContentPublication(db,input.job_id,target,native.manifestSha256);
-          if(plan.ref.releaseId!==input.release_id||plan.manifestSha256!==input.manifest_sha256)throw Error("CONTENT_PUBLICATION_APPROVAL_MISMATCH");
-          for(const hash of [plan.hashes.media,plan.hashes.subtitle,plan.hashes.learning_content,plan.manifestSha256,plan.job.checkpoint.content_occurrence_index_sha256])await verifyStoredArtifact(artifactPath(artifactRoot,String(hash)).path,String(hash),maxArtifactBytes);
-          const readEvidence=async(sha:unknown)=>{
-            if(typeof sha!=="string"||!HASH.test(sha))throw Error("CONTENT_PUBLICATION_EVIDENCE_HASH_INVALID");
-            const path=artifactPath(artifactRoot,sha).path;
-            await verifyStoredArtifact(path,sha,256*1024);
-            return JSON.parse(readFileSync(path,"utf8"));
-          };
-          const cp=plan.job.checkpoint;
-          if(plan.identity.productionType==="authentic"){
-            const source=contentSources.get(plan.identity.sourceId);
-            if(!source)throw Error("CONTENT_SOURCE_NOT_ADMITTED");
-            const candidate=validateAuthenticCandidate({...source,discovery:"evergreen"},plan.identity,cp.source_candidate);
-            const meta=plan.refs.find(r=>r.stage==="DISCOVERY"&&r.artifact_type==="source_metadata");
-            const metadata=await readEvidence(meta?.sha256);
-            if(hashCanonical(metadata.candidate)!==hashCanonical(candidate)||metadata.termsUrl!==source.termsUrl||metadata.attribution!==source.attribution)throw Error("CONTENT_PUBLICATION_SOURCE_METADATA_INVALID");
-          }else{
-            const topic=topicSchema.parse(await readEvidence(cp.topic_sha256)),facts=topicSchema.parse(await readEvidence(cp.fact_sha256));
-            if(topic.topicId!==plan.identity.topicId||facts.topicId!==plan.identity.topicId)throw Error("ORIGINAL_TOPIC_MISMATCH");
-            const script=verifyScript(facts,await readEvidence(cp.script_sha256),String(cp.fact_sha256),plan.identity.languageLevel);
-            const row=db.prepare("SELECT request_sha256 FROM coordinator_original_generation WHERE job_id=?").get(input.job_id) as {request_sha256:string}|undefined;
-            if(row?.request_sha256!==canonicalHash({model:TTS_MODEL,payload:ttsPayload(script)}))throw Error("ORIGINAL_GENERATION_GRANT_MISMATCH");
-          }
-          const manifest=JSON.parse(readFileSync(artifactPath(artifactRoot,plan.manifestSha256).path,"utf8"));
-          if(manifest.scope!=="private"||manifest.ownerId!==target.uid||manifest.materialId!==materialId||manifest.releaseId!==input.release_id||manifest.title!==plan.job.title)throw Error("CONTENT_PUBLICATION_MANIFEST_IDENTITY_MISMATCH");
-          return send(res,202,preparePrivateContentCanary(db,input.job_id,target,native.manifestSha256,{releaseId:input.release_id,manifestSha256:input.manifest_sha256,category:input.category,reviewEvidence:input.review_evidence}));
+          return send(res,202,await prepareReviewedContent(input));
         }
         if(method==="GET"&&path===`${API}/admin/youtube-admission`)return send(res,200,{entries:listYoutubeAdmission(db)});
         if(method==="PUT"&&path===`${API}/admin/youtube-admission`)return send(res,200,updateYoutubeAdmission(db,parsed(youtubeAdmissionSchema,await jsonBody(req))));
@@ -512,10 +520,44 @@ export function createCoordinatorServer(options:CoordinatorServerOptions):Server
       }
       const scopedOriginal=Boolean(options.publisherTarget);
       const assignment=scopedOriginal?originalCanaryAssignment(db,options.unifiedContentCanaryMaterialId,worker.worker_id):null;
+      if(method==="POST"&&path===`${API}/workflows/original-content-v1/requests`){
+        const input=parsed(z.object({request_id:idSchema,title:z.string().trim().min(1).max(80).default("The water cycle"),level:z.enum(["A1","A2"]).default("A1")}).strict(),await jsonBody(req));
+        const result=requestOriginalProduction(db,worker.worker_id,input.request_id,{title:input.title,level:input.level},{
+          enabled:options.originalGenerationEnabled===true&&options.publisherProjectionRequired===true&&!!options.publisherTarget&&!!options.publisherToken&&!!options.publisherBaseUrl&&!!options.museNativeValidator&&!!options.unifiedContentCanaryMaterialId,
+          ...(options.originalProductionWorkerId?{workerId:options.originalProductionWorkerId}:{}),
+          ...(options.publisherTarget?{ownerId:options.publisherTarget.uid}:{})});
+        return send(res,200,{request_id:input.request_id,created:result.created,job_id:result.job.job_id,stage:result.job.stage,status:result.job.status});
+      }
+      const originalStatus=path.match(new RegExp(`^${API}/workflows/original-content-v1/requests/([^/]+)$`));
+      if(method==="GET"&&originalStatus)
+        return send(res,200,originalRequestStatus(db,worker.worker_id,decodeURIComponent(originalStatus[1]!)));
+      if(method==="GET"&&path===`${API}/workflows/original-content-v1/assigned`){
+        if(worker.worker_id!==options.originalProductionWorkerId)return fail(res,403,"ORIGINAL_PRODUCTION_WORKER_REQUIRED",requestId);
+        const jobs=db.prepare(`SELECT j.job_id,j.job_key,j.title,j.stage,j.status FROM coordinator_original_production p
+          JOIN coordinator_jobs j USING(job_id) WHERE p.worker_id=? AND j.status IN ('PENDING','RETRYABLE')
+          ORDER BY p.created_at_ms LIMIT 20`).all(worker.worker_id);
+        return send(res,200,{jobs});
+      }
+      const productionPrepare=path.match(new RegExp(`^${API}/jobs/([^/]+)/original-production/prepare$`));
+      if(method==="POST"&&productionPrepare){
+        const jobId=decodeURIComponent(productionPrepare[1]!);
+        const row=db.prepare("SELECT material_id,release_id FROM coordinator_original_production WHERE job_id=? AND worker_id=?")
+          .get(jobId,worker.worker_id) as {material_id:string;release_id:string}|undefined;
+        if(!row||worker.worker_id!==options.originalProductionWorkerId||!options.originalGenerationEnabled||
+          !options.publisherProjectionRequired||!originalProductionPublication(db,jobId,row.material_id,options.originalProductionWorkerId))
+          return fail(res,403,"ORIGINAL_PRODUCTION_PUBLICATION_FORBIDDEN",requestId);
+        const input=parsed(z.object({category:z.string().trim().min(1).max(80),review_evidence:z.string().trim().min(12).max(2000)}).strict(),await jsonBody(req));
+        const job=getJob(db,jobId);
+        if(!job||typeof job.checkpoint.content_publication_manifest_sha256!=="string")throw Error("CONTENT_PUBLICATION_APPROVAL_MISMATCH");
+        return send(res,202,await prepareReviewedContent({job_id:jobId,material_id:row.material_id,release_id:row.release_id,
+          manifest_sha256:job.checkpoint.content_publication_manifest_sha256,...input}));
+      }
       const originalJobRoute=path.match(new RegExp(`^${API}/jobs/([^/]+)(?:/.*)?$`));
       if(scopedOriginal&&originalJobRoute){
         const job=getJob(db,decodeURIComponent(originalJobRoute[1]!));
-        if(job?.workflow_id==="original-content-v1"&&assignment?.job_id!==job.job_id)return fail(res,403,"ORIGINAL_CANARY_ASSIGNMENT_REQUIRED",requestId);
+        if(job?.workflow_id==="original-content-v1"&&assignment?.job_id!==job.job_id&&
+          originalProductionAssignment(db,worker.worker_id,job.job_key)?.job_id!==job.job_id)
+          return fail(res,403,"ORIGINAL_CANARY_ASSIGNMENT_REQUIRED",requestId);
       }
       const rawSlot=req.headers["x-bbc-agent-slot"];
       if(rawSlot!==undefined&&(typeof rawSlot!=="string"||!/^\d+$/.test(rawSlot)))throw new Error("COORDINATOR_AGENT_SLOT_INVALID");
@@ -577,7 +619,7 @@ export function createCoordinatorServer(options:CoordinatorServerOptions):Server
         return send(res,200,idempotent(db,`jobs-${hashCanonical([worker.worker_id,workflowId]).slice(0,40)}`,key,input,Date.now(),()=>createJobs(db,workflowId,jobs,Date.now(),sweep,true,input.discovery_date_range,worker.worker_id,contentSources)));
       }
       const claim=path.match(new RegExp(`^${API}/workflows/([^/]+)/jobs/claim$`));
-      if(method==="POST"&&claim){const workflowId=decodeURIComponent(claim[1]!);const input=parsed(z.object({lease_ms:z.number().int().min(30_000).max(3_600_000).optional(),job_key:jobKeySchema.optional(),source_channel_id:z.string().regex(/^UC[A-Za-z0-9_-]{22}$/).optional(),agent_slot:z.number().int().min(1).max(5).optional(),today_only:z.literal(true).optional(),allowed_stages:z.array(idSchema).min(1).max(12).optional(),publisher_only:z.literal(true).optional(),v3_only:z.literal(true).optional(),semantic_only:z.literal(true).optional(),source_admission_protocol:z.literal(1).optional()}),await jsonBody(req));if(scopedOriginal&&workflowId==="original-content-v1"&&(!assignment||input.job_key!==assignment.job_key))return fail(res,403,"ORIGINAL_CANARY_EXACT_JOB_REQUIRED",requestId);if(rawSlot!==undefined&&input.agent_slot!==undefined&&input.agent_slot!==agentSlot)throw new Error("COORDINATOR_AGENT_SLOT_CONFLICT");const key=req.headers["idempotency-key"];if(typeof key!=="string")throw new Error("COORDINATOR_IDEMPOTENCY_KEY_REQUIRED");const result=idempotent(db,`claim-${hashCanonical([worker.worker_id,workflowId]).slice(0,40)}`,key,input,Date.now(),()=>({job:claimNextJob(db,worker.worker_id,workflowId,input.lease_ms,Date.now(),input.job_key,input.agent_slot??agentSlot,undefined,input.source_channel_id,input.today_only===true,input.allowed_stages,input.publisher_only===true,input.v3_only===true,input.semantic_only===true,input.source_admission_protocol===1)}));if(result.job){assertWorkerLease(db,result.job.job_id,worker.worker_id,result.job.fencing_token);assertBbcAgentSlot(db,result.job.job_id,worker.worker_id,result.job.fencing_token,input.agent_slot??agentSlot);}return send(res,200,{job:result.job?{...getJob(db,result.job.job_id),agent_slot:result.job.agent_slot}:null});}
+      if(method==="POST"&&claim){const workflowId=decodeURIComponent(claim[1]!);const input=parsed(z.object({lease_ms:z.number().int().min(30_000).max(3_600_000).optional(),job_key:jobKeySchema.optional(),source_channel_id:z.string().regex(/^UC[A-Za-z0-9_-]{22}$/).optional(),agent_slot:z.number().int().min(1).max(5).optional(),today_only:z.literal(true).optional(),allowed_stages:z.array(idSchema).min(1).max(12).optional(),publisher_only:z.literal(true).optional(),v3_only:z.literal(true).optional(),semantic_only:z.literal(true).optional(),source_admission_protocol:z.literal(1).optional()}),await jsonBody(req));if(scopedOriginal&&workflowId==="original-content-v1"&&(!input.job_key||(input.job_key!==assignment?.job_key&&!originalProductionAssignment(db,worker.worker_id,input.job_key))))return fail(res,403,"ORIGINAL_CANARY_EXACT_JOB_REQUIRED",requestId);if(rawSlot!==undefined&&input.agent_slot!==undefined&&input.agent_slot!==agentSlot)throw new Error("COORDINATOR_AGENT_SLOT_CONFLICT");const key=req.headers["idempotency-key"];if(typeof key!=="string")throw new Error("COORDINATOR_IDEMPOTENCY_KEY_REQUIRED");const result=idempotent(db,`claim-${hashCanonical([worker.worker_id,workflowId]).slice(0,40)}`,key,input,Date.now(),()=>({job:claimNextJob(db,worker.worker_id,workflowId,input.lease_ms,Date.now(),input.job_key,input.agent_slot??agentSlot,undefined,input.source_channel_id,input.today_only===true,input.allowed_stages,input.publisher_only===true,input.v3_only===true,input.semantic_only===true,input.source_admission_protocol===1)}));if(result.job){assertWorkerLease(db,result.job.job_id,worker.worker_id,result.job.fencing_token);assertBbcAgentSlot(db,result.job.job_id,worker.worker_id,result.job.fencing_token,input.agent_slot??agentSlot);}return send(res,200,{job:result.job?{...getJob(db,result.job.job_id),agent_slot:result.job.agent_slot}:null});}
       const recoveryClaim=path.match(new RegExp(`^${API}/jobs/([^/]+)/recovery-claim$`));
       if(method==="POST"&&recoveryClaim){
         const jobId=decodeURIComponent(recoveryClaim[1]!);

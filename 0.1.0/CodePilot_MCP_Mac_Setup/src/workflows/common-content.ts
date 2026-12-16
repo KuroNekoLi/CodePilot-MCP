@@ -83,10 +83,11 @@ export function selectAlignment(raw:unknown,mediaSha256:string,summarySha256:str
  if(segments.some((v,i)=>v.end_ms<=v.start_ms||v.end_ms>summary.duration_ms+100||i>0&&v.start_ms<segments[i-1]!.end_ms))throw Error("CONTENT_ASR_OVERLAP_REVIEW_REQUIRED");
  return {schema:"content-alignment-v1",mediaSha256,summarySha256,durationMs:summary.duration_ms,segments};
 }
-export async function recordCommonAlignment(config:RemoteConfig,id:string,fence:number,review:unknown,options:{windows?:readonly Buffer[];indices?:number[];omissionReason?:string}={}){
+export async function recordCommonAlignment(config:RemoteConfig,id:string,fence:number,review:unknown,options:{windows?:readonly Buffer[];indices?:number[];omissionReason?:string;verifySummary?:(summary:unknown)=>void}={}){
  const {cp,identity,hashes}=await current(config,id,fence,"ALIGNMENT"),approved=reviewSchema.parse(review);
  return workspace(async dir=>{
   const data=identity.identity.productionType==="authentic"?await bytes(config,id,fence,cp.transcript_sha256):(await collectSummary(config,id,fence,hashes.media,dir,options.windows)).data;
+  options.verifySummary?.(JSON.parse(data.toString("utf8")));
   const summary=await put(config,id,fence,dir,"alignment-evidence.json","asr_summary",data,hashes.media);
   const aligned=selectAlignment(JSON.parse(data.toString("utf8")),hashes.media,summary,options.indices,options.omissionReason);
   const alignedHash=await put(config,id,fence,dir,"alignment.json","aligned_transcript",Buffer.from(JSON.stringify(aligned)),hashes.media);
