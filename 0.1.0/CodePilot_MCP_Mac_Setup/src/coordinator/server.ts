@@ -24,13 +24,14 @@ import {
   registerArtifact, registerWorkflow, releaseLease, renewLease, reportCheckpoint,
   canUpdateWorkerCapabilities, getBbcWorkerToolCapabilities, hasBbcWorkflowAccess, listJobArtifacts, listJobQualityReceipts, revokeWorker, stats, submitQualityReceipt, updateBbcWorkerToolCapabilities, updateWorkerCapabilities,
   assertPublicationQualityPayload, deriveV3PublicationQualityReceipt, claimPublication, preparePublication, finishPublication, failPublication, renewPublicationOwnership, getCoordinatorMaintenance, setCoordinatorMaintenance, workerCanAccessWorkflow,
-  planOriginalCanary, activateOriginalCanary, originalCanaryAssignment, requestOriginalProduction, originalProductionAssignment, originalProductionPublication, originalRequestStatus, startOriginalGeneration, finishOriginalGeneration, captureOriginalGeneration, originalGenerationStatus, readContentPublicationClaim, inspectPrivateContentPublication, preparePrivateContentCanary, revalidatePrivateContentCanary, type CoordinatorStatus, type StageDefinition, type PublicationRow,
+  planOriginalCanary, activateOriginalCanary, originalCanaryAssignment, requestOriginalProduction, originalProductionAssignment, originalProductionPublication, originalRequestStatus, startOriginalText, startOriginalGeneration, finishOriginalGeneration, captureOriginalGeneration, originalGenerationStatus, readContentPublicationClaim, inspectPrivateContentPublication, preparePrivateContentCanary, revalidatePrivateContentCanary, type CoordinatorStatus, type StageDefinition, type PublicationRow,
 } from "./store.js";
 import type { BbcFirebaseTarget } from "../publisher/contract.js";
 import { BBC_PUBLICATION_MAX_MEDIA, BBC_PUBLICATION_MAX_SMALL, BBC_PUBLICATION_MAX_TITLE_LENGTH } from "../workflows/bbc-publication-limits.js";
 
 export type CoordinatorServerOptions = { authenticSources?:unknown; originalGenerationEnabled?:boolean; unifiedContentCanaryMaterialId?:string; publisherProjectionRequired?:boolean; publisherProjectionCanaryMaterialId?:string; museNativeValidator?:NativeValidatorConfig; databasePath: string; artifactDirectory: string; adminToken: string; migrationToken?:string; dashboardToken?: string; maxArtifactBytes?: number; maxArtifactStorageBytes?: number; maxConcurrentUploads?: number; publisherTarget?:BbcFirebaseTarget; publisherToken?:string; publisherBaseUrl?:string;
   originalProductionWorkerId?:string;
+  originalTextReserveCents?:number;
   /** @deprecated Accepted for legacy fixture compatibility only; no embedded Publisher is started. */
   firebasePublisher?:{target:BbcFirebaseTarget;credentialProvider:()=>Promise<string>|string;publisherId:string;catalogProtocol?:2|3}; publisherTestHooks?:unknown };
 const API = "/api/v1";
@@ -521,9 +522,9 @@ export function createCoordinatorServer(options:CoordinatorServerOptions):Server
       const scopedOriginal=Boolean(options.publisherTarget);
       const assignment=scopedOriginal?originalCanaryAssignment(db,options.unifiedContentCanaryMaterialId,worker.worker_id):null;
       if(method==="POST"&&path===`${API}/workflows/original-content-v1/requests`){
-        const input=parsed(z.object({request_id:idSchema,title:z.string().trim().min(1).max(80).default("The water cycle"),level:z.enum(["A1","A2"]).default("A1")}).strict(),await jsonBody(req));
+        const input=parsed(z.object({request_id:idSchema,title:z.string().trim().min(1).max(80),level:z.enum(["A1","A2"]).default("A1")}).strict(),await jsonBody(req));
         const result=requestOriginalProduction(db,worker.worker_id,input.request_id,{title:input.title,level:input.level},{
-          enabled:options.originalGenerationEnabled===true&&options.publisherProjectionRequired===true&&!!options.publisherTarget&&!!options.publisherToken&&!!options.publisherBaseUrl&&!!options.museNativeValidator&&!!options.unifiedContentCanaryMaterialId,
+          enabled:Number.isSafeInteger(options.originalTextReserveCents)&&Number(options.originalTextReserveCents)>0&&options.originalGenerationEnabled===true&&options.publisherProjectionRequired===true&&!!options.publisherTarget&&!!options.publisherToken&&!!options.publisherBaseUrl&&!!options.museNativeValidator&&!!options.unifiedContentCanaryMaterialId,
           ...(options.originalProductionWorkerId?{workerId:options.originalProductionWorkerId}:{}),
           ...(options.publisherTarget?{ownerId:options.publisherTarget.uid}:{})});
         return send(res,200,{request_id:input.request_id,created:result.created,job_id:result.job.job_id,stage:result.job.stage,status:result.job.status});
@@ -659,6 +660,13 @@ export function createCoordinatorServer(options:CoordinatorServerOptions):Server
       if(jobMatch){const jobId=decodeURIComponent(jobMatch[1]!),action=jobMatch[2]??"";if(method==="GET"&&!action){const fencingToken=Number(req.headers["x-fencing-token"]);if(!Number.isSafeInteger(fencingToken)||fencingToken<1)throw new Error("COORDINATOR_FENCING_TOKEN_REQUIRED");assertRequestLease(jobId,fencingToken);const job=getJob(db,jobId);if(!job)return fail(res,404,"COORDINATOR_JOB_NOT_FOUND",requestId);const recovery=db.prepare("SELECT original_status FROM coordinator_bbc_recovery_leases WHERE job_id=? AND fencing_token=?").get(jobId,fencingToken) as {original_status:string}|undefined;return send(res,200,{job:{...job,recovery_status:recovery?.original_status??null},publication_limits:{artifact_bytes:maxArtifactBytes,media_bytes:BBC_PUBLICATION_MAX_MEDIA,small_bytes:BBC_PUBLICATION_MAX_SMALL,title_chars:BBC_PUBLICATION_MAX_TITLE_LENGTH,publisher_configured:!!options.publisherTarget&&!!options.publisherToken&&!!options.publisherBaseUrl}});}
         if(method==="GET"&&action==="artifacts"){const fencingToken=Number(req.headers["x-fencing-token"]);assertRequestLease(jobId,fencingToken);const artifacts=listJobArtifacts(db,jobId) as Array<Record<string,any>>;const job=getJob(db,jobId)!;return send(res,200,{artifacts,manifest_hash:coordinatorPublicationManifestHash(job,artifacts)});}
         if(method==="GET"&&action==="quality-receipts"){const fencingToken=Number(req.headers["x-fencing-token"]);assertRequestLease(jobId,fencingToken);return send(res,200,{receipts:listJobQualityReceipts(db,jobId)});}
+        if(method==="POST"&&action==="original-text/start"){
+          if(!options.originalGenerationEnabled||worker.worker_id!==options.originalProductionWorkerId||!worker.capabilities.includes("content.discover"))
+            return fail(res,403,"ORIGINAL_TEXT_FORBIDDEN",requestId);
+          const input=parsed(leaseSchema.strict(),await jsonBody(req));
+          assertRequestLease(jobId,input.fencing_token);
+          return send(res,201,startOriginalText(db,jobId,{worker_id:worker.worker_id,fencing_token:input.fencing_token},options.originalTextReserveCents??0));
+        }
         if(method==="POST"&&action==="original-generation/start"){
           if(!options.originalGenerationEnabled)return fail(res,503,"ORIGINAL_GENERATION_DISABLED",requestId);
           if(!worker.capabilities.includes("content.audio.generate"))return fail(res,403,"ORIGINAL_GENERATION_FORBIDDEN",requestId);

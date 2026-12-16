@@ -65,11 +65,11 @@ async function saveJson(config:RemoteConfig,id:string,fence:number,role:string,v
 async function receipt(config:RemoteConfig,id:string,fence:number,role:string,digest:string,payload:Record<string,unknown>,version:string){
  return submitReceiptRemote(config,id,fence,{receiptType:role,receiptSha256:canonicalHash(payload),dependencyHash:digest,validatorVersion:version,payload});
 }
-export async function recordOriginalTopic(config:RemoteConfig,id:string,fence:number,input:unknown){
+export async function recordOriginalTopic(config:RemoteConfig,id:string,fence:number,input:unknown,draft?:unknown){
  const {identity}=await jobFor(config,id,fence,"TOPIC_DISCOVERY"),topic=topicSchema.parse(input);
  if(topic.topicId!==identity.topicId)throw Error("ORIGINAL_TOPIC_MISMATCH");
  const digest=await saveJson(config,id,fence,"source_metadata",topic);
- return checkpointRemote(config,id,fence,{stage:"TOPIC_DISCOVERY",status:"PENDING",patch:{topic_sha256:digest}});
+ return checkpointRemote(config,id,fence,{stage:"TOPIC_DISCOVERY",status:"PENDING",patch:{topic_sha256:digest,...(draft===undefined?{}:{original_draft:draft})}});
 }
 export async function recordReviewedFacts(config:RemoteConfig,id:string,fence:number,input:unknown,review:unknown){
  const {cp,identity}=await jobFor(config,id,fence,"FACT_VERIFICATION");

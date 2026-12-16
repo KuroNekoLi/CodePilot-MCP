@@ -1,4 +1,4 @@
-import { originalCatalog } from "./original-catalog.js";
+import { resolveOriginalDraft } from "./original-catalog.js";
 import { getSession, type Principal } from "./maintenance.js";
 import { ADMIN, activeSession, assertAdmission, beginMaintenance, drainCounts, effectiveSession, globalMaintenanceProjection, initializeMaintenance, transitionMaintenance } from "./maintenance.js";
 import { isYoutubeDiscoveryInRange, resolveYoutubeDateRange, youtubeDateBounds, type YoutubeDateRange, isRecentBbcDiscovery, youtubeDiscoveryPolicy, YOUTUBE_CHANNELS } from "./bbc-retention.js";
@@ -8,7 +8,7 @@ import { JOB_KEY_PATTERN, bbcVideoId } from "./job-key.js";
 import { CONTENT_WORKFLOWS, contentIdentity, contentWorkflowDefinition, isContentWorkflow } from "./content-core.js";
 import { validateAuthenticCandidate, type AuthenticSource } from "./content-source.js";
 import { generationRequestSchema, generationResultSchema,generationCaptureSchema } from "./original-content-contract.js";
-import { initOriginalBudget,reserveOriginalBudget,settleOriginalBudget,originalBudgetStatus } from "./original-budget.js";
+import { initOriginalBudget,reserveOriginalBudget,settleOriginalBudget,originalBudgetStatus,reserveOriginalTextBudget } from "./original-budget.js";
 import {initDiscoveryRegistry} from "./discovery-registry.js";
 import {initYoutubeAdmission,productionYoutubeChannels,youtubeCandidateAllowed,reserveYoutubeAdmission,youtubeJobAdmissionAllowed} from "./youtube-admission.js";
 import { migrateBbcJobIdentity } from "./bbc-job-dedup.js";
@@ -946,6 +946,20 @@ export function reportCheckpoint(db: Database.Database, jobId: string, lease: Le
       }
     }
     if(row.workflow_id==="original-content-v1"){
+      if(previous.original_draft!==undefined&&hashCanonical(previous.original_draft)!==hashCanonical(checkpoint.original_draft))
+        throw Error("ORIGINAL_DRAFT_IMMUTABLE");
+      if(checkpoint.original_draft!==undefined&&previous.original_draft===undefined){
+        if(row.stage!=="TOPIC_DISCOVERY"||input.status!=="PENDING"||
+           !db.prepare("SELECT 1 FROM coordinator_original_text_grants WHERE job_id=?").get(jobId))
+          throw Error("ORIGINAL_TEXT_GRANT_REQUIRED");
+        const job=getJob(db,jobId)!;
+        const identity=contentIdentity(checkpoint.content_identity).identity;
+        const draft=resolveOriginalDraft(job.title,identity.languageLevel as "A1"|"A2",checkpoint.original_draft);
+        if(draft.script.factSha256!==checkpoint.topic_sha256)throw Error("ORIGINAL_DRAFT_TOPIC_MISMATCH");
+      }
+      if(row.stage==="TOPIC_DISCOVERY"&&input.status==="PENDING"&&
+         db.prepare("SELECT 1 FROM coordinator_original_production WHERE job_id=?").get(jobId)&&checkpoint.original_draft===undefined)
+        throw Error("ORIGINAL_DRAFT_REQUIRED");
       for(const key of ["topic_sha256","fact_sha256","script_sha256"]){
         if(previous[key]!==undefined&&checkpoint[key]!==previous[key])throw Error("ORIGINAL_EVIDENCE_IMMUTABLE");
       }
@@ -1511,8 +1525,7 @@ export function requestOriginalProduction(db:Database.Database,requester:string,
   const worker=db.prepare("SELECT platform,capabilities_json FROM coordinator_workers WHERE worker_id=? AND revoked_at_ms IS NULL").get(policy.workerId) as {platform:string;capabilities_json:string}|undefined;
   if(!worker||worker.platform!=="linux"||!ORIGINAL_PRODUCTION_CAPABILITIES.every(c=>JSON.parse(worker.capabilities_json).includes(c)))
     throw Error("ORIGINAL_PRODUCTION_WORKER_REQUIRED");
-  originalCatalog(title,input.level);
-    const requestHash=hashCanonical({title,level:input.level});
+  const requestHash=hashCanonical({title,level:input.level});
   const prior=db.prepare("SELECT request_hash,job_id FROM coordinator_original_requests WHERE requester_id=? AND request_id=?").get(requester,requestId) as {request_hash:string;job_id:string}|undefined;
   if(prior){if(prior.request_hash!==requestHash)throw Error("ORIGINAL_REQUEST_CONFLICT");return {job:getJob(db,prior.job_id)!,created:false};}
   if(effectiveSession(db)||activeSession(db,{type:"PUBLISHER",id:"PUBLISHER"}))throw Error("ORIGINAL_PRODUCTION_MAINTENANCE_HOLD");
@@ -1534,6 +1547,18 @@ export function requestOriginalProduction(db:Database.Database,requester:string,
   if(!job)throw Error("ORIGINAL_PRODUCTION_JOB_REQUIRED");
   db.prepare("INSERT INTO coordinator_original_requests VALUES(?,?,?,?,?)").run(requester,requestId,requestHash,job.job_id,now);
   return {job,created:!existing};
+ }).immediate();
+}
+// Only the assigned, live Linux worker may authorize one paid text generation.
+export function startOriginalText(db:Database.Database,jobId:string,lease:Lease,reserveCents:number,now=Date.now()){
+ return db.transaction(()=>{
+   const row=assertLease(db,jobId,lease,now);
+   const job=getJob(db,jobId);
+   if(row.workflow_id!=="original-content-v1"||row.stage!=="TOPIC_DISCOVERY"||!job||
+      originalProductionAssignment(db,lease.worker_id,job.job_key)?.job_id!==jobId)
+     throw Error("ORIGINAL_TEXT_ASSIGNMENT_REQUIRED");
+   if(job.checkpoint.original_draft!==undefined)throw Error("ORIGINAL_TEXT_ALREADY_CAPTURED");
+   return reserveOriginalTextBudget(db,jobId,reserveCents,now);
  }).immediate();
 }
 export function originalProductionAssignment(db:Database.Database,workerId:string,key:string){

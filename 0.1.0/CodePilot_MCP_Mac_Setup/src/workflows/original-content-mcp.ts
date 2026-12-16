@@ -14,14 +14,14 @@ const result=(data:Record<string,unknown>)=>({content:[{type:"text" as const,tex
 
 export function registerOriginalContent(server:McpServer){
   server.registerTool("original_content_request",{
-    description:"Request an original English lesson for the configured owner. The server selects the authorized Linux worker and enforces budget, deduplication and publication gates. Reuse request_id on retries. Omit title for the default topic.",
-    inputSchema:z.strictObject({request_id:requestId.optional(),title:z.string().trim().min(1).max(80).optional(),level:z.enum(["A1","A2"]).default("A1")}),
+    description:"Request an original English lesson for the configured owner. The server selects the authorized Linux worker and enforces budget, deduplication and publication gates. VPS Gemini generates the lesson from the requested topic and CEFR. Choose a topic if the user did not specify one. Reuse request_id on retries.",
+    inputSchema:z.strictObject({request_id:requestId.optional(),title:z.string().trim().min(1).max(80),level:z.enum(["A1","A2"]).default("A1")}),
     annotations:{readOnlyHint:false,idempotentHint:true,destructiveHint:false}
   },async input=>{
     const id=input.request_id??randomUUID();
     try{
       const data=await coordinatorRequest<Record<string,unknown>>(requesterConfig(),"/workflows/original-content-v1/requests",
-        {method:"POST",body:JSON.stringify({request_id:id,...(input.title?{title:input.title}:{}),level:input.level})});
+        {method:"POST",body:JSON.stringify({request_id:id,title:input.title,level:input.level})});
       return result(data);
     }catch(error){
       const code=error instanceof Error&&/^(ORIGINAL_REQUESTER_AUTHORIZATION_REQUIRED|BBC_COORDINATOR_[A-Z0-9_]+)$/.test(error.message)?error.message:"ORIGINAL_REQUEST_RECONCILE_REQUIRED";

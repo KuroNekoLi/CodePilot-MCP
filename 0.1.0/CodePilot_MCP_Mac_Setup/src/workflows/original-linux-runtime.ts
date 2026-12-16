@@ -53,7 +53,9 @@ export async function originalLinuxPreflight(
     await execute(python, ["-c", "import google.auth; google.auth.default()"],
       { env: cleanEnv, timeout: 12000, maxBuffer: 16384 });
     checks.google_adc_discoverable = true;
-  } catch { checks.google_adc_discoverable = false; }
+    await access(resolve("skills/original-content/vertex_text.py"),constants.R_OK);
+    checks.gemini_text_runner = true;
+  } catch { checks.google_adc_discoverable = false; checks.gemini_text_runner = false; }
   try {
     const root = env.BBC_WORKFLOW_ARTIFACT_DIRECTORY;
     if (!root || !isAbsolute(root)) throw Error();

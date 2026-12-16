@@ -24,6 +24,8 @@
     "src/coordinator/original-budget.test.ts",
     "src/coordinator/discovery-registry.test.ts",
     "src/coordinator/youtube-admission.test.ts",
-    "src/workflows/original-content.test.ts"
+    "src/workflows/original-content.test.ts",
+    "src/coordinator/original-production.test.ts",
+    "src/workflows/original-linux-runtime.test.ts"
   ]
 }

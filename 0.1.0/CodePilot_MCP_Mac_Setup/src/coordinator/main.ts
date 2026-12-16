@@ -29,6 +29,7 @@ if((process.env.ELP_PRIVATE_PROJECTION_MODE??"off")!=="off"||(publisherProjectio
 const contentSourceFile=process.env.COORDINATOR_AUTHENTIC_SOURCE_CONFIG_FILE;
 const server=createCoordinatorServer({
   originalGenerationEnabled:process.env.COORDINATOR_ORIGINAL_GENERATION_ENABLED==="true",
+  originalTextReserveCents:Number(process.env.COORDINATOR_ORIGINAL_TEXT_RESERVE_CENTS??0),
   ...(process.env.COORDINATOR_ORIGINAL_PRODUCTION_WORKER_ID?{originalProductionWorkerId:process.env.COORDINATOR_ORIGINAL_PRODUCTION_WORKER_ID}:{}),
   ...(contentSourceFile?{authenticSources:JSON.parse(readFileSync(resolve(contentSourceFile),"utf8"))}:{}),
   publisherProjectionRequired,

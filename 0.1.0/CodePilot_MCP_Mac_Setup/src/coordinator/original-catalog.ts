@@ -1,3 +1,4 @@
+import { z } from "zod";
 import { canonicalHash, sha256, topicSchema, verifyScript } from "./original-content-contract.js";
 type CatalogTurn = [text:string, translation:string, factIds:string[]];
 
@@ -43,4 +44,33 @@ export function originalCatalog(title:string,level:"A1"|"A2") {
   const translations=water[level].map(([,zh])=>zh);
   return {topic,script,translations,review:{approved:true as const,reviewer:"catalog-source-check-v1",
     notes:"Source and fact references checked against the USGS Water Science School article. Script and translations checked against the catalog facts."}};
+}
+
+// Grounded Gemini output; provider self-review is not independent editorial approval.
+const line = z.string().trim().min(1).max(500).refine(s=>!/[\r\n]/.test(s));
+const chinese = line.refine(s=>/\p{Script=Han}/u.test(s));
+export const originalDraftSchema=z.strictObject({
+  category:z.string().trim().min(1).max(80),
+  sources:z.array(z.strictObject({url:z.url(),publisher:line,publishedAt:z.iso.datetime({offset:true}).optional(),retrievedAt:z.iso.datetime({offset:true}).optional(),evidence:z.string().trim().min(1).max(2000)})).min(1).max(8),
+  facts:z.array(z.strictObject({id:line,text:line,sourceUrls:z.array(z.string()).min(1).max(8)})).min(1).max(20),
+  turns:z.array(z.strictObject({speaker:z.enum(["Alex","Maya"]),text:line,factIds:z.array(line).max(20),zhTw:chinese})).min(2).max(40),
+  vocabulary:z.array(z.strictObject({word:z.string().regex(/^[a-z]+(?:-[a-z]+)*$/).max(60),meaning:chinese,explanation:chinese,
+    partOfSpeech:z.enum(["noun","verb","adjective","adverb","pronoun","preposition","conjunction","determiner","interjection"]),
+    exampleEnglish:line,exampleZhTw:chinese})).min(1).max(40),
+  reviewNotes:z.string().trim().min(12).max(2000)
+});
+export type OriginalDraft=z.infer<typeof originalDraftSchema>;
+export function resolveOriginalDraft(title:string,level:"A1"|"A2",input?:unknown){
+  if(input===undefined) throw Error("ORIGINAL_DRAFT_REQUIRED");
+  const draft=originalDraftSchema.parse(input);
+  const topicId="topic-"+canonicalHash(title.trim().replace(/\s+/g," ").toLocaleLowerCase("en-US")).slice(0,32);
+  const topic=topicSchema.parse({topicId,title,sources:draft.sources,facts:draft.facts});
+  const turns=draft.turns.map(({speaker,text,factIds})=>({speaker,text,factIds}));
+  const factSha256=sha256(Buffer.from(JSON.stringify(topic)));
+  const script=verifyScript(topic,{level,title,factSha256,turns},factSha256,level);
+  const words=new Set(turns.flatMap(t=>t.text.toLowerCase().match(/[a-z]+(?:-[a-z]+)*/g)??[]));
+  if(new Set(draft.vocabulary.map(v=>v.word)).size!==draft.vocabulary.length||draft.vocabulary.some(v=>!words.has(v.word)))
+    throw Error("ORIGINAL_VOCABULARY_SOURCE_MISMATCH");
+  return {topic,script,translations:draft.turns.map(t=>t.zhTw),vocabulary:draft.vocabulary,category:draft.category,
+    review:{approved:true as const,reviewer:"gemini-grounded-self-review-v1",notes:draft.reviewNotes}};
 }

@@ -1,4 +1,4 @@
-"""Build a learning sidecar from the reviewed original water-cycle catalog."""
+"""Build a learning sidecar from source-anchored, reviewed vocabulary."""
 import argparse
 import json
 import os
@@ -23,7 +23,10 @@ def main():
     p.add_argument("--srt", required=True, type=Path)
     p.add_argument("--output", required=True, type=Path)
     p.add_argument("--temp", required=True, type=Path)
+    p.add_argument("--vocabulary", type=Path)
+    p.add_argument("--level", choices=["A1", "A2"], default="A1")
     args = p.parse_args()
+    glossary = GLOSSARY if args.vocabulary is None else {v["word"]: (v["meaning"], v["explanation"], v["partOfSpeech"], v["exampleEnglish"], v["exampleZhTw"]) for v in json.loads(args.vocabulary.read_text(encoding="utf-8"))}
     workflow = Path(__file__).resolve().parents[1] / "skills" / "learning-content" / "workflow.py"
     env = dict(os.environ, TMPDIR=str(args.temp), TEMP=str(args.temp), TMP=str(args.temp))
     def run(*params):
@@ -39,7 +42,7 @@ def main():
     for index, chunk_id in enumerate(prepared["chunkIds"]):
         chunk = run("chunk", "--work", work, "--index", index)
         items = []
-        for word, (meaning, explanation, pos, english, zh) in GLOSSARY.items():
+        for word, (meaning, explanation, pos, english, zh) in glossary.items():
             occurrences = []
             for sentence in chunk["coreSentences"]:
                 if "vocabulary" not in sentence["quality"]["eligibleKinds"]:
@@ -50,7 +53,7 @@ def main():
                     prior = sum(1 for m in matches if m.start() < match.start() and m.group() == text)
                     occurrences.append(dict(sentenceId=sentence["sentenceId"], matchedText=text, matchIndex=prior))
             if occurrences:
-                items.append(dict(key=word, displayText=word, cefrEstimate="A1", meaningZhTw=meaning,
+                items.append(dict(key=word, displayText=word, cefrEstimate=args.level, meaningZhTw=meaning,
                     explanationZhTw=explanation, occurrences=occurrences,
                     generatedExamples=[dict(english=english, zhTw=zh)], kind="vocabulary", subtype="word",
                     details=dict(lemma=word, partOfSpeech=pos, sense=meaning, collocations=[], wordFamily=[])))
@@ -64,7 +67,7 @@ def main():
         (first / (chunk_id + ".response.json")).write_text(body, encoding="utf-8")
     assembled = run("assemble", "--work", work)
     (work / "review.json").write_text(json.dumps(dict(reviewedChunks=prepared["chunkIds"],
-        excludedSentenceIds=[], notes=["Reviewed catalog vocabulary, exact source anchors, examples and Traditional Chinese explanations."])), encoding="utf-8")
+        excludedSentenceIds=[], notes=["Gemini or catalog AI self-reviewed vocabulary, exact source anchors, examples and Traditional Chinese explanations."])), encoding="utf-8")
     result = run("finish", "--work", work, "--sha256", assembled["sha256"], "--separate")
     body = Path(result["output"]).read_bytes()
     with args.output.open("xb") as out:
