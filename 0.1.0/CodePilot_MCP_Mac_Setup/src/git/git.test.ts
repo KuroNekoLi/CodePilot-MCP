@@ -220,7 +220,9 @@ test('MCP initialization and git/terminal tool metadata expose the global policy
  const f=await fixture();const client=new Client({name:'commit-policy-host',version:'1'});try{
  const transport=new StdioClientTransport({command:process.execPath,args:[resolve('dist/index.js')],env:{...process.env as Record<string,string>,CODEPILOT_DATA_DIR:process.env.CODEPILOT_DATA_DIR!},stderr:'pipe'});
  await client.connect(transport);
- assert.ok(client.getInstructions()?.includes(COMMIT_MESSAGE_INSTRUCTIONS));
+ const instructions=client.getInstructions()??'';
+ assert.ok(instructions.includes('Full Trust controls CodePilot authorization only'));
+ assert.ok(instructions.includes('report external rejections accurately'));
  const tools=await client.listTools();
  for(const name of ['git_manage','computer_shell']) assert.ok(tools.tools.find(t=>t.name===name)?.description?.includes(COMMIT_MESSAGE_INSTRUCTIONS));
  }finally{await client.close();await f.close();}

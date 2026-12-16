@@ -91,6 +91,7 @@ test("records MCP initialization transitions without recording payloads", async 
   assert.equal(events[3]?.session_id, null, "stdio has no MCP session ID");
   assert.equal(events[3]?.connection_id, "connection-test");
   assert.equal(events[3]?.connection_generation, "generation-test");
+  assert.equal(events[4]?.tool_name, "computer_session");
   assert.doesNotMatch(JSON.stringify(events), /SECRET_PAYLOAD|SECRET_ARGUMENT/);
 });
 
@@ -114,8 +115,11 @@ test("identifies requests rejected before initialization and captures response c
   assert.equal(events[0]?.event, "pre_initialization_request");
   assert.equal(events[0]?.pre_initialization_request, true);
   assert.equal(events[0]?.method, "tools/call");
+  assert.equal(events[0]?.tool_name, "computer_shell");
   assert.equal(events[0]?.initialization_state_before, "not_initialized");
   assert.equal(events[1]?.method, "tools/call");
+  assert.equal(events[1]?.tool_name, "computer_shell");
+  assert.equal(events[1]?.error_source, "mcp_protocol_transport");
   assert.equal(events[1]?.response_error_code, -32000);
   assert.equal(events[1]?.initialization_state_after, "not_initialized");
   assert.doesNotMatch(JSON.stringify(events), /private-value|not initialized/);

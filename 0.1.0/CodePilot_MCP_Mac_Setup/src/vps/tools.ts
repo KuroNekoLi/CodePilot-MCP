@@ -5,6 +5,7 @@ import { z } from "zod";
 import { centralTrust, currentTrustSignal } from "../trust/manager.js";
 import { getApprovedProject } from "../workspace/registry.js";
 import { connectVps, coordinatorStatus } from "./ssh.js";
+import { classifyErrorSource } from "../error-attribution.js";
 
 const hostname = /^[a-z0-9_][a-z0-9_.-]*$/i;
 
@@ -18,7 +19,8 @@ export function registerVpsTool(server: McpServer) {
   });
   server.registerTool("vps_connect", {
     title: "Connect to a VPS using native OpenSSH",
-    description: "Use existing authorized OpenSSH identities on Windows or macOS with strict host verification. On macOS only, owner-confirmed native setup can enroll a key; on Windows missing host trust or authentication requires local owner setup. Never pass the password to the tool or chat. Use the returned target and optional identity_file with computer_shell for later SSH commands. Requires Full Trust for native Terminal commands.",
+    description: "Verify existing authorized OpenSSH identities on Windows or macOS with strict host verification; on macOS only, owner-confirmed native setup can enroll a key. Requires Full Trust for native Terminal commands. Never pass passwords to the tool or chat. Use the returned target and optional identity_file with computer_shell.",
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
     inputSchema: targetSchema,
   }, async ({ project_id, identity_file, ...target }, context) => {
     const project = await getApprovedProject(project_id);
@@ -34,7 +36,7 @@ export function registerVpsTool(server: McpServer) {
       const code = error instanceof Error && /^VPS_SSH_[A-Z_]+$/.test(error.message)
         ? error.message
         : "VPS_SSH_LOCAL_SETUP_FAILED";
-      const payload = { ok: false, error: { code } };
+      const payload = { ok: false, error: { code, ...classifyErrorSource(code, { domain: "vps" }) } };
       return { content: [{ type: "text", text: JSON.stringify(payload) }], structuredContent: payload, isError: true };
     }
   });
@@ -54,7 +56,7 @@ export function registerVpsTool(server: McpServer) {
     }catch(error){
       signal.throwIfAborted();
       const code=error instanceof Error&&/^VPS_SSH_[A-Z_]+$/.test(error.message)?error.message:"VPS_SSH_STATUS_UNAVAILABLE";
-      const payload={ok:false,error:{code}};
+      const payload={ok:false,error:{code,...classifyErrorSource(code,{domain:"vps"})}};
       return {content:[{type:"text",text:JSON.stringify(payload)}],structuredContent:payload,isError:true};
     }
   });

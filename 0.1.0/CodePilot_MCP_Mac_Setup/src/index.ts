@@ -150,6 +150,7 @@ export function createServer(): McpServer {
   });
   server.registerTool("postman_permission",{
     title:"Inspect or revoke persistent Postman permission",
+    annotations:{readOnlyHint:false,destructiveHint:false,idempotentHint:true,openWorldHint:true},
     description:"Read the current project/account always-allow permission or revoke it. Enable only through the approval App's explicit Always allow checkbox. Persistent grants remain scoped to this OS user, project and authenticated Postman account; source/conflict checks still apply.",
     inputSchema:{project_id:z.string(),action:z.enum(["status","revoke"])},
   },async({project_id,action})=>{let adapter:PostmanReadAdapter|undefined;try{adapter=await PostmanReadAdapter.connect(project_id);const account=await adapter.accountScope();if(!account)throw new Error("POSTMAN_ACCOUNT_SCOPE_UNAVAILABLE");if(action==="revoke")await setPostmanPermission(project_id,account,false);const data={project_id,account_id:account,always_allow:await allowsPostman(project_id,account)};return {content:[{type:"text",text:JSON.stringify(data)}],structuredContent:data};}finally{await adapter?.close();}});
@@ -160,27 +161,32 @@ export function createServer(): McpServer {
   registerCodeIntelligenceTools(server);
   server.registerTool("gbp_header_inserters", {
     title:"Inspect exact GBP Service XML header inserter beans",
+    annotations:{readOnlyHint:true,destructiveHint:false,idempotentHint:true,openWorldHint:false},
     description:"After source tracing, read specified XML and Java sources only. Resolves exact named beans and reports YAML property names, header names and conditional SECP provider evidence without exposing values. Unresolved/ambiguous beans stop inference. Annotation candidates still require field-to-header source review.",
     inputSchema:{project_id:z.string(),xml_path:z.string(),java_paths:z.array(z.string()).min(1).max(20)},
   },async({project_id,xml_path,java_paths})=>{const data=await inspectHeaderBindings(project_id,xml_path,java_paths);return {content:[{type:"text",text:JSON.stringify(data)}],structuredContent:data};});
   server.registerTool("gbp_api_analysis", {
     title:"Analyze a GBP component using the persistent API workflow",
+    annotations:{readOnlyHint:true,destructiveHint:false,idempotentHint:true,openWorldHint:false},
     description:"Use for any specified GBP Angular component. Retrieves the shared GBP workflow first, validates persistent source/API/dependency knowledge, and reuses recipes. Set legacy_fullstack for the original fullstack_trace response. Default summaries do not include raw source. Returned unresolved links and dynamic values must be resolved before building Postman requests; never infer authentication from downstream URLs.",
     inputSchema:{project_id:z.string(),component:z.string().min(1).max(4096),force_refresh:z.boolean().default(false),legacy_fullstack:z.boolean().default(false)},
   },async({project_id,component,force_refresh,legacy_fullstack},context)=>{const workflow=await getProjectWorkflow(project_id);if(!workflow.matched)throw new Error("GBP_IDENTITY_NOT_PROVEN");const analysis=legacy_fullstack?await traceFullStack(project_id,component,120):await projectKnowledge(project_id,component,{force_refresh,budget:{signal:context.mcpReq.signal}});const recipes=await lookupRecipes(project_id,{source_path:component}).catch(()=>({recipes:[],truncated:false,cache_unavailable:true}));const data={workflow,analysis,recipes};return {content:[{type:"text",text:JSON.stringify(data)}],structuredContent:data};});
   server.registerTool("get_project_workflow", {
     title: "Discover the project's API to Postman workflow",
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     description: "Call FIRST for GBP Angular component → API → Postman tasks, even in a fresh chat. Returns the versioned, source-grounded GBP workflow, authentication boundaries, YAML resolution rules, approved tool sequence and verification requirements. No chat memory or GBP AGENTS.md is needed.",
     inputSchema: { project_id: z.string(), task: z.literal("api_to_postman") },
   }, async ({project_id}) => { const data=await getProjectWorkflow(project_id);return {content:[{type:"text",text:JSON.stringify(data)}],structuredContent:data}; });
   const targetSchema = z.object({ collection_id:z.string().min(1), collection_uid:z.string().optional(), request_id:z.string().min(1), yaml_property:z.string().min(1), header:z.string().min(1) });
   server.registerTool("workflow_target_bind", {
     title:"Bind a private GBP Postman header target",
+    annotations:{readOnlyHint:false,destructiveHint:false,idempotentHint:true,openWorldHint:false},
     description:"Store only target IDs and YAML property/header names in this OS user's CodePilot data directory, scoped to the approved project. Never modifies GBP or stores credentials. Reuse binding with postman_sync_header private_binding=true.",
     inputSchema:{project_id:z.string(),name:z.string(),target:targetSchema},
   },async({project_id,name,target})=>{await saveTargetBinding(project_id,name,target);const result={ok:true,status:"bound",name};return {content:[{type:"text",text:JSON.stringify(result)}],structuredContent:result};});
   server.registerTool("gbp_postman_readiness", {
     title:"Establish source-backed GBP Postman readiness",
+    annotations:{readOnlyHint:true,destructiveHint:false,idempotentHint:true,openWorldHint:false},
     description:"MANDATORY before creating/updating GBP API requests. Reads component, actual Service XML/header bean definitions, registered frontend interceptors, login sources, frontend runtime JSON, YAML and an explicit reference request. For a newly created empty Collection only, bootstrap_empty_collection=true plus frontend_base_url_property must bind middlewareBaseUrl to that exact property in frontend_config; omit reference_request_id only in this mode. Existing/populated Collections still require a reference. Returns a short-lived analysis_id, required headers and safe pre-request template. Resolves caller Basic variable by local equality against runtime config; workflow v5 independently awaits pm.sendRequest to a verified /authenticate endpoint, uses server-configured shared test credentials or private gbp_boa_username/password from Postman Vault and computes source-proven SHA-1 with Web Crypto. No login request ID or other Collection is needed. Optional boa_login_url or collection boaLoginUrl selects an explicit endpoint; otherwise derives from middlewareBaseUrl. SSO/encryption unresolved or Vault/login errors fail closed. Never copies fixed BOA tokens. Unresolved source/auth inheritance blocks writes. Actual token validity remains unverified until an authorized HTTP test.",
     inputSchema:{project_id:z.string(),component:z.string(),service_xml:z.string(),header_sources:z.array(z.string()).min(1).max(30),interceptors:z.array(z.string()).min(1).max(10),authentication_sources:z.array(z.string()).min(1).max(10),frontend_config:z.string(),boa_login_url:z.string().optional(),method:z.enum(["GET","POST","PUT","PATCH","DELETE"]),url:z.string(),collection_uid:z.string(),reference_request_id:z.string().optional(),bootstrap_empty_collection:z.boolean().optional(),frontend_base_url_property:z.string().optional()},
   },async({project_id,...input})=>{
@@ -232,6 +238,7 @@ export function createServer(): McpServer {
     "hello",
     {
       title: "CodePilot hello",
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
       description: "Check this connected Gateway and its persistent central trust mode. dev_run runs fixed container tests. " + nativeFileWriteInstructions,
       inputSchema: { name: z.string().trim().min(1).max(80).optional() },
     },
@@ -247,6 +254,7 @@ export function createServer(): McpServer {
     "workspace_register",
     {
       title: "Request local project access",
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
       description: "Data-only project registration. Register a root only when the user needs CodePilot project features. A matching Full Trust scope is reused with ui.required=false. Global Full Trust automatically registers any local directory; legacy scoped Full Trust requires local UI for new roots. In Restricted mode, call workspace_approval_show only when ui.required=true. " + nativeFileWriteInstructions,
       inputSchema: { root_path: z.string().min(1).max(4096) },
     },
@@ -277,6 +285,7 @@ export function createServer(): McpServer {
   );
   registerAppTool(server as never, "workspace_approval_decide", {
     title: "Decide local project access",
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
     description: "Apply the human's choice from the CodePilot project access card. This tool is callable only by the app UI, not by the model.",
     inputSchema: { registration_request_id: z.string().uuid(), decision: z.enum(["approve", "deny"]), access_mode: z.enum(["read_only", "read_write"]).optional() },
     _meta: { ui: { visibility: ["app"] } },
@@ -303,6 +312,7 @@ export function createServer(): McpServer {
     "workspace_list",
     {
       title: "List approved projects",
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
       description: "List locally approved projects without exposing absolute roots. For GBP API/Postman tasks call get_project_workflow before analysis or writes.",
       inputSchema: z.object({}),
     },
@@ -314,6 +324,7 @@ export function createServer(): McpServer {
   );
   server.registerTool("workspace_trusted_mode", {
     title: "Manage trusted workspace mode",
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     description: "Compatibility control for the central Restricted workspace routine permission. Full Trust has higher priority: its effective access/trust cannot be disabled by this legacy toggle. Use trust_manage revoke/emergency_stop or the native local UI to change Full Trust. Restricted enable asks for one explicit Chat/Work confirmation; native OS/provider authentication still applies.",
     inputSchema: { project_id: z.string().min(1).max(100), action: z.enum(["status", "enable", "disable"]) },
   }, async ({ project_id, action }, context) => {
@@ -337,6 +348,7 @@ export function createServer(): McpServer {
     "workspace_approve_request",
     {
       title: "Approve or deny a project in Chat",
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
       description: "Show the exact local project root in a Chat/Work confirmation form. Project contents are inaccessible until the human explicitly approves this request.",
       inputSchema: { registration_request_id: z.string().uuid() },
     },
@@ -382,6 +394,7 @@ export function createServer(): McpServer {
     "file_read",
     {
       title: "Read a project file range",
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
       description: "Read up to 150 lines from a file under an approved project root using a root-relative path.",
       inputSchema: {
         project_id: z.string().min(1).max(100),
@@ -407,7 +420,8 @@ export function createServer(): McpServer {
     "code_patch",
     {
       title: "Preview or apply a scoped patch",
-      description: "Preferred for small source edits: data-only single-file exact-text patch with a SHA-256 precondition; never renders an iframe. Source content is reviewed using the actual file path and language. If review rejects a change, stop and diagnose without retrying through another transport. Full Trust or effective workspace routine trust returns previewed, ui.required=false and an apply next_action: apply the exact proposal without showing an approval card. Only when ui.required=true call next_action=change_approval_show and wait for the person's decision. No file changes during preview; scope/hash/freshness checks still apply. " + nativeFileWriteInstructions,
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
+      description: "Preferred for small single-file edits: data-only exact-text patch with SHA-256 precondition; never renders an iframe. If review rejects a change, stop and diagnose without retrying through another transport. When ui.required=false, apply the proposal directly using next_action; only when ui.required=true call change_approval_show and wait for the user. Preview makes no file changes. " + nativeFileWriteInstructions,
       inputSchema: {
         action: z.enum(["preview", "apply"]),
         project_id: z.string().min(1).max(100).optional(),
@@ -474,7 +488,8 @@ export function createServer(): McpServer {
     "code_change_set",
     {
       title: "Preview or apply a multi-file change set",
-      description: "Preferred for creating or replacing source files, including API integrations: data-only tool; never renders an iframe. Create, update, move, or delete up to 50 project files as one hash-checked proposal. Keep provider credentials out of source and tool input. If review rejects a change, stop and diagnose; do not retry through another transport. If ui.required=false, follow the apply next_action without an approval-show tool. Only if ui.required=true call its show next_action and wait for the person. Combine every edit to one file into a single update containing its final content; separate operations must not share a normalized path (including move endpoints). CHANGE_PATH_DUPLICATED reports the path and conflicting 1-based operation numbers; merge those operations and preview again. Preview does not modify files. Under Full Trust, apply the exact proposal without another approval card; otherwise follow the effective central workspace approval policy. Paths, current file hashes and native filesystem boundaries remain enforced. " + nativeFileWriteInstructions,
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
+      description: "Preferred for creating or replacing source files (up to 50 files per hash-checked proposal): data-only tool; never renders an iframe. Keep credentials out of source and tool input; if review rejects a change, stop and diagnose rather than retrying through another transport. When ui.required=false, follow the apply next_action without an approval-show tool; only when ui.required=true call its show next_action and wait. Combine all edits to one normalized path into a single update (CHANGE_PATH_DUPLICATED flags conflicting 1-based operations). Preview does not modify files; Full Trust and workspace bounds still apply. " + nativeFileWriteInstructions,
       inputSchema: {
         action: z.enum(["preview", "apply"]),
         project_id: z.string().min(1).max(100),
@@ -532,6 +547,7 @@ export function createServer(): McpServer {
   );
   registerAppTool(server as never, "code_change_set_decide", {
     title: "Record and apply a reviewed code change",
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
     description: "Internal CodePilot review app action. Records the person's approve/deny decision for the exact pending patch or change set; approval applies it immediately after rechecking freshness and project write access.",
     inputSchema: { proposal_kind: z.enum(["patch", "changes"]), proposal_id: z.string().regex(/^(patch_[a-f0-9]{32}|changes_[a-f0-9]{32})$/), decision: z.enum(["approve", "deny"]) },
     _meta: { ui: { visibility: ["app"] } },
@@ -579,6 +595,7 @@ export function createServer(): McpServer {
     "task_begin",
     {
       title: "Begin a project task",
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
       description: "Persist a task checkpoint for one locally approved project, including its current Git branch and commit.",
       inputSchema: {
         project_id: z.string().min(1).max(100),
@@ -603,6 +620,7 @@ export function createServer(): McpServer {
     "task_update",
     {
       title: "Update task checkpoint",
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
       description: "Persist task progress or a terminal result in its approved project. At substantive closeout, optionally provide structured knowledge_capture to create a historical memory candidate; ordinary review remains mandatory. Omit when no reusable delta, or capture separately.",
       inputSchema: {
         project_id: z.string().min(1).max(100),
@@ -639,6 +657,7 @@ export function createServer(): McpServer {
     "task_resume",
     {
       title: "Resume a project task",
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
       description: "Load a persisted task and recent events, and compare its starting Git revision with the current revision.",
       inputSchema: {
         project_id: z.string().min(1).max(100),
@@ -663,6 +682,7 @@ export function createServer(): McpServer {
     "task_plan_create",
     {
       title: "Create a proposed packet plan",
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
       description: "Persist an explicit dependency graph as a PROPOSED draft. This plans work but does not launch agents or claim files.",
       inputSchema: {
         project_id: z.string().min(1).max(100), goal: z.string().trim().min(1).max(2000), mode: z.enum(["inspect", "implement", "diagnose"]).default("implement"),
@@ -685,7 +705,7 @@ export function createServer(): McpServer {
   );
   server.registerTool(
     "task_plan_get",
-    { title: "Read a task packet plan", description: "Return bounded packet states, dependencies, blocked reasons, next runnable packets, and evidence handles for the approved project.", inputSchema: { project_id: z.string().min(1).max(100), task_id: z.string().regex(/^t_[a-f0-9]{32}$/) } },
+    { title: "Read a task packet plan", annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false }, description: "Return bounded packet states, dependencies, blocked reasons, next runnable packets, and evidence handles for the approved project.", inputSchema: { project_id: z.string().min(1).max(100), task_id: z.string().regex(/^t_[a-f0-9]{32}$/) } },
     async ({ project_id, task_id }) => {
       try { const data = await getTaskPlan(project_id, task_id); return { content: [{ type: "text", text: JSON.stringify({ ok: true, project_id, data }) }], structuredContent: { ok: true, project_id, data } }; }
       catch (error) { const code = error instanceof Error ? error.message : "TASK_PLAN_GET_FAILED"; const result = { ok: false, project_id, error: { code, message: "The task plan is unavailable for this project." } }; return { content: [{ type: "text", text: JSON.stringify(result) }], structuredContent: result, isError: true }; }
@@ -693,7 +713,7 @@ export function createServer(): McpServer {
   );
   server.registerTool(
     "task_packet_review",
-    { title: "Review a packet for reuse readiness", description: "Move a proposed packet into reuse review, mark it READY with vendor evidence, or block it with a reason. No agent is started.", inputSchema: { project_id: z.string().min(1).max(100), packet_id: z.string().regex(/^pk_[a-f0-9]{32}$/), action: z.enum(["reuse_review", "ready", "block"]), vendor_evidence: z.string().trim().min(1).max(4000).optional(), reason: z.string().trim().min(1).max(1000).optional() } },
+    { title: "Review a packet for reuse readiness", annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false }, description: "Move a proposed packet into reuse review, mark it READY with vendor evidence, or block it with a reason. No agent is started.", inputSchema: { project_id: z.string().min(1).max(100), packet_id: z.string().regex(/^pk_[a-f0-9]{32}$/), action: z.enum(["reuse_review", "ready", "block"]), vendor_evidence: z.string().trim().min(1).max(4000).optional(), reason: z.string().trim().min(1).max(1000).optional() } },
     async ({ project_id, packet_id, action, vendor_evidence, reason }) => {
       try { const data = await reviewTaskPacket(project_id, packet_id, action, vendor_evidence, reason); await recordSafely(project_id, "task_packet_review", { packet_id, action, state: data.state }); return { content: [{ type: "text", text: JSON.stringify({ ok: true, project_id, data }) }], structuredContent: { ok: true, project_id, data } }; }
       catch (error) { const code = error instanceof Error ? error.message : "TASK_PACKET_REVIEW_FAILED"; const result = { ok: false, project_id, error: { code, message: "The packet review transition was rejected." } }; return { content: [{ type: "text", text: JSON.stringify(result) }], structuredContent: result, isError: true }; }
@@ -701,7 +721,7 @@ export function createServer(): McpServer {
   );
   server.registerTool(
     "task_packet_claim",
-    { title: "Claim a ready packet", description: "Claim one READY packet after its dependencies finish and acquire a short SQLite writer lease for overlapping paths.", inputSchema: { project_id: z.string().min(1).max(100), packet_id: z.string().regex(/^pk_[a-f0-9]{32}$/), actor_id: z.string().trim().min(1).max(100), lease_seconds: z.number().int().min(30).max(3600).default(900) } },
+    { title: "Claim a ready packet", annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false }, description: "Claim one READY packet after its dependencies finish and acquire a short SQLite writer lease for overlapping paths.", inputSchema: { project_id: z.string().min(1).max(100), packet_id: z.string().regex(/^pk_[a-f0-9]{32}$/), actor_id: z.string().trim().min(1).max(100), lease_seconds: z.number().int().min(30).max(3600).default(900) } },
     async ({ project_id, packet_id, actor_id, lease_seconds }) => {
       try { const data = await claimTaskPacket(project_id, packet_id, actor_id, lease_seconds); return { content: [{ type: "text", text: JSON.stringify({ ok: true, project_id, data }) }], structuredContent: { ok: true, project_id, data } }; }
       catch (error) { const code = error instanceof Error ? error.message : "TASK_PACKET_CLAIM_FAILED"; const result = { ok: false, project_id, error: { code, message: "The packet could not be claimed." } }; return { content: [{ type: "text", text: JSON.stringify(result) }], structuredContent: result, isError: true }; }
@@ -709,7 +729,7 @@ export function createServer(): McpServer {
   );
   server.registerTool(
     "task_packet_finish",
-    { title: "Record a packet result", description: "Persist the packet result and evidence references. DONE requires a passed machine check and at least one evidence reference; otherwise it is rejected.", inputSchema: { project_id: z.string().min(1).max(100), packet_id: z.string().regex(/^pk_[a-f0-9]{32}$/), actor_id: z.string().trim().min(1).max(100), state: z.enum(["IN_PROGRESS", "VERIFYING", "DONE", "BLOCKED", "FAILED", "NEEDS_APPROVAL", "CANCELLED"]), result: z.string().trim().min(1).max(4000), evidence_refs: z.array(z.string().trim().min(1).max(500)).max(30).default([]), verification: z.enum(["passed", "failed", "not_run"]).default("not_run") } },
+    { title: "Record a packet result", annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false }, description: "Persist the packet result and evidence references. DONE requires a passed machine check and at least one evidence reference; otherwise it is rejected.", inputSchema: { project_id: z.string().min(1).max(100), packet_id: z.string().regex(/^pk_[a-f0-9]{32}$/), actor_id: z.string().trim().min(1).max(100), state: z.enum(["IN_PROGRESS", "VERIFYING", "DONE", "BLOCKED", "FAILED", "NEEDS_APPROVAL", "CANCELLED"]), result: z.string().trim().min(1).max(4000), evidence_refs: z.array(z.string().trim().min(1).max(500)).max(30).default([]), verification: z.enum(["passed", "failed", "not_run"]).default("not_run") } },
     async ({ project_id, packet_id, actor_id, state, result: packet_result, evidence_refs, verification }) => {
       try { const data = await finishTaskPacket(project_id, packet_id, actor_id, state, packet_result, evidence_refs, verification); await recordSafely(project_id, "task_packet_finish", { packet_id, state, verification, evidence_refs }); return { content: [{ type: "text", text: JSON.stringify({ ok: true, project_id, data }) }], structuredContent: { ok: true, project_id, data } }; }
       catch (error) { const code = error instanceof Error ? error.message : "TASK_PACKET_FINISH_FAILED"; const result = { ok: false, project_id, error: { code, message: "The packet result or completion evidence was rejected." } }; return { content: [{ type: "text", text: JSON.stringify(result) }], structuredContent: result, isError: true }; }
@@ -717,7 +737,7 @@ export function createServer(): McpServer {
   );
   server.registerTool(
     "task_plan_resume",
-    { title: "Resume a packet plan", description: "Re-check approved root and Git revision, release expired packet leases, and return current runnable work and stale status.", inputSchema: { project_id: z.string().min(1).max(100), task_id: z.string().regex(/^t_[a-f0-9]{32}$/) } },
+    { title: "Resume a packet plan", annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false }, description: "Re-check approved root and Git revision, release expired packet leases, and return current runnable work and stale status.", inputSchema: { project_id: z.string().min(1).max(100), task_id: z.string().regex(/^t_[a-f0-9]{32}$/) } },
     async ({ project_id, task_id }) => {
       try {
         const data = await resumeTaskPlan(project_id, task_id);
@@ -733,6 +753,7 @@ export function createServer(): McpServer {
     "dev_run",
     {
       title: "Request or execute an isolated test profile",
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
       description: "Run a fixed test profile inside a digest-pinned, network-disabled container with only the approved project mounted. The connected Chat/Work host can ask for an explicit confirmation; a local CLI approval remains available as fallback.",
       inputSchema: {
         project_id: z.string().min(1).max(100).optional(),
@@ -781,6 +802,7 @@ export function createServer(): McpServer {
     "dev_run_status",
     {
       title: "Read an approved project's test run status",
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
       description: "Read the durable status and bounded redacted output tail for one run belonging to this approved project. Full logs stay in the local artifacts directory.",
       inputSchema: { project_id: z.string().min(1).max(100), run_id: z.string().regex(/^run_[a-f0-9]{32}$/) },
     },
@@ -801,6 +823,7 @@ export function createServer(): McpServer {
     "code_find",
     {
       title: "Find a code symbol",
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
       description: "Find a symbol. For exact TypeScript/JavaScript file paths auto mode uses bounded local syntax lookup first. With provider=serena, an exact file path and include_references=true, resolve the declaration and references using one language-server session.",
       inputSchema: {
         project_id: z.string().min(1).max(100),
@@ -836,6 +859,7 @@ export function createServer(): McpServer {
     "code_inspect",
     {
       title: "Inspect code references or file symbols",
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
       description: "Inspect references, symbols or diagnostics. Auto references on exact TS/JS paths return bounded native syntax candidates; provider=serena requests semantic references.",
       inputSchema: {
         project_id: z.string().min(1).max(100),
@@ -867,6 +891,7 @@ export function createServer(): McpServer {
     "code_impact",
     {
       title: "Find code references",
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
       description: "Find cross-file reference leads. Auto mode uses bounded Git/AST candidates for exact TS/JS paths; provider=serena requests semantic reference resolution. Candidate results are not verified call edges.",
       inputSchema: { project_id: z.string().min(1).max(100), name_path: z.string().trim().min(1).max(500), relative_path: z.string().min(1).max(4096),provider:z.enum(["auto","serena"]).default("auto") },
     },
@@ -891,6 +916,7 @@ export function createServer(): McpServer {
     "code_graph_index",
     {
       title: "Index the approved project code graph",
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
       description: "Read the approved project into CodePilot's local codebase-memory graph. Index writes remain inside the local graph cache; repository files are not changed.",
       inputSchema: { project_id: z.string().min(1).max(100) },
     },
@@ -914,6 +940,7 @@ export function createServer(): McpServer {
     "code_graph_status",
     {
       title: "Check approved project graph status",
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
       description: "Read the local code graph index state for the approved project.",
       inputSchema: { project_id: z.string().min(1).max(100) },
     },
@@ -937,6 +964,7 @@ export function createServer(): McpServer {
     "code_graph_trace",
     {
       title: "Trace a code graph call chain",
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
       description: "Trace inbound and outbound code relationships around a symbol in the approved project's local graph.",
       inputSchema: { project_id: z.string().min(1).max(100), function_name: z.string().trim().min(1).max(500) },
     },
@@ -960,6 +988,7 @@ export function createServer(): McpServer {
     "code_graph_search",
     {
       title: "Search the local code graph",
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
       description: "Search the optional codebase-memory graph adapter. The adapter is confined to the approved root and only read-only graph tools are callable.",
       inputSchema: { project_id: z.string().min(1).max(100), query: z.string().trim().min(1).max(1000) },
     },
@@ -983,6 +1012,7 @@ export function createServer(): McpServer {
     "code_graph_architecture",
     {
       title: "Read project graph architecture",
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
       description: "Read the approved project's local graph architecture overview, routes, and hotspots.",
       inputSchema: { project_id: z.string().min(1).max(100) },
     },
@@ -1006,6 +1036,7 @@ export function createServer(): McpServer {
     "java_dependency_inspect",
     {
       title: "Read a Java dependency implementation from its JAR",
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
       description: "Resolve a fully qualified Java class using the IDE's actual project dependencies and read its decompiled implementation. Only project-bound dependency roots are allowed. Reports Maven coordinates, JAR/class hashes and decompiled line numbers. Uses verified CFR as a fallback when a previously resolved JAR is available. Never executes the target JAR. Multiple matching versions fail explicitly.",
       inputSchema: { project_id: z.string().min(1).max(100), class_name: z.string().min(3).max(500), start_line: z.number().int().min(1).default(1), max_lines: z.number().int().min(1).max(150).default(100) },
     },
@@ -1027,6 +1058,7 @@ export function createServer(): McpServer {
     "fullstack_trace",
     {
       title: "Trace Angular, Java BFF, routing, transformations and SQL",
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
       description: "Read-only, bounded static source analysis of an approved project. Search by endpoint path, service ID, class or table. Returns connected evidence nodes with source paths, 1-based line ranges and SHA-256, explicit configuration links versus lexical candidates, scan limits and unresolved layers. Supports Angular HttpClient/template/service metadata, Spring Java/XML, BOA route deployment SQL, JOLT and SQL fragments. Can expand configured JAR dependencies through IDE decompilation with verified CFR fallback. Does not execute HTTP/SQL or inspect a database; never claims deployment or complete runtime data flow. Kotlin tools remain separate.",
       inputSchema: { project_id: z.string().min(1).max(100), query: z.string().trim().min(1).max(500), max_nodes: z.number().int().min(10).max(200).default(120) },
     },
@@ -1047,6 +1079,7 @@ export function createServer(): McpServer {
     "api_discover",
     {
       title: "Discover Kotlin Retrofit APIs",
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
       description: "Parse approved-project Kotlin sources with the upstream Tree-sitter Kotlin grammar and return Retrofit endpoint candidates with path, method, DTO, headers, file/line, and source hashes. Dynamic values and uncertain bindings stay unresolved.",
       inputSchema: {
         project_id: z.string().min(1).max(100),
@@ -1073,6 +1106,7 @@ export function createServer(): McpServer {
     "api_trace",
     {
       title: "Trace a Kotlin API call path",
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
       description: "Trace source call-site candidates and attach the approved project's upstream code graph or Serena reference results when available. Name-only source matches are labeled as candidates.",
       inputSchema: { project_id: z.string().min(1).max(100), endpoint_id: z.string().regex(/^ep_[a-f0-9]{24}$/) },
     },
@@ -1115,6 +1149,7 @@ export function createServer(): McpServer {
     "auth_trace",
     {
       title: "Trace API header and token provenance",
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
       description: "Trace evidence for Retrofit-to-OkHttp bindings, request headers, authenticators, Login response token storage, and non-portable signing. Unproven bindings remain unresolved.",
       inputSchema: { project_id: z.string().min(1).max(100), endpoint_id: z.string().regex(/^ep_[a-f0-9]{24}$/) },
     },
@@ -1134,6 +1169,7 @@ export function createServer(): McpServer {
     "jetbrains_status",
     {
       title: "Inspect JetBrains MCP capabilities",
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
       description: "Connect to a locally configured JetBrains IDE MCP server and discover its native tools. Only project-scoped read tools are callable through CodePilot.",
       inputSchema: { project_id: z.string().min(1).max(100) },
     },
@@ -1164,6 +1200,7 @@ export function createServer(): McpServer {
   for (const [name, params] of Object.entries(ideReadTools)) {
     server.registerTool(`jetbrains_${name}`, {
       title: `JetBrains ${name.replaceAll("_", " ")}`,
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
       description: `Call the discovered JetBrains ${name} capability for one approved project. Read-only; bounded and redacted response.`,
       inputSchema: { project_id: z.string().min(1).max(100), ...params },
     }, async (input: Record<string, unknown>) => {
@@ -1185,6 +1222,7 @@ export function createServer(): McpServer {
   }
   server.registerTool("jetbrains_build_project", {
     title: "Build approved project in JetBrains",
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
       description: "Build the exact approved trusted read/write project in the IDE. Returns a bounded redacted output preview and records a CodePilot session. IDE confirmation may still apply.",
     inputSchema: { project_id: z.string().min(1).max(100), rebuild: z.boolean().optional(), filesToRebuild: z.array(z.string().min(1).max(4096)).max(30).optional(), timeout: z.number().int().min(1000).max(120000).default(60000) },
   }, async ({ project_id, rebuild, filesToRebuild, timeout }) => {
@@ -1202,11 +1240,13 @@ export function createServer(): McpServer {
   });
   server.registerTool("angular_benchmark",{
     title:"Run and poll Angular esbuild benchmark in the IDE",
+    annotations:{readOnlyHint:false,destructiveHint:false,idempotentHint:false,openWorldHint:false},
     description:"Use for long Angular build:esbuild executions. start returns a job_id immediately; poll status with that ID instead of keeping a Tunnel call open. Uses only the project's exact explicitly granted build:esbuild IDE configuration and requires read/write access. Do not restart running/unknown jobs. A single run is an execution measurement, not a statistical benchmark; no automatic cache deletion or dependency installation. Returns redacted console session, exit status and MCP-call wall time when available.",
     inputSchema:{project_id:z.string().min(1).max(100),action:z.enum(["start","status"]),job_id:z.string().uuid().optional(),timeout:z.number().int().min(1000).max(600000).default(600000)},
   },async({project_id,action,job_id,timeout})=>{try{if(action==="status"&&!job_id)throw new Error("BENCHMARK_JOB_REQUIRED");const data=action==="start"?await startIdeBenchmark(project_id,timeout):await getIdeBenchmark(project_id,job_id!);await recordSafely(project_id,"angular_benchmark_"+action,{job_id:data.job_id,status:data.status});const result={ok:true,project_id,data};return {content:[{type:"text",text:JSON.stringify(result)}],structuredContent:result};}catch(e){const code=e instanceof Error&&/^(BENCHMARK|JETBRAINS|PROJECT)_[A-Z_]+$/.test(e.message)?e.message:"BENCHMARK_FAILED";const result={ok:false,error:{code}};return {content:[{type:"text",text:JSON.stringify(result)}],structuredContent:result,isError:true};}});
   server.registerTool("jetbrains_execute_run_configuration", {
     title: "Run approved JetBrains configuration",
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
     description: "Run an exact named IDE configuration for a read/write project with an explicit project/configuration grant, or trusted mode plus the legacy allowlist. Supports Angular build:esbuild when its IDE configuration exists. Returns observed_elapsed_ms for the MCP execution call, exit status and a redacted console session. timing_complete=false means the process may still be running; never call that a completed benchmark.",
     inputSchema: { project_id: z.string().min(1).max(100), configuration_name: z.string().min(1).max(300), wait_for_exit: z.boolean().default(false), timeout: z.number().int().min(1000).max(120000).default(30000) },
   }, async ({ project_id, configuration_name, wait_for_exit, timeout }) => {
@@ -1225,15 +1265,15 @@ export function createServer(): McpServer {
     } catch (error) { const result = { ok: false, project_id, error: { code: error instanceof Error ? error.message : "JETBRAINS_RUN_FAILED" } }; return { content: [{ type: "text" as const, text: JSON.stringify(result) }], structuredContent: result, isError: true }; }
     finally { await adapter?.close(); }
   });
-  server.registerTool("ide_execution_list", { title: "List observed IDE executions", description: "List CodePilot-observed IDE builds and runs. Existing IDE console history is unavailable until an IDE capture extension is installed.", inputSchema: { project_id: z.string().min(1).max(100) } }, async ({ project_id }) => {
+  server.registerTool("ide_execution_list", { title: "List observed IDE executions", annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false }, description: "List CodePilot-observed IDE builds and runs. Existing IDE console history is unavailable until an IDE capture extension is installed.", inputSchema: { project_id: z.string().min(1).max(100) } }, async ({ project_id }) => {
     try { const result = { ok: true, project_id, data: await listIdeSessions(project_id) }; return { content: [{ type: "text" as const, text: JSON.stringify(result) }], structuredContent: result }; }
     catch (error) { const result = { ok: false, project_id, error: { code: error instanceof Error ? error.message : "IDE_SESSION_LIST_FAILED" } }; return { content: [{ type: "text" as const, text: JSON.stringify(result) }], structuredContent: result, isError: true }; }
   });
-  server.registerTool("ide_console_read", { title: "Read observed IDE console", description: "Read bounded, redacted output from a CodePilot-observed build or run. Cursor supports live appended output when JetBrains supplied fullOutputPath.", inputSchema: { project_id: z.string().min(1).max(100), session_id: z.string().uuid(), cursor: z.number().int().min(0).default(0), max_lines: z.number().int().min(1).max(500).default(200), errors_only: z.boolean().default(false) } }, async ({ project_id, session_id, cursor, max_lines, errors_only }) => {
+  server.registerTool("ide_console_read", { title: "Read observed IDE console", annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false }, description: "Read bounded, redacted output from a CodePilot-observed build or run. Cursor supports live appended output when JetBrains supplied fullOutputPath.", inputSchema: { project_id: z.string().min(1).max(100), session_id: z.string().uuid(), cursor: z.number().int().min(0).default(0), max_lines: z.number().int().min(1).max(500).default(200), errors_only: z.boolean().default(false) } }, async ({ project_id, session_id, cursor, max_lines, errors_only }) => {
     try { const result = { ok: true, project_id, data: await readIdeConsole(project_id, session_id, cursor, max_lines, errors_only) }; return { content: [{ type: "text" as const, text: JSON.stringify(result) }], structuredContent: result }; }
     catch (error) { const result = { ok: false, project_id, error: { code: error instanceof Error ? error.message : "IDE_CONSOLE_READ_FAILED" } }; return { content: [{ type: "text" as const, text: JSON.stringify(result) }], structuredContent: result, isError: true }; }
   });
-  server.registerTool("ide_error_summary", { title: "Summarize observed IDE error", description: "Extract exception type, caused-by chain and stack frames from a CodePilot-observed console, with source evidence and explicit limits.", inputSchema: { project_id: z.string().min(1).max(100), session_id: z.string().uuid() } }, async ({ project_id, session_id }) => {
+  server.registerTool("ide_error_summary", { title: "Summarize observed IDE error", annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false }, description: "Extract exception type, caused-by chain and stack frames from a CodePilot-observed console, with source evidence and explicit limits.", inputSchema: { project_id: z.string().min(1).max(100), session_id: z.string().uuid() } }, async ({ project_id, session_id }) => {
     try { const result = { ok: true, project_id, data: await summarizeIdeError(project_id, session_id) }; return { content: [{ type: "text" as const, text: JSON.stringify(result) }], structuredContent: result }; }
     catch (error) { const result = { ok: false, project_id, error: { code: error instanceof Error ? error.message : "IDE_ERROR_SUMMARY_FAILED" } }; return { content: [{ type: "text" as const, text: JSON.stringify(result) }], structuredContent: result, isError: true }; }
   });
@@ -1241,6 +1281,7 @@ export function createServer(): McpServer {
     "jetbrains_search",
     {
       title: "Search Kotlin/Java symbols in JetBrains",
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
       description: "Use the locally running JetBrains IDE's native symbol search, always passing the approved project root. This is read-only and requires the IDE's search_symbol tool to accept projectPath.",
       inputSchema: { project_id: z.string().min(1).max(100), query: z.string().trim().min(1).max(300), limit: z.number().int().min(1).max(100).default(30).optional() },
     },
@@ -1263,6 +1304,7 @@ export function createServer(): McpServer {
     "jetbrains_call_hierarchy",
     {
       title: "Analyze a JetBrains call hierarchy",
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
       description: "Ask the local IDE for incoming or outgoing calls to a fully qualified Kotlin/Java symbol, scoped to the approved project root.",
       inputSchema: { project_id: z.string().min(1).max(100), symbol_fqn: z.string().trim().min(1).max(500), direction: z.enum(["INCOMING_CALLS", "OUTGOING_CALLS"]).default("INCOMING_CALLS") },
     },
@@ -1285,6 +1327,7 @@ export function createServer(): McpServer {
     "jetbrains_diagnostics",
     {
       title: "Inspect a file with JetBrains diagnostics",
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
       description: "Use the IDE's native inspections on one root-relative source file. Paths outside the approved project are rejected.",
       inputSchema: { project_id: z.string().min(1).max(100), relative_path: z.string().trim().min(1).max(4096) },
     },
@@ -1307,6 +1350,7 @@ export function createServer(): McpServer {
     "postman_draft",
     {
       title: "Create a local Postman collection draft",
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
       description: "Create a source-evidenced Postman Collection v2.1 draft on this machine. No Postman workspace is read or changed; unresolved inputs stay blank or disabled.",
       inputSchema: {
         project_id: z.string().min(1).max(100),
@@ -1332,6 +1376,7 @@ export function createServer(): McpServer {
     "postman_status",
     {
       title: "Inspect official Postman MCP capabilities",
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
       description: "Connect to the locally configured official Postman MCP, discover its actual tools, and report only allowlisted read capabilities. No workspace is read or changed by this status call.",
       inputSchema: { project_id: z.string().min(1).max(100) },
     },
@@ -1427,6 +1472,7 @@ export function createServer(): McpServer {
     "postman_lookup",
     {
       title: "Read a Postman collection snapshot",
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
       description: "Read one explicitly specified collection through the configured official Postman MCP. Collection and environment variable values are redacted; script bodies are reduced to hashes. This is remote read-only access.",
       inputSchema: { project_id: z.string().min(1).max(100), collection_id: z.string().trim().min(1).max(200) },
     },
@@ -1449,6 +1495,7 @@ export function createServer(): McpServer {
     "postman_verify",
     {
       title: "Verify a local Postman draft",
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
       description: "Static mode checks collection shape and script syntax without running scripts or sending requests. Mock and staging modes fail closed until separately configured and approved.",
       inputSchema: { draft_id: z.string().regex(/^pd_[a-f0-9]{24}$/), mode: z.enum(["static", "mock", "staging"]).default("static") },
     },
@@ -1472,6 +1519,7 @@ export function createServer(): McpServer {
     "api_sync_status",
     {
       title: "Check API draft source and sync status",
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
       description: "Compare a local Postman draft with the currently approved project source. Remote sync state is reported as not applied; no sync is attempted.",
       inputSchema: { project_id: z.string().min(1).max(100), draft_id: z.string().regex(/^pd_[a-f0-9]{24}$/) },
     },
@@ -1496,6 +1544,7 @@ export function createServer(): McpServer {
     "memory_manage",
     {
       title: "Manage project memory",
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
       description: "Propose a sourced memory candidate, request human review/approval in Chat/Work, export project memory, or explicitly approve a memory deletion in Chat/Work. Local CLI review remains a compatibility fallback.",
       inputSchema: {
         action: z.enum(["propose", "export", "delete", "review"]),
@@ -1575,6 +1624,7 @@ export function createServer(): McpServer {
     "memory_query",
     {
       title: "Search approved project memory",
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
       description: "Search this approved project only. Returns approved or active memories with provenance and branch freshness; rejected and superseded memories are excluded. When relevance_review is required, retrieval_candidates are unreviewed discovery leads, not facts. Assess relevance to the original query, abstain if none, then call memory_review_candidates with the supplied receipt and selected IDs.",
       inputSchema: {
         project_id: z.string().min(1).max(100), query: z.string().trim().min(1).max(500), limit: z.number().int().min(1).max(20).default(10),
@@ -1607,7 +1657,7 @@ export function createServer(): McpServer {
   server.registerTool("memory_review_candidates", {
     title:"Review retrieved knowledge candidates",
     description:"Agent-mediated relevance selection, not a server relevance classifier. Choose at most five IDs from the memory_query receipt, or [] to abstain; re-check project, revision, evidence snapshot and current memory freshness. Does not change memory or approval status.",
-    annotations:{readOnlyHint:true,destructiveHint:false},
+    annotations:{readOnlyHint:true,destructiveHint:false,idempotentHint:true,openWorldHint:false},
     inputSchema:{project_id:z.string().min(1).max(100),receipt:z.string().uuid(),selected_memory_ids:z.array(z.string().min(1).max(100)).max(5)}
   },async({project_id,receipt,selected_memory_ids})=>{
     try{
@@ -1626,7 +1676,7 @@ export function createServer(): McpServer {
       title: "Read an approved project memory",
       description: "Read one memory by ID using the same project, approval, and branch rules as memory_query.",
       inputSchema: { project_id: z.string().min(1).max(100), memory_id: z.string().min(1).max(100), include_historical: z.boolean().default(false) },
-      annotations: { readOnlyHint: true, destructiveHint: false },
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     },
     async ({ project_id, memory_id, include_historical }) => {
       try {
@@ -1644,6 +1694,7 @@ export function createServer(): McpServer {
     "memory_validate",
     {
       title: "Check project memory evidence",
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
       description: "Check evidence read-only by default. A refresh appends checks after human approval and does not change memory approval or lifecycle.",
       inputSchema: {
         project_id: z.string().min(1).max(100), memory_id: z.string().min(1).max(100).optional(),
@@ -1679,7 +1730,7 @@ export function createServer(): McpServer {
   server.registerTool("memory_related", {
     title: "Explore approved project memory relations",
     description: "Bounded graph traversal and evidence freshness. Impact mode returns review suggestions only, never modifies knowledge.",
-    annotations: { readOnlyHint: true, destructiveHint: false },
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     inputSchema: { project_id:z.string().min(1).max(100), memory_id:z.string().min(1).max(100),
       types:z.array(z.enum(relationTypes)).min(1).max(7).optional(), direction:z.enum(["incoming","outgoing","both"]).default("both"),
       depth:z.number().int().min(1).max(3).default(1),limit:z.number().int().min(1).max(100).default(20),
@@ -1697,6 +1748,7 @@ export function createServer(): McpServer {
   });
   server.registerTool("memory_relation_suggest", {
     title:"Suggest related memory candidates",
+    annotations:{readOnlyHint:true,destructiveHint:false,idempotentHint:true,openWorldHint:false},
     description:"Return dry-run lexical suggestions, not approved relations. No automatic relation or memory changes.",
     inputSchema:{project_id:z.string().min(1).max(100),memory_id:z.string().min(1).max(100),limit:z.number().int().min(1).max(20).default(10)},
   },async({project_id,memory_id,limit})=>{
@@ -1711,6 +1763,7 @@ export function createServer(): McpServer {
   });
   server.registerTool("memory_relation_manage", {
     title:"Propose and review knowledge relations",
+    annotations:{readOnlyHint:false,destructiveHint:false,idempotentHint:false,openWorldHint:false},
     description:"Propose a candidate or request human approval. Supersedes edges derive from the existing memory lifecycle only.",
     inputSchema:{project_id:z.string().min(1).max(100),action:z.enum(["propose","review","deprecate"]),
       relation_id:z.string().regex(/^rel_[a-f0-9]{32}$/).optional(),review_action:z.enum(["approve","reject","deprecate"]).optional(),
@@ -1756,7 +1809,7 @@ export function createServer(): McpServer {
         include_evidence: z.boolean().default(true), include_task_history: z.boolean().default(true), include_related: z.boolean().default(false),
         selected_memory_ids: z.array(z.string().min(1).max(100)).max(5).optional(),
       },
-      annotations: { readOnlyHint: true, destructiveHint: false },
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     },
     async ({ project_id, task_goal, task_id, max_tokens, include_evidence, include_task_history, include_related, selected_memory_ids }) => {
       try {
@@ -1775,6 +1828,7 @@ export function createServer(): McpServer {
     "workspace_health",
     {
       title: "Check local CodePilot health",
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
       description: "Report Node, MCP, Git, SQLite, sandbox and registered-project health without exposing local absolute paths.",
       inputSchema: z.object({}),
     },
