@@ -25,6 +25,7 @@ import {centralTrust} from "./trust/manager.js";
 import {realpath as trustRealpath} from "node:fs/promises";
 import {listProjectMetadata,registerGlobalProject} from "./workspace/registry.js";
 import {registerTrustTools} from "./trust/tools.js";
+import {registerOwnerTools} from "./vps/owner-tools.js";
 import {instrumentTrust} from "./trust/instrument.js";
 import {registerAdapterTools} from "./mcp-adapters/tools.js";
 import {registerKnowledgeTools} from "./knowledge/tools.js";
@@ -166,6 +167,7 @@ export function createServer(): McpServer {
   },async({project_id,action})=>{let adapter:PostmanReadAdapter|undefined;try{adapter=await PostmanReadAdapter.connect(project_id);const account=await adapter.accountScope();if(!account)throw new Error("POSTMAN_ACCOUNT_SCOPE_UNAVAILABLE");if(action==="revoke")await setPostmanPermission(project_id,account,false);const data={project_id,account_id:account,always_allow:await allowsPostman(project_id,account)};return {content:[{type:"text",text:JSON.stringify(data)}],structuredContent:data};}finally{await adapter?.close();}});
   const adapterManager=registerAdapterTools(server);
   registerTrustTools(server,adapterManager);
+  registerOwnerTools(server);
   registerRecordingTools(server,adapterManager,openAIExtensions);
   registerKnowledgeTools(server);
   registerCodeIntelligenceTools(server);

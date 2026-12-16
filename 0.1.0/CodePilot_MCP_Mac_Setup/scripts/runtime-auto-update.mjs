@@ -306,6 +306,7 @@ export function autoUpdateOnce(dir=configDir(),{bootstrapRevision,desired}={}){
   if(journal.state!=='COMPLETED'||journal.session?.target_revision!==target)throw Error('AUTO_UPDATE_COMPLETION_UNVERIFIED');
   lock.markFinished();
   if(state)persist(markKnownGood(retrySuccess(state,'update'),target));
+  try{spawnSync(process.execPath,[join(root,'scripts','owner-helper-bootstrap.mjs')],{cwd:root,env:buildEnvironment(),timeout:45000,encoding:'utf8',windowsHide:true,stdio:['ignore','pipe','pipe']});}catch{}
   return {state:'COMPLETED',revision:target,stale_lock_recovered:lock.recovered};
  }finally{lock.release();}
 }

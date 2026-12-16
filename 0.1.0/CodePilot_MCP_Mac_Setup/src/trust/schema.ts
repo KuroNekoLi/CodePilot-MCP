@@ -9,6 +9,7 @@ export const trustDomain = z.enum([
   "ide",
   "memory",
   "oracle",
+  "owner_ops",
 ]);
 export type TrustDomain = z.infer<typeof trustDomain>;
 const project = z.strictObject({
