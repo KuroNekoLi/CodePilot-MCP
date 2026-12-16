@@ -1,5 +1,6 @@
 import {hasSecretText,inspectSecretText,inspectSecretDiff,classifySecretReview} from './secret-scanner.js';
 import sharp from "sharp";
+import { appendCiMetadata, isCodePilotOrigin } from "./ci-commit-metadata.js";
 import { randomUUID, createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { approvedSystemCredentialHelpers, classifyGitFailure } from "./authentication.js";
@@ -494,6 +495,17 @@ export async function applyGitStage(proposalId: string) {
   return { proposal_id: proposalId, status: "staged", project_id: proposal.project_id, files: proposal.files.map((file) => file.path), staged_diff_hash: sha256(git(root, ["diff", "--cached", "--full-index", "--no-ext-diff", "--no-textconv"])) };
 }
 
+function withCodePilotCiMetadata(root: string, message: string): string {
+  try {
+    if (!isCodePilotOrigin(git(root, ["config", "--get", "remote.origin.url"]).toString("utf8"))) return message;
+    const paths = git(root, ["diff", "--cached", "--name-only", "--no-renames", "-z", "--"]).toString("utf8").split("\0").filter(Boolean);
+    return appendCiMetadata(message, paths);
+  } catch {
+    // Advisory only. Missing metadata never authorizes skipping CI.
+    return message;
+  }
+}
+
 export async function previewGitCommit(projectId: string | null, message: string, repositoryPath = ".") {
   const root = await projectRoot(projectId, repositoryPath);
   if (isAbsolute(repositoryPath) && isBareRepository(root)) throw new Error("GIT_WORKTREE_REQUIRED");
@@ -502,6 +514,7 @@ export async function previewGitCommit(projectId: string | null, message: string
   const indexHash = currentIndexHash(root);
   const { diff, paths } = await stagedReview(root);
   if (!diff.trim()) throw new Error("GIT_INDEX_EMPTY");
+  message = withCodePilotCiMetadata(root, message);
   if (currentHead(root) !== head || currentIndexHash(root) !== indexHash) throw new Error("GIT_STATE_CHANGED");
   const proposal: GitProposal = { ...target, proposal_id: `commit_${randomUUID().replaceAll("-", "")}`, kind: "commit", created_at: new Date().toISOString(), head_sha: head, index_hash: indexHash, state: "pending_approval", diff, diff_hash: sha256(diff), message, paths };
   const all = await readProposals();
@@ -538,7 +551,10 @@ export async function prepareDirectGitCommit(projectId: string | null, message: 
   await requireGitWriteAccess(projectId);
   const root = await projectRoot(projectId, repositoryPath);
   if (isBareRepository(root)) throw new Error("GIT_WORKTREE_REQUIRED");
-  return { ...gitProposalTarget(projectId, repositoryPath, root), head_sha: currentHead(root), index_hash: currentIndexHash(root), message };
+  const head_sha = currentHead(root), index_hash = currentIndexHash(root);
+  message = withCodePilotCiMetadata(root, message);
+  if (currentHead(root) !== head_sha || currentIndexHash(root) !== index_hash) throw new Error("GIT_STATE_CHANGED");
+  return { ...gitProposalTarget(projectId, repositoryPath, root), head_sha, index_hash, message };
 }
 
 export async function applyDirectGitCommit(plan: Awaited<ReturnType<typeof prepareDirectGitCommit>>) {

@@ -1,0 +1,13 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {decide,verifiedSourceJob,sameServiceInputs} from './ci-service-verification.mjs';
+const now=Date.parse('2026-12-16T06:00:00Z'),at=new Date(now-1000).toISOString(),repository='KuroNekoLi/CodePilot-MCP',head='b'.repeat(40),source='a'.repeat(40);
+const run={id:3,run_attempt:1,event:'push',head_branch:'main',status:'completed',conclusion:'success',path:'.github/workflows/coordinator-cicd.yml',head_repository:{full_name:repository},repository:{full_name:repository},head_sha:source,updated_at:at};
+const job={id:4,name:'verify',run_id:3,head_sha:source,status:'completed',conclusion:'success',completed_at:at,steps:[{name:'Verify Coordinator source and regression tests',status:'completed',conclusion:'success'}]};
+const options={head,event:'push',repository,now,equivalent:()=>true,query:e=>e.includes('/jobs?')?{jobs:[job]}:{workflow_runs:[run]}};
+test('reuse only executed trusted main source suite',()=>{const r=decide(options);assert.equal(r.mode,'reuse');assert.equal(r.sourceCommit,source);assert.equal(r.jobId,4)});
+test('never reuse a skipped source suite (no chains)',()=>assert.equal(decide({...options,query:e=>e.includes('/jobs?')?{jobs:[{...job,steps:[{...job.steps[0],conclusion:'skipped'}]}]}:{workflow_runs:[run]}}).mode,'fresh'));
+test('non-equivalent and unavailable evidence run fresh',()=>{for(const x of [{equivalent:()=>false},{query:()=>{throw Error('offline')}}])assert.equal(decide({...options,...x}).mode,'fresh')});
+test('weekly manual and foreign repository run fresh',()=>{for(const x of [{event:'schedule'},{event:'workflow_dispatch'},{repository:'other/repo'}])assert.equal(decide({...options,...x}).mode,'fresh')});
+test('invalid or stale source jobs rejected',()=>{for(const x of [{head_sha:head},{run_id:9},{conclusion:'failure'},{completed_at:'2026-12-01T00:00:00Z'},{steps:[]}])assert.equal(verifiedSourceJob({...job,...x},run,now),false)});
+test('invalid or identical git refs cannot authorize reuse',()=>{assert.equal(sameServiceInputs({base:'main',head}),false);assert.equal(sameServiceInputs({base:head,head}),false)});

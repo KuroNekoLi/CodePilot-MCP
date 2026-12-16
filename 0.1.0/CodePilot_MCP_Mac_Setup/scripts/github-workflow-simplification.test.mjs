@@ -18,7 +18,9 @@ test("V4 shadow routing runs before expensive verification without granting skip
   assert.ok(plan>=0&&plan<verify.indexOf("npm ci"));
   assert.match(verify,/fetch-depth: 0/);
   assert.match(verify,/ci-impact-plan.json/);
-  assert.match(verify,/Verify Coordinator source and regression tests\n        run:/);
+  assert.match(verify,/Verify Coordinator source and regression tests\n        if: steps\.service-verification\.outputs\.mode != 'reuse'\n        run:/);
+  assert.ok(verify.indexOf('node scripts/ci-service-verification.mjs')<verify.indexOf('npm ci'));
+  assert.match(verify,/service-verification.json/);
   assert.doesNotMatch(verify,/if:.*ci-impact/);
 });
 test("delegated publisher skips only fixtures covered by successful Coordinator verification",()=>{
@@ -36,6 +38,14 @@ test("delegated publisher skips only fixtures covered by successful Coordinator 
   assert.ok(specific.includes("bash scripts/coordinator-image-release.test.sh publisher"));
   assert.ok(c.includes("FFMPEG_PATH=/usr/bin/ffmpeg")&&regression.includes("FFMPEG_PATH=/usr/bin/ffmpeg"));
   assert.ok(c.includes("FFPROBE_PATH=/usr/bin/ffprobe")&&regression.includes("FFPROBE_PATH=/usr/bin/ffprobe"));
+});
+test("Memory History retains automatic coverage and independent Windows 2022 verification",()=>{
+  const history=readFileSync(new URL("../../../.github/workflows/memory-history-ci.yml",import.meta.url),"utf8");
+  const memory=readFileSync(new URL("../../../.github/workflows/memory-v3-ci.yml",import.meta.url),"utf8");
+  const filters=s=>s.split("permissions:")[0].split("\n").filter(line=>line.startsWith("      - ")).map(line=>line.trim());
+  for(const filter of filters(memory))assert.ok(filters(history).includes(filter),filter);
+  assert.match(history,/npm run test:memory-history/);
+  assert.match(memory,/npm run test:memory-history\n        if: github.event_name == 'workflow_dispatch' \|\| matrix.os == 'windows-2022'/);
 });
 const sharedChecks=[
   "scripts/verify-elp-projection-bundle.test.mjs",

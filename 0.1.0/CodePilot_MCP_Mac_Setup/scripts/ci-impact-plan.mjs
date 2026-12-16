@@ -7,7 +7,7 @@ export const domains=Object.freeze(['basic','runtime','coordinator','publisher',
 const hints={docs:['basic'],'mcp-runtime':['runtime'],runtime:['runtime'],coordinator:['coordinator'],publisher:['publisher'],memory:['memory'],'memory-image':['memory-image'],'memory-history':['memory-history'],'agent-intelligence':['agent-intelligence'],'code-intelligence':['code-intelligence'],media:['media'],full:domains};
 function classify(path){
  if(path==='README.md')return ['basic'];
- if(path==='docs/agent/memory-v2/21_GITNEXUS_LIFECYCLE_V1.md')return ['runtime','code-intelligence'];
+ if(['docs/agent/memory-v2/21_GITNEXUS_LIFECYCLE_V1.md','docs/agent/memory-v2/22_GITNEXUS_LIFECYCLE_V1_1.md'].includes(path))return ['runtime','code-intelligence'];
  if(!path.startsWith(prefix))return null;
  const p=path.slice(prefix.length);
  if(/^src\/agent-intelligence\//.test(p))return ['runtime','agent-intelligence'];
