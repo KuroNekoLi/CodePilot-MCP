@@ -1,7 +1,7 @@
 import { getApprovedProject, resolveProjectFilePath } from "../workspace/registry.js";
 import { ScopedMcpAdapter } from "./scoped-mcp.js";
-import { lstat, realpath } from "node:fs/promises";
-import { isAbsolute } from "node:path";
+import { lstat, realpath, mkdir } from "node:fs/promises";
+import { isAbsolute, dirname, delimiter, resolve } from "node:path";
 
 const SERENA_DIRECT_READ_TOOLS = [
   "find_symbol", "find_declaration", "find_implementations", "find_referencing_symbols",
@@ -154,12 +154,29 @@ export class SerenaReadAdapter {
 export async function connectSerena(projectId: string, timeout = 180_000): Promise<SerenaReadAdapter> {
   const command = process.env.CODEPILOT_SERENA_COMMAND;
   if (!command) throw new Error("SERENA_NOT_CONFIGURED");
+  const args = configuredArgs();
+  const extraEnv: Record<string,string> = {};
+  // Bind the managed launcher to the exact approved root, never an ancestor discovered from cwd.
+  if (args.includes("@CODEPILOT_APPROVED_PROJECT_ROOT@")) {
+    const project = await getApprovedProject(projectId);
+    if (!isAbsolute(command)) throw Error("SERENA_CONFIG_INVALID");
+    const providerDir = dirname(dirname(dirname(command)));
+    extraEnv.PATH = [dirname(command), process.env.PATH].filter(Boolean).join(delimiter);
+    // uv installs language-server runtimes as well as packages; keep all of
+    // those writes on the same managed volume as the Serena installation.
+    extraEnv.UV_CACHE_DIR = resolve(providerDir, "uv-cache");
+    extraEnv.UV_PYTHON_INSTALL_DIR = resolve(providerDir, "uv-python");
+    extraEnv.UV_TOOL_DIR = resolve(providerDir, "uv-tools");
+    extraEnv.TEMP = extraEnv.TMP = extraEnv.TMPDIR = resolve(providerDir, "tmp");
+    await mkdir(extraEnv.TEMP, { recursive: true, mode: 0o700 });
+    for (let i=0;i<args.length;i++) if (args[i]==="@CODEPILOT_APPROVED_PROJECT_ROOT@") args[i]=project.canonical_root;
+  }
   const home = process.env.CODEPILOT_SERENA_HOME;
-  if (!home) return SerenaReadAdapter.connect(projectId, command, configuredArgs(), {}, timeout);
+  if (!home) return SerenaReadAdapter.connect(projectId, command, args, extraEnv, timeout);
   if (!isAbsolute(home) || process.getuid === undefined) throw Error("SERENA_HOME_UNSAFE");
   const info = await lstat(home);
   if (!info.isDirectory() || info.uid !== process.getuid() || (info.mode & 0o077) !== 0) {
     throw Error("SERENA_HOME_UNSAFE");
   }
-  return SerenaReadAdapter.connect(projectId, command, configuredArgs(), { SERENA_HOME: await realpath(home) }, timeout);
+  return SerenaReadAdapter.connect(projectId, command, args, { ...extraEnv, SERENA_HOME: await realpath(home) }, timeout);
 }

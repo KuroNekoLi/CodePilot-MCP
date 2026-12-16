@@ -61,7 +61,13 @@ test("WP10 GitNexus metadata is never provider attestation; stale, dirty, missin
  await save(head);const clean=await plan();assert.equal(clean.gitnexus_index.state,"revision_match_unverified");assert.equal(clean.gitnexus_index.provider_attested,false);assert.equal(clean.graph_route,"probe_standalone_before_use");
  await writeFile(join(root,"source.ts"),"dirty\n");assert.equal((await plan()).gitnexus_index.state,"unknown");
  await save(head,dir);assert.equal((await plan()).gitnexus_index.state,"unknown");
- await rm(meta);await writeFile(join(dir,"meta.json"),"{}");await symlink(join(dir,"meta.json"),meta);assert.equal((await plan()).gitnexus_index.reason,"INDEX_PATH_UNSAFE");
+ await rm(meta);await writeFile(join(dir,"meta.json"),"{}");
+ try{await symlink(join(dir,"meta.json"),meta);}catch(error){
+  if(process.platform!=="win32"||(error as NodeJS.ErrnoException).code!=="EPERM")throw error;
+  // Windows without Developer Mode cannot create file symlinks; exercise the same reparse-point rejection using a junction.
+  await mkdir(join(dir,"outside-index"));await symlink(join(dir,"outside-index"),meta,"junction");
+ }
+ assert.equal((await plan()).gitnexus_index.reason,"INDEX_PATH_UNSAFE");
 }));
 test("WP10 local MCP advertises routing and scoped link tools",()=>fixture(async(_dir,_root,id)=>{
  const client=new Client({name:"wp10-test",version:"1"});
