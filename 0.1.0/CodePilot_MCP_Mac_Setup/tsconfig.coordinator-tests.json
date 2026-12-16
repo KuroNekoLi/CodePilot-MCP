@@ -17,6 +17,7 @@
     "src/workflows/bbc-firebase-sync.test.ts",
     "src/coordinator/claim-child.ts",
     "src/coordinator/maintenance-native-admin.ts",
+    "src/coordinator/schedule-native-admin.test.ts",
     "src/coordinator/content-core.test.ts",
     "src/coordinator/content-source.test.ts",
     "src/workflows/authentic-content.ts",
