@@ -47,3 +47,7 @@ Repair reuses the existing SSH configuration, verifies current pin, gateway targ
 ## Owner-only Windows bootstrap recovery
 
 If the stable bootstrap is older than the verified pinned runtime and blocks dispatch, the owner may recover it from an immutable checkout of the exact current runtime approval ref. The new checkout must be a descendant of the active pin. Use an independent Owner Terminal in that approved checkout and run node scripts/runtime-auto-update-install.mjs --recover-windows-bootstrap. The recovery verifies both releases, the active tunnel target, the original V3 task identity/action/triggers, central drain, recovery journals, and exact tracked bootstrap bytes. The existing backup and rollback path remains in effect. It does not advance either local pin; the existing automatic updater performs the subsequent version cutover under its normal guards. If any condition fails, retain the old service and stop for owner review. No new credentials or authorization bypass are introduced.
+
+## Windows Owner Recovery CLI
+
+For interrupted Windows deployments leaving a `MUTATING` supervisor lock (`automatic-runtime-update.lock`), unresolved `maintenance-deployment-v2.json` journal, or unclosed Maintenance V2 worker session, see [WINDOWS_OWNER_RECOVERY.md](WINDOWS_OWNER_RECOVERY.md) and run `node scripts/windows-owner-recovery.mjs --check` (or `node scripts/codepilot.mjs recover-windows --check`). Mutations (`--execute`) require an independent interactive Windows Owner Terminal, a verified plan digest, and explicit owner confirmation.

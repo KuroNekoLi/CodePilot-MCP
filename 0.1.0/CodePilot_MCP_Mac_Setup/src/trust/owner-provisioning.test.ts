@@ -36,7 +36,9 @@ const ownerProof = () => new LocalOwnerVerifier(async () => true).verify();
 function makeFixture() {
   const root = mkdtempSync(join(tmpdir(), "codepilot-owner-prov-"));
   const dataDir = join(root, "data");
-  const appDataDir = join(root, "appdata");
+  const appDataDir = process.platform === "darwin"
+    ? join(root, "Library", "Application Support")
+    : join(root, "appdata");
   const configDir = join(appDataDir, "CodePilotMCP");
   const identityFile = join(root, "owner_ed25519");
   mkdirSync(dataDir, { recursive: true, mode: 0o700 });
@@ -59,6 +61,10 @@ async function withEnv<T>(
   overrides: Record<string, string | undefined>,
   fn: () => Promise<T>,
 ): Promise<T> {
+  // The macOS production resolver uses homedir(), not APPDATA.
+  if (process.platform === "darwin" && overrides.APPDATA) {
+    overrides = { ...overrides, HOME: join(overrides.APPDATA, "..", "..") };
+  }
   const previous: Record<string, string | undefined> = {};
   for (const [k, v] of Object.entries(overrides)) {
     previous[k] = process.env[k];
