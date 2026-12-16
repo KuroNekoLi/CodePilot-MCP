@@ -11,6 +11,21 @@ import { generationRequestSchema, generationResultSchema,generationCaptureSchema
 import { initOriginalBudget,reserveOriginalBudget,settleOriginalBudget,originalBudgetStatus,reserveOriginalTextBudget } from "./original-budget.js";
 import {initDiscoveryRegistry} from "./discovery-registry.js";
 import {initYoutubeAdmission,productionYoutubeChannels,youtubeCandidateAllowed,reserveYoutubeAdmission,youtubeJobAdmissionAllowed} from "./youtube-admission.js";
+import {
+  admitAutonomousRunCandidates,
+  claimDueAutonomousRun,
+  controlDynamicSchedule,
+  createDynamicSchedule,
+  editDynamicSchedule,
+  initDynamicScheduler,
+  listDynamicSchedules,
+  reconcileScheduleStopConditions,
+  tickDynamicSchedules,
+  type CandidateVideoInput,
+  type CreateDynamicScheduleInput,
+  type DynamicControlAction,
+  type EditDynamicScheduleInput,
+} from "./dynamic-scheduler.js";
 import { migrateBbcJobIdentity } from "./bbc-job-dedup.js";
 import { applySchedulerCommand, attachSchedulerRoot, initializeSchedulerSchema, inspectSchedulerRoot,
   observeSchedulerClock, schedulerFlags, schedulerManualDemand, schedulerRoot,
@@ -298,6 +313,7 @@ function initializeCoordinatorSchema(db: Database.Database, schemaVersion: numbe
   initOriginalBudget(db);
   initDiscoveryRegistry(db);
   initYoutubeAdmission(db);
+  initDynamicScheduler(db);
   db.exec("CREATE TABLE IF NOT EXISTS coordinator_original_canary_activation (material_id TEXT PRIMARY KEY,release_id TEXT NOT NULL,job_id TEXT NOT NULL UNIQUE REFERENCES coordinator_jobs(job_id),worker_id TEXT NOT NULL REFERENCES coordinator_workers(worker_id),request_hash TEXT NOT NULL,created_at_ms INTEGER NOT NULL) STRICT;");
   db.exec(`CREATE TABLE IF NOT EXISTS coordinator_original_production (
     material_id TEXT PRIMARY KEY, release_id TEXT NOT NULL, job_id TEXT NOT NULL UNIQUE REFERENCES coordinator_jobs(job_id),
@@ -2117,3 +2133,34 @@ export function stats(db: Database.Database) {
   const artifactBytes=(db.prepare("SELECT COALESCE(SUM(size_bytes),0) AS bytes FROM coordinator_artifacts").get() as {bytes:number}).bytes;
   return {jobs,workers,artifact_bytes:artifactBytes};
 }
+
+export function admitAutonomousRun(
+  db: Database.Database,
+  runId: string,
+  workerId: string,
+  candidates: CandidateVideoInput[],
+  now = Date.now(),
+) {
+  return admitAutonomousRunCandidates(
+    db,
+    runId,
+    workerId,
+    candidates,
+    (targetDb, wfId, items, ts) => createJobs(targetDb, wfId, items, ts),
+    now,
+  );
+}
+
+export {
+  claimDueAutonomousRun,
+  controlDynamicSchedule,
+  createDynamicSchedule,
+  editDynamicSchedule,
+  listDynamicSchedules,
+  reconcileScheduleStopConditions,
+  tickDynamicSchedules,
+  type CandidateVideoInput,
+  type CreateDynamicScheduleInput,
+  type DynamicControlAction,
+  type EditDynamicScheduleInput,
+};

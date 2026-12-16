@@ -1,185 +1,333 @@
-import { randomUUID } from "node:crypto";
-import { z } from "zod";
+import { createHash, randomUUID } from "node:crypto";
 import type { McpServer } from "@modelcontextprotocol/server";
+import * as z from "zod";
+import { parseStopAtTaipei } from "../coordinator/dynamic-scheduler.js";
 
-const idSchema = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,158}$/);
+const ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,159}$/;
+const CHANNEL_PATTERN = /^UC[A-Za-z0-9_-]{22}$/;
 const TAIPEI_TIME_PATTERN = /^([01]\d|2[0-3]):([0-5]\d)$/;
-const taipeiTimeSchema = z.string().regex(TAIPEI_TIME_PATTERN);
 
-function scheduleAdminConfig(env: NodeJS.ProcessEnv = process.env) {
-  const baseUrl = (env.AUTONOMOUS_COORDINATOR_URL ?? env.BBC_WORKFLOW_COORDINATOR_URL ?? "").trim().replace(/\/+$/, "");
-  const adminToken = (env.AUTONOMOUS_COORDINATOR_ADMIN_TOKEN ?? "").trim();
-  if (!baseUrl || adminToken.length < 32 || !/^https?:\/\/.+/.test(baseUrl)) {
-    throw Error("AUTONOMOUS_SCHEDULE_AUTHORIZATION_REQUIRED");
-  }
-  return { baseUrl, adminToken };
+type ScheduleRecordView = Record<string, unknown> & {
+  scheduleId: string;
+  revision: number;
+  status: string;
+};
+
+type ScheduleStatusPayload = {
+  scope?: unknown;
+  autonomous_publish_enabled?: boolean;
+  maintenance?: unknown;
+  schedules: ScheduleRecordView[];
+  timers: Array<Record<string, unknown>>;
+  recent_runs: Array<Record<string, unknown>>;
+};
+
+function coordinatorBaseUrl(): string {
+  const raw = process.env.AUTONOMOUS_COORDINATOR_URL?.trim() || process.env.BBC_WORKFLOW_COORDINATOR_URL?.trim();
+  if (!raw) throw new Error("AUTONOMOUS_SCHEDULE_AUTHORIZATION_REQUIRED");
+  return raw.replace(/\/$/, "");
 }
 
-function parseTaipeiTime(value: string): number {
-  const match = TAIPEI_TIME_PATTERN.exec(value);
-  if (!match) throw Error("AUTONOMOUS_SCHEDULE_TIME_INVALID");
+function adminToken(): string {
+  const raw = process.env.AUTONOMOUS_COORDINATOR_ADMIN_TOKEN?.trim();
+  if (!raw) throw new Error("AUTONOMOUS_SCHEDULE_AUTHORIZATION_REQUIRED");
+  return raw;
+}
+
+function parseTaipeiMinute(timeTaipei: string): number {
+  const match = TAIPEI_TIME_PATTERN.exec(timeTaipei.trim());
+  if (!match) throw new Error("AUTONOMOUS_SCHEDULE_TIME_INVALID");
   return Number(match[1]) * 60 + Number(match[2]);
 }
 
-function formatTaipeiTime(minute: number): string {
-  const safe = Math.max(0, Math.min(1439, Math.trunc(minute)));
-  return `${String(Math.floor(safe / 60)).padStart(2, "0")}:${String(safe % 60).padStart(2, "0")}`;
+function idempotencyKey(prefix: string, explicitRequestId: string | undefined, seed: unknown): string {
+  if (explicitRequestId !== undefined) return explicitRequestId;
+  const digest = createHash("sha256").update(JSON.stringify(seed)).digest("hex").slice(0, 24);
+  return `${prefix}-${digest}`;
 }
 
-function enrichSchedule(schedule: unknown): unknown {
-  if (!schedule || typeof schedule !== "object" || Array.isArray(schedule)) return schedule;
-  const record = schedule as Record<string, unknown>;
-  return typeof record.startMinute === "number"
-    ? { ...record, time_taipei: formatTaipeiTime(record.startMinute) }
-    : record;
-}
-
-async function adminRequest<T>(path: string, init: RequestInit = {}, idempotencyKey?: string): Promise<T> {
-  const config = scheduleAdminConfig();
-  const response = await fetch(new URL(path, config.baseUrl), {
-    ...init,
-    redirect: "error",
-    signal: AbortSignal.timeout(15_000),
-    headers: {
-      "x-coordinator-admin-token": config.adminToken,
-      ...(init.body ? { "content-type": "application/json" } : {}),
-      ...(idempotencyKey ? { "idempotency-key": idempotencyKey } : {}),
-    },
-  });
-  const body = await response.json().catch(() => null) as Record<string, any> | null;
-  if (!response.ok) {
-    const code = typeof body?.error?.code === "string" ? body.error.code : `COORDINATOR_HTTP_${response.status}`;
-    throw Error(code);
+async function adminRequest<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const url = new URL(path, `${coordinatorBaseUrl()}/`);
+  const headers = new Headers(init.headers);
+  headers.set("x-coordinator-admin-token", adminToken());
+  if (init.body !== undefined && !headers.has("content-type")) {
+    headers.set("content-type", "application/json");
   }
-  return body as T;
+  const response = await fetch(url, {
+    ...init,
+    headers,
+    signal: AbortSignal.timeout(15_000),
+    redirect: "error",
+  });
+  const text = await response.text();
+  let parsed: Record<string, unknown> = {};
+  if (text) {
+    try {
+      parsed = JSON.parse(text) as Record<string, unknown>;
+    } catch {
+      parsed = {};
+    }
+  }
+  if (!response.ok) {
+    const errObj = parsed.error as { code?: string } | undefined;
+    const code = errObj?.code ?? `COORDINATOR_HTTP_${response.status}`;
+    throw new Error(code);
+  }
+  return parsed as T;
 }
 
-const result = (data: Record<string, unknown>) => ({
-  content: [{ type: "text" as const, text: JSON.stringify(data) }],
-  structuredContent: data,
-});
+function okResult(payload: Record<string, unknown>) {
+  return {
+    content: [{ type: "text" as const, text: JSON.stringify(payload, null, 2) }],
+    structuredContent: payload,
+  };
+}
 
-function errorResult(error: unknown, requestId?: string) {
+function failResult(error: unknown) {
   const raw = error instanceof Error ? error.message : "AUTONOMOUS_SCHEDULE_UNAVAILABLE";
-  const code = /^(AUTONOMOUS|COORDINATOR|SCHEDULER)_[A-Z0-9_]{1,120}$/.test(raw) ? raw : "AUTONOMOUS_SCHEDULE_UNAVAILABLE";
-  return { ...result({ code, ...(requestId ? { request_id: requestId } : {}) }), isError: true };
+  const code = /^(AUTONOMOUS|COORDINATOR|SCHEDULER|MAINTENANCE)_[A-Z0-9_]{1,120}$/.test(raw)
+    ? raw
+    : "AUTONOMOUS_SCHEDULE_UNAVAILABLE";
+  const payload = { ok: false, code, message: raw };
+  return {
+    isError: true,
+    content: [{ type: "text" as const, text: JSON.stringify(payload, null, 2) }],
+    structuredContent: payload,
+  };
 }
 
-export function registerAutonomousSchedule(server: McpServer) {
-  server.registerTool("autonomous_schedule_status", {
-    title: "Read autonomous schedule status",
-    description: "Read autonomous daily schedules, Asia/Taipei trigger times, active timers, and recent scheduler runs from the Coordinator.",
-    inputSchema: z.strictObject({}),
-    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
-  }, async () => {
-    try {
-      const data = await adminRequest<{
-        scope: unknown;
-        schedules: unknown[];
-        timers: unknown[];
-        recent_runs: unknown[];
-      }>("/api/v1/admin/schedules");
-      return result({
-        ...data,
-        schedules: data.schedules.map(enrichSchedule),
-      });
-    } catch (error) {
-      return errorResult(error);
-    }
-  });
+async function resolveRevision(scheduleId: string, expectedRevision: number | undefined): Promise<number> {
+  if (expectedRevision !== undefined) return expectedRevision;
+  const status = await adminRequest<ScheduleStatusPayload>("/api/v1/admin/schedules");
+  const target = status.schedules.find((entry) => entry.scheduleId === scheduleId);
+  if (!target) throw new Error("SCHEDULER_NOT_FOUND");
+  return Number(target.revision);
+}
 
-  server.registerTool("autonomous_schedule_create", {
-    title: "Create autonomous daily schedule",
-    description: "Create and optionally activate an Asia/Taipei daily autonomous English lesson schedule on the Coordinator (max 5 materials per day). Reuse request_id on retries.",
-    inputSchema: z.strictObject({
-      request_id: idSchema.optional(),
-      schedule_id: idSchema.default("bbc-daily-0800"),
-      time_taipei: taipeiTimeSchema.default("08:00"),
-      daily_cap: z.number().int().min(1).max(5).default(5),
-      allowed_channel_ids: z.array(idSchema).min(1).max(100).default(["UC16niRr50-MSBwiO3YDb3RA"]),
-      activate: z.boolean().default(true),
-    }),
-    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
-  }, async (input) => {
-    const id = input.request_id ?? randomUUID();
-    try {
-      const startMinute = parseTaipeiTime(input.time_taipei);
-      const data = await adminRequest<{ outcome: string; schedule: unknown }>("/api/v1/admin/schedules", {
-        method: "POST",
-        body: JSON.stringify({
-          schedule_id: input.schedule_id,
-          start_minute: startMinute,
-          target_count: input.daily_cap,
-          allowed_channel_ids: input.allowed_channel_ids,
-          activate: input.activate,
-        }),
-      }, id);
-      return result({ request_id: id, outcome: data.outcome, schedule: enrichSchedule(data.schedule) });
-    } catch (error) {
-      return errorResult(error, id);
-    }
-  });
+export function registerAutonomousSchedule(server: McpServer): void {
+  server.registerTool(
+    "autonomous_schedule_status",
+    {
+      title: "Query Autonomous Schedule Status",
+      description:
+        "Inspect autonomous YouTube lesson schedules, next trigger times (Asia/Taipei), progress counts (today admitted, in-progress, completed, published, remaining target), active timers, and recent trigger runs.",
+      inputSchema: {
+        schedule_id: z.string().regex(ID_PATTERN).optional().describe("Optional schedule ID filter."),
+        trigger_tick: z.boolean().optional().describe("When true, evaluate due schedules immediately before returning status."),
+      },
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+    },
+    async (args) => {
+      try {
+        const path = args.trigger_tick ? "/api/v1/admin/schedules/tick" : "/api/v1/admin/schedules";
+        const data = await adminRequest<ScheduleStatusPayload & { tick?: unknown }>(path, {
+          method: args.trigger_tick ? "POST" : "GET",
+          ...(args.trigger_tick ? { body: "{}" } : {}),
+        });
+        const schedules = args.schedule_id
+          ? data.schedules.filter((item) => item.scheduleId === args.schedule_id)
+          : data.schedules;
+        const timers = args.schedule_id
+          ? data.timers.filter((item) => item.schedule_id === args.schedule_id)
+          : data.timers;
+        const recentRuns = args.schedule_id
+          ? data.recent_runs.filter((item) => item.schedule_id === args.schedule_id)
+          : data.recent_runs;
+        return okResult({
+          ok: true,
+          scope: data.scope,
+          autonomous_publish_enabled: data.autonomous_publish_enabled ?? false,
+          maintenance: data.maintenance,
+          ...(data.tick ? { tick: data.tick } : {}),
+          schedules,
+          timers,
+          recent_runs: recentRuns,
+        });
+      } catch (error) {
+        return failResult(error);
+      }
+    },
+  );
 
-  server.registerTool("autonomous_schedule_edit", {
-    title: "Edit autonomous daily schedule",
-    description: "Update the Asia/Taipei trigger time or daily cap (1-5) of an existing autonomous schedule using optimistic revision CAS.",
-    inputSchema: z.strictObject({
-      request_id: idSchema.optional(),
-      schedule_id: idSchema,
-      expected_revision: z.number().int().positive(),
-      time_taipei: taipeiTimeSchema,
-      daily_cap: z.number().int().min(1).max(5),
-    }),
-    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
-  }, async (input) => {
-    const id = input.request_id ?? randomUUID();
-    try {
-      const startMinute = parseTaipeiTime(input.time_taipei);
-      const data = await adminRequest<{ outcome: string; schedule: unknown }>(
-        `/api/v1/admin/schedules/${encodeURIComponent(input.schedule_id)}`,
-        {
-          method: "PUT",
-          body: JSON.stringify({
-            expected_revision: input.expected_revision,
-            start_minute: startMinute,
-            target_count: input.daily_cap,
-          }),
-        },
-        id,
-      );
-      return result({ request_id: id, outcome: data.outcome, schedule: enrichSchedule(data.schedule) });
-    } catch (error) {
-      return errorResult(error, id);
-    }
-  });
+  server.registerTool(
+    "autonomous_schedule_create",
+    {
+      title: "Create Autonomous Schedule",
+      description:
+        "Create a dynamic autonomous YouTube lesson schedule supporting either fixed intervals (e.g. every 30 min, 1 hour, or 2 hours x 3 lessons) or daily Asia/Taipei schedule, with optional cumulative target limit (total_target_count), cutoff time (stop_at_taipei), daily cap (max 5/day), and auto_publish gate.",
+      inputSchema: {
+        schedule_id: z.string().regex(ID_PATTERN).optional().describe("Schedule ID (default: bbc-autonomous-default)."),
+        request_id: z.string().regex(ID_PATTERN).optional().describe("Idempotency request key."),
+        mode: z.enum(["interval", "daily"]).optional().describe("Schedule mode: 'interval' for repeating minutes, 'daily' for fixed Asia/Taipei time."),
+        interval_minutes: z.number().int().min(1).max(1440).optional().describe("Interval in minutes (1..1440), e.g. 30, 60, or 120."),
+        time_taipei: z.string().regex(TAIPEI_TIME_PATTERN).optional().describe("Daily trigger time in Asia/Taipei (HH:MM), e.g. 08:00."),
+        per_run_count: z.number().int().min(1).max(10).optional().describe("Lessons to admit per scheduled trigger (default: 1 for interval, daily_cap for daily; max 5)."),
+        daily_cap: z.number().int().min(1).max(20).optional().describe("Maximum lessons admitted per Asia/Taipei day (current policy max: 5)."),
+        total_target_count: z.number().int().min(1).max(1000).optional().describe("Optional cumulative completed-lesson target before auto-stopping, e.g. 10."),
+        stop_at_taipei: z.string().min(4).max(64).optional().describe("Optional stop time in Asia/Taipei (HH:MM, YYYY-MM-DD HH:MM, or ISO-8601), e.g. 22:00."),
+        allowed_channel_ids: z.array(z.string().regex(CHANNEL_PATTERN)).min(1).max(100).optional().describe("Optional YouTube channel allowlist; defaults to enabled production channels."),
+        auto_publish: z.boolean().optional().describe("Request auto-publication to Firebase/ELP after quality gate (requires Coordinator approval flag)."),
+        activate: z.boolean().optional().describe("Activate schedule immediately (default: true)."),
+        run_immediately: z.boolean().optional().describe("Trigger the first run immediately upon activation instead of waiting one interval."),
+      },
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+    },
+    async (args) => {
+      try {
+        const scheduleId = args.schedule_id ?? "bbc-autonomous-default";
+        const key = idempotencyKey("create", args.request_id, { scheduleId, ...args });
+        const mode = args.mode ?? (args.interval_minutes !== undefined ? "interval" : "daily");
+        const startMinute = mode === "daily" ? parseTaipeiMinute(args.time_taipei ?? "08:00") : undefined;
+        const stopAtMs = args.stop_at_taipei !== undefined ? parseStopAtTaipei(args.stop_at_taipei) : undefined;
+        const dailyCap = args.daily_cap ?? (mode === "daily" ? 5 : undefined);
 
-  server.registerTool("autonomous_schedule_control", {
-    title: "Control autonomous daily schedule",
-    description: "Activate, pause, resume, or cancel an autonomous schedule on the Coordinator using optimistic revision CAS.",
-    inputSchema: z.strictObject({
-      request_id: idSchema.optional(),
-      schedule_id: idSchema,
-      expected_revision: z.number().int().positive(),
-      action: z.enum(["ACTIVATE", "PAUSE", "RESUME", "CANCEL"]),
-    }),
-    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
-  }, async (input) => {
-    const id = input.request_id ?? randomUUID();
-    try {
-      const data = await adminRequest<{ outcome: string; schedule: unknown }>(
-        `/api/v1/admin/schedules/${encodeURIComponent(input.schedule_id)}/control`,
-        {
-          method: "POST",
-          body: JSON.stringify({
-            expected_revision: input.expected_revision,
-            action: input.action,
-          }),
-        },
-        id,
-      );
-      return result({ request_id: id, outcome: data.outcome, schedule: enrichSchedule(data.schedule) });
-    } catch (error) {
-      return errorResult(error, id);
-    }
-  });
+        const body: Record<string, unknown> = {
+          schedule_id: scheduleId,
+          mode,
+          ...(args.interval_minutes !== undefined ? { interval_minutes: args.interval_minutes } : {}),
+          ...(startMinute !== undefined ? { start_minute: startMinute } : {}),
+          ...(args.per_run_count !== undefined ? { per_run_count: args.per_run_count } : {}),
+          ...(dailyCap !== undefined ? { daily_cap: dailyCap } : {}),
+          ...(args.total_target_count !== undefined ? { total_target_count: args.total_target_count } : {}),
+          ...(stopAtMs !== undefined ? { stop_at_ms: stopAtMs } : {}),
+          ...(args.allowed_channel_ids !== undefined ? { allowed_channel_ids: args.allowed_channel_ids } : {}),
+          ...(args.auto_publish !== undefined ? { auto_publish: args.auto_publish } : {}),
+          ...(args.activate !== undefined ? { activate: args.activate } : {}),
+          ...(args.run_immediately !== undefined ? { run_immediately: args.run_immediately } : {}),
+        };
+
+        const data = await adminRequest<{ outcome: string; schedule: ScheduleRecordView; autonomous_publish_enabled?: boolean }>(
+          "/api/v1/admin/schedules",
+          {
+            method: "POST",
+            headers: { "idempotency-key": key },
+            body: JSON.stringify(body),
+          },
+        );
+        return okResult({ ok: true, ...data });
+      } catch (error) {
+        return failResult(error);
+      }
+    },
+  );
+
+  server.registerTool(
+    "autonomous_schedule_edit",
+    {
+      title: "Edit Autonomous Schedule",
+      description:
+        "Dynamically update schedule frequency (interval_minutes or time_taipei), per_run_count, daily_cap, cumulative total_target_count, stop_at_taipei cutoff, channels, or auto_publish while preserving CAS concurrency safety.",
+      inputSchema: {
+        schedule_id: z.string().regex(ID_PATTERN).describe("Target schedule ID."),
+        request_id: z.string().regex(ID_PATTERN).optional().describe("Idempotency request key."),
+        expected_revision: z.number().int().positive().optional().describe("Current schedule revision for CAS; auto-fetched if omitted."),
+        mode: z.enum(["interval", "daily"]).optional().describe("Switch schedule mode between 'interval' and 'daily'."),
+        interval_minutes: z.number().int().min(1).max(1440).optional().describe("Updated interval in minutes."),
+        time_taipei: z.string().regex(TAIPEI_TIME_PATTERN).optional().describe("Updated daily trigger time in Asia/Taipei (HH:MM)."),
+        per_run_count: z.number().int().min(1).max(10).optional().describe("Updated lessons admitted per trigger."),
+        daily_cap: z.number().int().min(1).max(20).optional().describe("Updated daily admission cap (policy max: 5)."),
+        total_target_count: z.number().int().min(1).max(1000).optional().describe("Updated cumulative lesson target."),
+        clear_total_target: z.boolean().optional().describe("Clear cumulative lesson target limit."),
+        stop_at_taipei: z.string().min(4).max(64).optional().describe("Updated stop time in Asia/Taipei."),
+        clear_stop_at: z.boolean().optional().describe("Clear stop time cutoff."),
+        allowed_channel_ids: z.array(z.string().regex(CHANNEL_PATTERN)).min(1).max(100).optional().describe("Updated channel allowlist."),
+        auto_publish: z.boolean().optional().describe("Updated auto_publish request flag."),
+        run_immediately: z.boolean().optional().describe("Schedule next run immediately after applying edit."),
+      },
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+    },
+    async (args) => {
+      try {
+        const expectedRevision = await resolveRevision(args.schedule_id, args.expected_revision);
+        const key = idempotencyKey("edit", args.request_id, { ...args, expectedRevision, nonce: args.request_id ? undefined : randomUUID() });
+        const startMinute = args.time_taipei !== undefined ? parseTaipeiMinute(args.time_taipei) : undefined;
+        const stopAtMs = args.stop_at_taipei !== undefined ? parseStopAtTaipei(args.stop_at_taipei) : undefined;
+
+        const body: Record<string, unknown> = {
+          expected_revision: expectedRevision,
+          ...(args.mode !== undefined ? { mode: args.mode } : {}),
+          ...(args.interval_minutes !== undefined ? { interval_minutes: args.interval_minutes } : {}),
+          ...(startMinute !== undefined ? { start_minute: startMinute } : {}),
+          ...(args.per_run_count !== undefined ? { per_run_count: args.per_run_count } : {}),
+          ...(args.daily_cap !== undefined ? { daily_cap: args.daily_cap } : {}),
+          ...(args.total_target_count !== undefined ? { total_target_count: args.total_target_count } : {}),
+          ...(args.clear_total_target !== undefined ? { clear_total_target: args.clear_total_target } : {}),
+          ...(stopAtMs !== undefined ? { stop_at_ms: stopAtMs } : {}),
+          ...(args.clear_stop_at !== undefined ? { clear_stop_at: args.clear_stop_at } : {}),
+          ...(args.allowed_channel_ids !== undefined ? { allowed_channel_ids: args.allowed_channel_ids } : {}),
+          ...(args.auto_publish !== undefined ? { auto_publish: args.auto_publish } : {}),
+          ...(args.run_immediately !== undefined ? { run_immediately: args.run_immediately } : {}),
+        };
+
+        const data = await adminRequest<{ outcome: string; schedule: ScheduleRecordView; autonomous_publish_enabled?: boolean }>(
+          `/api/v1/admin/schedules/${encodeURIComponent(args.schedule_id)}`,
+          {
+            method: "PUT",
+            headers: { "idempotency-key": key },
+            body: JSON.stringify(body),
+          },
+        );
+        return okResult({ ok: true, ...data });
+      } catch (error) {
+        return failResult(error);
+      }
+    },
+  );
+
+  server.registerTool(
+    "autonomous_schedule_control",
+    {
+      title: "Control Autonomous Schedule",
+      description: "Start/activate, pause, resume, or stop/cancel an autonomous YouTube schedule.",
+      inputSchema: {
+        schedule_id: z.string().regex(ID_PATTERN).describe("Target schedule ID."),
+        action: z.enum(["ACTIVATE", "START", "PAUSE", "RESUME", "CANCEL", "STOP"]).describe("Lifecycle transition action."),
+        request_id: z.string().regex(ID_PATTERN).optional().describe("Idempotency request key."),
+        expected_revision: z.number().int().positive().optional().describe("Current schedule revision for CAS; auto-fetched if omitted."),
+      },
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+    },
+    async (args) => {
+      try {
+        const expectedRevision = await resolveRevision(args.schedule_id, args.expected_revision);
+        const key = idempotencyKey("ctl", args.request_id, {
+          schedule_id: args.schedule_id,
+          action: args.action,
+          expectedRevision,
+          nonce: args.request_id ? undefined : randomUUID(),
+        });
+        const data = await adminRequest<{ outcome: string; schedule: ScheduleRecordView }>(
+          `/api/v1/admin/schedules/${encodeURIComponent(args.schedule_id)}/control`,
+          {
+            method: "POST",
+            headers: { "idempotency-key": key },
+            body: JSON.stringify({ expected_revision: expectedRevision, action: args.action }),
+          },
+        );
+        return okResult({ ok: true, ...data });
+      } catch (error) {
+        return failResult(error);
+      }
+    },
+  );
 }

@@ -24,6 +24,7 @@ import {
   registerArtifact, registerWorkflow, releaseLease, renewLease, reportCheckpoint,
   canUpdateWorkerCapabilities, getBbcWorkerToolCapabilities, hasBbcWorkflowAccess, listJobArtifacts, listJobQualityReceipts, revokeWorker, stats, submitQualityReceipt, updateBbcWorkerToolCapabilities, updateWorkerCapabilities,
   assertPublicationQualityPayload, deriveV3PublicationQualityReceipt, claimPublication, preparePublication, finishPublication, failPublication, renewPublicationOwnership, isScheduledPublication, executeSchedulerControl, getCoordinatorMaintenance, setCoordinatorMaintenance, workerCanAccessWorkflow,
+  admitAutonomousRun, claimDueAutonomousRun, controlDynamicSchedule, createDynamicSchedule, editDynamicSchedule, listDynamicSchedules, tickDynamicSchedules,
   planOriginalCanary, activateOriginalCanary, originalCanaryAssignment, requestOriginalProduction, originalProductionAssignment, originalProductionPublication, originalRequestStatus, startOriginalText, startOriginalGeneration, finishOriginalGeneration, captureOriginalGeneration, originalGenerationStatus, readContentPublicationClaim, inspectPrivateContentPublication, preparePrivateContentCanary, revalidatePrivateContentCanary, type CoordinatorStatus, type StageDefinition, type PublicationRow,
 } from "./store.js";
 import { publisherCredentialMatches, type BbcFirebaseTarget } from "../publisher/contract.js";
@@ -36,6 +37,8 @@ export type CoordinatorServerOptions = { authenticSources?:unknown; originalGene
   originalProductionWorkerId?:string;
   originalTextReserveCents?:number;
   schedulerRoot?: SchedulerRoot;
+  autonomousAutoPublishEnabled?: boolean;
+  autonomousTimerIntervalMs?: number;
   isolatedScheduledPublication?:IsolatedScheduledPublicationOptions;
   /** @deprecated Accepted for legacy fixture compatibility only; no embedded Publisher is started. */
   firebasePublisher?:{target:BbcFirebaseTarget;credentialProvider:()=>Promise<string>|string;publisherId:string;catalogProtocol?:2|3}; publisherTestHooks?:unknown };
@@ -339,56 +342,35 @@ export function createCoordinatorServer(options:CoordinatorServerOptions):Server
       if(method==="GET"&&path==="/readyz"){db.prepare("SELECT 1").get();return send(res,200,{status:"ready",schema_version:4,database_schema_version:Number(db.pragma("user_version",{simple:true})),maintenance_protocol:MAINTENANCE_PROTOCOL,private_projection_mode:"off",projection_config_recovery_contract:1,publisher_projection_required:options.publisherProjectionRequired===true,publisher_projection_canary:options.publisherProjectionCanaryMaterialId!==undefined,...(options.unifiedContentCanaryMaterialId?{unified_content_canary_protocol:1}:{})});}
       if(path===`${API}/admin/schedules`||path.startsWith(`${API}/admin/schedules/`)){
         if(!adminAllowed(req,options.adminToken))return fail(res,401,"COORDINATOR_ADMIN_AUTH_REQUIRED",requestId);
-        if(!options.schedulerRoot)return fail(res,503,"COORDINATOR_SCHEDULER_NOT_ENABLED",requestId);
-        const root=options.schedulerRoot;
-        const scheduleActor=(commandKey:string):SchedulerActor=>({
-          principal:"owner-admin",requestId:commandKey,contract:root.contract,role:"OWNER",
-          flags:{toolsVisible:true,timer:false,scheduledAdmission:false,executor:false,autopublish:false},
-          grantActive:true,
-          resources:{manualHeadroomVerified:true,manualDemand:false,automaticSlots:1,watermarksSafe:true},
-          materialLookup:{checked:false,existingVideoIds:[]},
-        });
-        const readSchedule=(scheduleId:string)=>{
-          const row=db.prepare("SELECT body FROM scheduler_policies WHERE schedule_id=?").get(scheduleId) as {body:string}|undefined;
-          return row?JSON.parse(row.body) as Record<string,unknown>:null;
-        };
+        const publishAuthorized=options.autonomousAutoPublishEnabled===true&&!!options.publisherTarget&&!!options.publisherToken&&!!options.publisherBaseUrl;
+        const scheduleScope=options.schedulerRoot?.scope??{environment:"unified",project:options.publisherTarget?.project??"local"};
         if(method==="GET"&&path===`${API}/admin/schedules`){
-          const schedules=(db.prepare("SELECT body FROM scheduler_policies ORDER BY schedule_id").all() as Array<{body:string}>).map(row=>JSON.parse(row.body));
-          const hasTimers=Boolean(db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='autonomous_timers'").get());
-          const timers=hasTimers?db.prepare("SELECT schedule_id,next_day,next_due_ms FROM autonomous_timers ORDER BY schedule_id").all():[];
-          const recentRuns=(db.prepare("SELECT body FROM scheduler_runs ORDER BY business_date DESC,run_id DESC LIMIT 20").all() as Array<{body:string}>).map(row=>JSON.parse(row.body));
-          return send(res,200,{scope:root.scope,schedules,timers,recent_runs:recentRuns});
+          return send(res,200,{scope:scheduleScope,autonomous_publish_enabled:publishAuthorized,maintenance:getCoordinatorMaintenance(db),...listDynamicSchedules(db)});
+        }
+        if(method==="POST"&&path===`${API}/admin/schedules/tick`){
+          const tick=tickDynamicSchedules(db);
+          return send(res,200,{scope:scheduleScope,autonomous_publish_enabled:publishAuthorized,tick,...listDynamicSchedules(db)});
         }
         const key=req.headers["idempotency-key"];
         if(typeof key!=="string"||!idSchema.safeParse(key).success)throw new Error("COORDINATOR_IDEMPOTENCY_KEY_REQUIRED");
         if(method==="POST"&&path===`${API}/admin/schedules`){
           const input=parsed(z.object({
             schedule_id:idSchema,
-            start_minute:z.number().int().min(0).max(1439),
-            target_count:z.number().int().min(1).max(PHYSICAL_DAY_CAP),
-            allowed_channel_ids:z.array(idSchema).min(1).max(100),
+            mode:z.enum(["interval","daily"]).optional(),
+            interval_minutes:z.number().int().min(1).max(1440).optional(),
+            start_minute:z.number().int().min(0).max(1439).optional(),
+            per_run_count:z.number().int().min(1).max(PHYSICAL_DAY_CAP).optional(),
+            target_count:z.number().int().min(1).max(PHYSICAL_DAY_CAP).optional(),
+            daily_cap:z.number().int().min(1).max(PHYSICAL_DAY_CAP).optional(),
+            total_target_count:z.number().int().min(1).max(1000).optional(),
+            stop_at_ms:z.number().int().positive().optional(),
+            allowed_channel_ids:z.array(idSchema).min(1).max(100).optional(),
+            auto_publish:z.boolean().optional(),
             activate:z.boolean().optional(),
+            run_immediately:z.boolean().optional(),
           }).strict(),await jsonBody(req));
-          const outcome=db.transaction(()=>{
-            const created=executeSchedulerControl(db,scheduleActor(`${key}-create`),{
-              type:"CREATE_SCHEDULE",
-              policy:{
-                scheduleId:input.schedule_id,scope:root.scope,revision:1,status:"DRAFT",
-                startMinute:input.start_minute,targetCount:input.target_count,
-                allowedChannelIds:input.allowed_channel_ids,physicalDayCap:PHYSICAL_DAY_CAP,
-              },
-            });
-            if(!created.ok)throw Error(`SCHEDULER_${created.reason}`);
-            if(input.activate!==false){
-              const activated=executeSchedulerControl(db,scheduleActor(`${key}-activate`),{
-                type:"CONTROL_SCHEDULE",scheduleId:input.schedule_id,expectedRevision:1,action:"ACTIVATE",
-              });
-              if(!activated.ok)throw Error(`SCHEDULER_${activated.reason}`);
-              return activated.value;
-            }
-            return created.value;
-          }).immediate();
-          return send(res,200,{outcome,schedule:readSchedule(input.schedule_id)});
+          const created=createDynamicSchedule(db,key,input);
+          return send(res,200,{...created,autonomous_publish_enabled:publishAuthorized});
         }
         const editMatch=path.match(new RegExp(`^${API}/admin/schedules/([^/]+)$`));
         if(method==="PUT"&&editMatch){
@@ -396,15 +378,22 @@ export function createCoordinatorServer(options:CoordinatorServerOptions):Server
           if(!idSchema.safeParse(scheduleId).success)throw new InputValidationError([{path:"schedule_id",code:"invalid_string"}]);
           const input=parsed(z.object({
             expected_revision:z.number().int().positive(),
-            start_minute:z.number().int().min(0).max(1439),
-            target_count:z.number().int().min(1).max(PHYSICAL_DAY_CAP),
+            mode:z.enum(["interval","daily"]).optional(),
+            interval_minutes:z.number().int().min(1).max(1440).optional(),
+            start_minute:z.number().int().min(0).max(1439).optional(),
+            per_run_count:z.number().int().min(1).max(PHYSICAL_DAY_CAP).optional(),
+            target_count:z.number().int().min(1).max(PHYSICAL_DAY_CAP).optional(),
+            daily_cap:z.number().int().min(1).max(PHYSICAL_DAY_CAP).optional(),
+            total_target_count:z.number().int().min(1).max(1000).optional(),
+            clear_total_target:z.boolean().optional(),
+            stop_at_ms:z.number().int().positive().optional(),
+            clear_stop_at:z.boolean().optional(),
+            allowed_channel_ids:z.array(idSchema).min(1).max(100).optional(),
+            auto_publish:z.boolean().optional(),
+            run_immediately:z.boolean().optional(),
           }).strict(),await jsonBody(req));
-          const decision=executeSchedulerControl(db,scheduleActor(key),{
-            type:"EDIT_SCHEDULE",scheduleId,expectedRevision:input.expected_revision,
-            startMinute:input.start_minute,targetCount:input.target_count,
-          });
-          if(!decision.ok)throw Error(`SCHEDULER_${decision.reason}`);
-          return send(res,200,{outcome:decision.value,schedule:readSchedule(scheduleId)});
+          const edited=editDynamicSchedule(db,key,scheduleId,input);
+          return send(res,200,{...edited,autonomous_publish_enabled:publishAuthorized});
         }
         const controlMatch=path.match(new RegExp(`^${API}/admin/schedules/([^/]+)/control$`));
         if(method==="POST"&&controlMatch){
@@ -412,13 +401,9 @@ export function createCoordinatorServer(options:CoordinatorServerOptions):Server
           if(!idSchema.safeParse(scheduleId).success)throw new InputValidationError([{path:"schedule_id",code:"invalid_string"}]);
           const input=parsed(z.object({
             expected_revision:z.number().int().positive(),
-            action:z.enum(["ACTIVATE","PAUSE","RESUME","CANCEL"]),
+            action:z.enum(["ACTIVATE","START","PAUSE","RESUME","CANCEL","STOP"]),
           }).strict(),await jsonBody(req));
-          const decision=executeSchedulerControl(db,scheduleActor(key),{
-            type:"CONTROL_SCHEDULE",scheduleId,expectedRevision:input.expected_revision,action:input.action,
-          });
-          if(!decision.ok)throw Error(`SCHEDULER_${decision.reason}`);
-          return send(res,200,{outcome:decision.value,schedule:readSchedule(scheduleId)});
+          return send(res,200,controlDynamicSchedule(db,key,scheduleId,input.expected_revision,input.action));
         }
       }
       if(scheduled&&method==="POST"){
@@ -736,6 +721,36 @@ export function createCoordinatorServer(options:CoordinatorServerOptions):Server
         }
         return fail(res,404,"COORDINATOR_DISCOVERY_SWEEP_ROUTE_NOT_FOUND",requestId);
       }
+      if(method==="POST"&&path===`${API}/workflows/bbc-pipeline-v1/autonomous-runs/claim-due`){
+        if(!workerCanAccessWorkflow(db,worker.capabilities,"bbc-pipeline-v1"))return fail(res,403,"COORDINATOR_WORKFLOW_FORBIDDEN",requestId);
+        const input=parsed(z.object({lease_ms:z.number().int().min(30_000).max(600_000).optional()}).strict(),await jsonBody(req));
+        const claimed=claimDueAutonomousRun(db,worker.worker_id,input.lease_ms);
+        return send(res,200,{
+          ...claimed,
+          autonomous_publish_authorized:options.autonomousAutoPublishEnabled===true&&!!options.publisherTarget&&!!options.publisherToken&&!!options.publisherBaseUrl,
+          maintenance_control:maintenanceStatus(db,{type:"WORKER",id:worker.worker_id}),
+        });
+      }
+      const autonomousAdmitMatch=path.match(new RegExp(`^${API}/workflows/bbc-pipeline-v1/autonomous-runs/([^/]+)/admit$`));
+      if(method==="POST"&&autonomousAdmitMatch){
+        if(!workerCanAccessWorkflow(db,worker.capabilities,"bbc-pipeline-v1"))return fail(res,403,"COORDINATOR_WORKFLOW_FORBIDDEN",requestId);
+        const runId=decodeURIComponent(autonomousAdmitMatch[1]!);
+        const input=parsed(z.object({
+          candidates:z.array(z.object({
+            video_id:z.string().regex(/^[A-Za-z0-9_-]{11}$|^bbc-[A-Za-z0-9_-]{11}$/),
+            title:z.string().trim().min(1).max(500),
+            source_channel_id:z.string().regex(/^UC[A-Za-z0-9_-]{22}$/),
+            source_channel_name:z.string().trim().min(1).max(200).optional(),
+            source_url:z.url().max(2048).optional(),
+            published_at:z.string().min(4).max(100),
+            live_status:z.string().max(40).optional(),
+          }).strict()).max(100),
+        }).strict(),await jsonBody(req));
+        const key=req.headers["idempotency-key"];
+        if(typeof key!=="string"||!idSchema.safeParse(key).success)throw new Error("COORDINATOR_IDEMPOTENCY_KEY_REQUIRED");
+        const result=idempotent(db,`auto-admit-${hashCanonical([worker.worker_id,runId]).slice(0,32)}`,key,input,Date.now(),()=>admitAutonomousRun(db,runId,worker.worker_id,input.candidates));
+        return send(res,200,result);
+      }
       const workflowJobs=path.match(new RegExp(`^${API}/workflows/([^/]+)/jobs$`));
       if(method==="GET"&&workflowJobs){const workflowId=decodeURIComponent(workflowJobs[1]!);if(scopedOriginal&&workflowId==="original-content-v1")return fail(res,403,"ORIGINAL_CANARY_EXACT_JOB_REQUIRED",requestId);if(!workerCanAccessWorkflow(db,worker.capabilities,workflowId))return fail(res,403,"COORDINATOR_WORKFLOW_FORBIDDEN",requestId);const rawStatus=url.searchParams.get("status"),status=rawStatus as CoordinatorStatus|null,rawToday=url.searchParams.get("today_only");if(rawToday!==null&&!['true','false'].includes(rawToday))throw Error("COORDINATOR_QUERY_FILTER_INVALID");const todayOnly=rawToday==="true";const page=listWorkflowJobPage(db,{workflow_id:workflowId,...(status?{status}:{}),limit:Number(url.searchParams.get("limit")??50),offset:Number(url.searchParams.get("offset")??0),...(todayOnly?{today_only:true}:{})});const maintenance=getCoordinatorMaintenance(db);return send(res,200,{...page,jobs:page.jobs.map(({checkpoint,...job})=>({...job,source_channel_id:checkpoint.source_channel_id??null,published_at:checkpoint.published_at??null,quality_pipeline_version:checkpoint.quality_pipeline_version??null,live_status:checkpoint.live_status??null,caption_source_state:(checkpoint.v3_source_caption as Record<string,unknown>|undefined)?.source_state??(checkpoint.v3_caption_hint as Record<string,unknown>|undefined)?.source_state??"UNKNOWN",transcript_path:checkpoint.v3_transcript_path??null})),applied_filters:{today_only:todayOnly},coordinator_maintenance:{enabled:maintenance.enabled,generation:maintenance.generation},maintenance_control:maintenanceStatus(db,{type:"WORKER",id:worker.worker_id}),...(workflowId==="bbc-pipeline-v1"?{worker_pool:getBbcWorkerPool(db,worker.worker_id),bbc_batch:getBbcBatchState(db),discovery_policy:youtubeDiscoveryPolicy(),youtube_pipeline_version:1}:{})});}
       if(method==="POST"&&workflowJobs){
@@ -793,7 +808,7 @@ export function createCoordinatorServer(options:CoordinatorServerOptions):Server
       const artifactGet=path.match(new RegExp(`^${API}/jobs/([^/]+)/artifacts/([a-f0-9]{64})/content$`));
       if(method==="GET"&&artifactGet){const jobId=decodeURIComponent(artifactGet[1]!),sha=artifactGet[2]!,fencingToken=Number(req.headers["x-fencing-token"]);if(!Number.isSafeInteger(fencingToken)||fencingToken<1)throw new Error("COORDINATOR_FENCING_TOKEN_REQUIRED");assertRequestLease(jobId,fencingToken);if(!db.prepare("SELECT 1 FROM coordinator_artifact_refs WHERE job_id=? AND sha256=? LIMIT 1").get(jobId,sha))return fail(res,404,"COORDINATOR_ARTIFACT_NOT_FOUND",requestId);const target=artifactPath(artifactRoot,sha);if(!existsSync(target.path))return fail(res,404,"COORDINATOR_ARTIFACT_NOT_FOUND",requestId);const size=await verifyStoredArtifact(target.path,sha,maxArtifactBytes);res.writeHead(200,{"content-type":"application/octet-stream","content-length":String(size),"cache-control":"private, no-store","x-content-sha256":sha});await pipeline(createReadStream(target.path),res);return;}
       const jobMatch=path.match(new RegExp(`^${API}/jobs/([^/]+)(?:/(.*))?$`));
-      if(jobMatch){const jobId=decodeURIComponent(jobMatch[1]!),action=jobMatch[2]??"";if(method==="GET"&&!action){const fencingToken=Number(req.headers["x-fencing-token"]);if(!Number.isSafeInteger(fencingToken)||fencingToken<1)throw new Error("COORDINATOR_FENCING_TOKEN_REQUIRED");assertRequestLease(jobId,fencingToken);const job=getJob(db,jobId);if(!job)return fail(res,404,"COORDINATOR_JOB_NOT_FOUND",requestId);const recovery=db.prepare("SELECT original_status FROM coordinator_bbc_recovery_leases WHERE job_id=? AND fencing_token=?").get(jobId,fencingToken) as {original_status:string}|undefined;return send(res,200,{job:{...job,recovery_status:recovery?.original_status??null},publication_limits:{artifact_bytes:maxArtifactBytes,media_bytes:BBC_PUBLICATION_MAX_MEDIA,small_bytes:BBC_PUBLICATION_MAX_SMALL,title_chars:BBC_PUBLICATION_MAX_TITLE_LENGTH,publisher_configured:!!options.publisherTarget&&!!options.publisherToken&&!!options.publisherBaseUrl}});}
+      if(jobMatch){const jobId=decodeURIComponent(jobMatch[1]!),action=jobMatch[2]??"";if(method==="GET"&&!action){const fencingToken=Number(req.headers["x-fencing-token"]);if(!Number.isSafeInteger(fencingToken)||fencingToken<1)throw new Error("COORDINATOR_FENCING_TOKEN_REQUIRED");assertRequestLease(jobId,fencingToken);const job=getJob(db,jobId);if(!job)return fail(res,404,"COORDINATOR_JOB_NOT_FOUND",requestId);const recovery=db.prepare("SELECT original_status FROM coordinator_bbc_recovery_leases WHERE job_id=? AND fencing_token=?").get(jobId,fencingToken) as {original_status:string}|undefined;return send(res,200,{job:{...job,recovery_status:recovery?.original_status??null},publication_limits:{artifact_bytes:maxArtifactBytes,media_bytes:BBC_PUBLICATION_MAX_MEDIA,small_bytes:BBC_PUBLICATION_MAX_SMALL,title_chars:BBC_PUBLICATION_MAX_TITLE_LENGTH,publisher_configured:!!options.publisherTarget&&!!options.publisherToken&&!!options.publisherBaseUrl,autonomous_publish_authorized:options.autonomousAutoPublishEnabled===true&&!!options.publisherTarget&&!!options.publisherToken&&!!options.publisherBaseUrl}});}
         if(method==="GET"&&action==="artifacts"){const fencingToken=Number(req.headers["x-fencing-token"]);assertRequestLease(jobId,fencingToken);const artifacts=listJobArtifacts(db,jobId) as Array<Record<string,any>>;const job=getJob(db,jobId)!;return send(res,200,{artifacts,manifest_hash:coordinatorPublicationManifestHash(job,artifacts)});}
         if(method==="GET"&&action==="quality-receipts"){const fencingToken=Number(req.headers["x-fencing-token"]);assertRequestLease(jobId,fencingToken);return send(res,200,{receipts:listJobQualityReceipts(db,jobId)});}
         if(method==="POST"&&action==="original-text/start"){
@@ -921,6 +936,7 @@ export function createCoordinatorServer(options:CoordinatorServerOptions):Server
           if(!publicationTarget)return fail(res,503,"COORDINATOR_SERVER_PUBLISHER_UNAVAILABLE",requestId,true);
           const input=parsed(publicationSchema,await jsonBody(req));assertRequestSlot(jobId,input.fencing_token);
           const savedJob=getJob(db,jobId);if(!savedJob)return fail(res,404,"COORDINATOR_JOB_NOT_FOUND",requestId);
+          if(savedJob.checkpoint?.admitted_by==="dynamic_scheduler"&&options.autonomousAutoPublishEnabled!==true)return fail(res,403,"COORDINATOR_AUTONOMOUS_PUBLISH_HOLD",requestId);
           if(isContentWorkflow(savedJob.workflow_id))return fail(res,409,"CONTENT_PUBLICATION_NOT_ENABLED",requestId);
           if(input.require_server_native){
             if(!options.museNativeValidator||savedJob.checkpoint.quality_pipeline_version!==3)throw Error("COORDINATOR_NATIVE_PUBLICATION_POLICY_REQUIRED");
@@ -941,7 +957,7 @@ export function createCoordinatorServer(options:CoordinatorServerOptions):Server
       return fail(res,404,"COORDINATOR_ROUTE_NOT_FOUND",requestId);
     }catch(error){
       const code=error instanceof Error?error.message:"COORDINATOR_INTERNAL_ERROR";
-      const status=maintenanceHttpStatus(code)??(code==="ORIGINAL_BUDGET_EXHAUSTED"||code.startsWith("SCHEDULER_")?409:code.includes("MAINTENANCE_DRAINING")?503:code.includes("AUTH")?401:code.includes("FORBIDDEN")?403:code.includes("NOT_FOUND")?404:code.includes("CONFLICT")||code.includes("LEASE_LOST")||code.includes("ALREADY")||code.includes("EXISTS")||code.includes("IMMUTABLE")||code.includes("GATES_INCOMPLETE")||code.includes("STATE_INVALID")||code.includes("MAINTENANCE_NOT_DRAINED")||code.includes("MAINTENANCE_GENERATION_MISMATCH")?409:code.includes("TOO_LARGE")||code.includes("QUOTA_EXCEEDED")?413:code.includes("INVALID")||code.includes("REQUIRED")||code.includes("RANGE")||code.includes("LIMIT")||code.includes("MISMATCH")?400:500);
+      const status=maintenanceHttpStatus(code)??(code.includes("NOT_FOUND")?404:code==="ORIGINAL_BUDGET_EXHAUSTED"||code.startsWith("SCHEDULER_")?409:code.includes("MAINTENANCE_DRAINING")?503:code.includes("AUTH")?401:code.includes("FORBIDDEN")?403:code.includes("CONFLICT")||code.includes("LEASE_LOST")||code.includes("ALREADY")||code.includes("EXISTS")||code.includes("IMMUTABLE")||code.includes("GATES_INCOMPLETE")||code.includes("STATE_INVALID")||code.includes("MAINTENANCE_NOT_DRAINED")||code.includes("MAINTENANCE_GENERATION_MISMATCH")?409:code.includes("TOO_LARGE")||code.includes("QUOTA_EXCEEDED")?413:code.includes("INVALID")||code.includes("REQUIRED")||code.includes("RANGE")||code.includes("LIMIT")||code.includes("MISMATCH")||code.includes("EXCEEDS")||code.includes("MUST_BE_FUTURE")?400:500);
       if(status===500)console.error(JSON.stringify({event:"coordinator_request_failed",request_id:requestId,error_code:code}));
       if(!res.headersSent && error instanceof InputValidationError)send(res,400,{error:{code,message:"coordinator input invalid",retryable:false,request_id:requestId,fields:error.fields}});
       else if(!res.headersSent)fail(res,status,code,requestId);
@@ -952,6 +968,9 @@ export function createCoordinatorServer(options:CoordinatorServerOptions):Server
   const recoveryScan=()=>{try{scanStaleMaintenance(db);}catch{console.error(JSON.stringify({event:"maintenance_recovery_scan_failed"}));}};
   recoveryScan();
   const maintenanceTimer=setInterval(recoveryScan,15_000);maintenanceTimer.unref();
-  server.on("close",()=>{clearInterval(maintenanceTimer);nativeStopping=true;if(!databaseClosed){databaseClosed=true;db.close();}});
+  const autonomousTimerMs=options.autonomousTimerIntervalMs??15_000;
+  const autonomousTimer=autonomousTimerMs>0?setInterval(()=>{try{tickDynamicSchedules(db);}catch{console.error(JSON.stringify({event:"autonomous_schedule_tick_failed"}));}},Math.max(50,autonomousTimerMs)):null;
+  autonomousTimer?.unref();
+  server.on("close",()=>{clearInterval(maintenanceTimer);if(autonomousTimer)clearInterval(autonomousTimer);nativeStopping=true;if(!databaseClosed){databaseClosed=true;db.close();}});
   return server;
 }

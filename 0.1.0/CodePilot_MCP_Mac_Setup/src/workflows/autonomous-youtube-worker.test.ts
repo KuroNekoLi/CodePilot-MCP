@@ -1,0 +1,320 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createCoordinatorServer } from "../coordinator/server.js";
+import {
+  admitAutonomousRun,
+  claimDueAutonomousRun,
+  claimNextJob,
+  createDynamicSchedule,
+  createJobs,
+  issueWorker,
+  listDynamicSchedules,
+  openCoordinatorDatabase,
+  registerWorkflow,
+  tickDynamicSchedules,
+} from "../coordinator/store.js";
+import { ADMIN } from "../coordinator/maintenance.js";
+import { maintenanceRoute } from "../coordinator/maintenance-api.js";
+import { BBC_CHANNEL_ID } from "../coordinator/bbc-retention.js";
+import { BBC_COORDINATOR_WORKFLOW } from "../coordinator/bbc-client.js";
+import { runAutonomousWorkerCycle } from "./autonomous-youtube-worker.js";
+
+test("dynamic scheduler enforces today-only, dedup, manual priority, maintenance yield, crash recovery, target limit, and stop_at", async () => {
+  const scratch = await mkdtemp(join(tmpdir(), "autonomous-worker-unit-"));
+  const db = openCoordinatorDatabase(join(scratch, "coord.sqlite3"));
+  try {
+    const worker = issueWorker(db, {
+      worker_id: "auto-worker-1",
+      device_id: "win-dev-1",
+      runtime_id: "node-1",
+      session_id: "sess-1",
+      instance_id: "inst-1",
+      platform: "win32",
+      capabilities: ["workflow.bbc-pipeline-v1", "bbc.pipeline"],
+    });
+    const now = Date.now();
+    registerWorkflow(db, BBC_COORDINATOR_WORKFLOW, now);
+    const todayIso = new Date(now - 60_000).toISOString();
+    const yesterdayIso = new Date(now - 36 * 3_600_000).toISOString();
+
+    // Pre-existing manual duplicate video ID.
+    createJobs(
+      db,
+      "bbc-pipeline-v1",
+      [
+        {
+          job_key: "ExistingV01",
+          title: "Manual duplicate video",
+          checkpoint: {
+            source_channel_id: BBC_CHANNEL_ID,
+            published_at: todayIso,
+            source_url: "https://www.youtube.com/watch?v=ExistingV01",
+          },
+        },
+        {
+          job_key: "ManualFirst",
+          title: "Manual priority job",
+          priority: 0,
+          checkpoint: {
+            source_channel_id: BBC_CHANNEL_ID,
+            published_at: todayIso,
+            source_url: "https://www.youtube.com/watch?v=ManualFirst",
+          },
+        },
+      ],
+      now,
+    );
+
+    // 1. Create interval schedule: every 30 min, 1 per run, stop after 2 completed lessons total.
+    const { schedule } = createDynamicSchedule(
+      db,
+      "create-30m-target2",
+      {
+        schedule_id: "sched-30m-target2",
+        mode: "interval",
+        interval_minutes: 30,
+        per_run_count: 1,
+        daily_cap: 5,
+        total_target_count: 2,
+        allowed_channel_ids: [BBC_CHANNEL_ID],
+        run_immediately: true,
+      },
+      now,
+    );
+    assert.equal(schedule.revision, 2);
+
+    // 2. Maintenance V2 active blocks due run claiming cleanly.
+    const maintStart = maintenanceRoute(
+      db,
+      ADMIN,
+      "POST",
+      "/api/v2/maintenance/sessions",
+      { scope: { type: "GLOBAL", id: "GLOBAL" }, operation_kind: "MANUAL", reason_code: "UPGRADE_TEST" },
+      "maint-key-1",
+    );
+    assert.equal(maintStart.status, 201);
+    const blocked = claimDueAutonomousRun(db, worker.worker_id, 60_000, now);
+    assert.equal(blocked.maintenance_blocked, true);
+    assert.equal(blocked.run, null);
+
+    // End maintenance so scheduler can proceed.
+    const maintBody = maintStart.body as { session_id: string; generation: string };
+    maintenanceRoute(
+      db,
+      ADMIN,
+      "POST",
+      `/api/v2/maintenance/sessions/${maintBody.session_id}/transition`,
+      { generation: maintBody.generation, expected_state_version: 1, action: "cancel", evidence: { kind: "NO_SIDE_EFFECTS" } },
+      "maint-cancel-1",
+    );
+
+    // 3. Crash recovery on autonomous run claim lease expiration.
+    const firstClaim = claimDueAutonomousRun(db, worker.worker_id, 30_000, now);
+    assert.ok(firstClaim.run);
+    const recoveredClaim = claimDueAutonomousRun(db, worker.worker_id, 30_000, now + 31_000);
+    assert.ok(recoveredClaim.run);
+    assert.equal(recoveredClaim.run!.run_id, firstClaim.run!.run_id);
+
+    // 4. Admit filters out yesterday, live stream, unapproved channel, and existing duplicate.
+    const admitted1 = admitAutonomousRun(
+      db,
+      recoveredClaim.run!.run_id,
+      worker.worker_id,
+      [
+        { video_id: "YesterdayV1", title: "Old video", source_channel_id: BBC_CHANNEL_ID, published_at: yesterdayIso },
+        { video_id: "LiveVideo01", title: "Live news", source_channel_id: BBC_CHANNEL_ID, published_at: todayIso, live_status: "is_live" },
+        { video_id: "OtherChan01", title: "Other channel", source_channel_id: "UCK7tptUDHh-RYDsdxO1-5QQ", published_at: todayIso },
+        { video_id: "ExistingV01", title: "Dup video", source_channel_id: BBC_CHANNEL_ID, published_at: todayIso },
+        { video_id: "TodayValid1", title: "Today valid 1", source_channel_id: BBC_CHANNEL_ID, published_at: todayIso },
+        { video_id: "TodayValid2", title: "Today valid 2", source_channel_id: BBC_CHANNEL_ID, published_at: todayIso },
+      ],
+      now + 31_000,
+    );
+    // per_run_count = 1 admits exactly 1 valid video.
+    assert.equal(admitted1.admitted_jobs.length, 1);
+    assert.equal(admitted1.admitted_jobs[0]!.job_key, "TodayValid1");
+    assert.ok(admitted1.skipped_duplicates.includes("ExistingV01"));
+    assert.equal(admitted1.skipped_ineligible.length, 3);
+
+    // 5. Manual job claims BEFORE autonomous job (`priority: 0` > `priority: -10`).
+    const claimedManualFirst = claimNextJob(db, worker.worker_id, "bbc-pipeline-v1", 60_000, now + 31_000);
+    assert.ok(claimedManualFirst);
+    assert.notEqual(claimedManualFirst!.job_key, "TodayValid1");
+
+    // 6. When 2 autonomous jobs reach COMPLETED, cumulative target auto-stops schedule cleanly.
+    const job2 = createJobs(
+      db,
+      "bbc-pipeline-v1",
+      [{ job_key: "TodayValid3", title: "Second lesson", priority: -10, checkpoint: { source_channel_id: BBC_CHANNEL_ID, published_at: todayIso } }],
+      now + 32_000,
+    ).jobs[0]!;
+    db.prepare("INSERT INTO coordinator_autonomous_jobs VALUES(?,?,?,?,?)").run(
+      job2.job_id,
+      "sched-30m-target2",
+      recoveredClaim.run!.run_id,
+      admitted1.schedule.progress.business_date_taipei,
+      now + 32_000,
+    );
+    db.prepare("UPDATE coordinator_jobs SET status = 'COMPLETED' WHERE job_key IN ('TodayValid1','TodayValid3')").run();
+    tickDynamicSchedules(db, now + 33_000);
+    const listed = listDynamicSchedules(db, now + 33_000);
+    const completedSched = listed.schedules.find((s) => s.scheduleId === "sched-30m-target2")!;
+    assert.equal(completedSched.status, "COMPLETED");
+    assert.equal(completedSched.stopReason, "TOTAL_TARGET_REACHED");
+    assert.equal(completedSched.progress.completed_count, 2);
+    assert.equal(completedSched.nextRunAtMs, null);
+
+    // 7. stop_at_ms cutoff transitions schedule to COMPLETED at stop_at_ms.
+    createDynamicSchedule(
+      db,
+      "create-stop-at",
+      {
+        schedule_id: "sched-stop-at",
+        mode: "interval",
+        interval_minutes: 30,
+        per_run_count: 1,
+        stop_at_ms: now + 120_000,
+        allowed_channel_ids: [BBC_CHANNEL_ID],
+      },
+      now,
+    );
+    tickDynamicSchedules(db, now + 120_000);
+    const afterCutoff = listDynamicSchedules(db, now + 120_000).schedules.find((s) => s.scheduleId === "sched-stop-at")!;
+    assert.equal(afterCutoff.status, "COMPLETED");
+    assert.equal(afterCutoff.stopReason, "STOP_AT_REACHED");
+    assert.equal(afterCutoff.nextRunAtMs, null);
+  } finally {
+    db.close();
+    await rm(scratch, { recursive: true, force: true });
+  }
+});
+
+test("autonomous worker runs headless on Coordinator timer and honors COORDINATOR_AUTONOMOUS_PUBLISH_ENABLED fail-closed gate", async () => {
+  const scratch = await mkdtemp(join(tmpdir(), "autonomous-worker-http-"));
+  const adminToken = "http-admin-token-0123456789abcdef";
+  const coordinator = createCoordinatorServer({
+    databasePath: join(scratch, "coordinator.sqlite3"),
+    artifactDirectory: join(scratch, "artifacts"),
+    adminToken,
+    autonomousTimerIntervalMs: 50,
+    autonomousAutoPublishEnabled: false,
+    publisherTarget: { project: "demo-project", bucket: "demo-bucket", uid: "owner-1" },
+    publisherToken: "pub-token",
+    publisherBaseUrl: "http://127.0.0.1:9999",
+  });
+  await new Promise<void>((resolveListen) => coordinator.listen(0, "127.0.0.1", () => resolveListen()));
+  const address = coordinator.address();
+  if (!address || typeof address === "string") throw new Error("COORDINATOR_PORT_MISSING");
+  const baseUrl = `http://127.0.0.1:${address.port}`;
+
+  try {
+    // Register BBC pipeline workflow via admin API.
+    const wfRes = await fetch(`${baseUrl}/api/v1/admin/workflows`, {
+      method: "POST",
+      headers: {
+        "x-coordinator-admin-token": adminToken,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify(BBC_COORDINATOR_WORKFLOW),
+    });
+    assert.equal(wfRes.status, 201);
+
+    // Issue a worker via admin API.
+    const issueRes = await fetch(`${baseUrl}/api/v1/admin/workers`, {
+      method: "POST",
+      headers: {
+        "x-coordinator-admin-token": adminToken,
+        "idempotency-key": "issue-auto-worker",
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        worker_id: "worker-headless-1",
+        device_id: "dev-1",
+        runtime_id: "rt-1",
+        session_id: "sess-1",
+        instance_id: "inst-1",
+        platform: "win32",
+        capabilities: ["workflow.bbc-pipeline-v1", "bbc.pipeline"],
+      }),
+    });
+    assert.equal(issueRes.status, 201);
+    const issued = (await issueRes.json()) as { token: string };
+
+    // Create immediate interval schedule with auto_publish requested while server gate is OFF.
+    const createRes = await fetch(`${baseUrl}/api/v1/admin/schedules`, {
+      method: "POST",
+      headers: {
+        "x-coordinator-admin-token": adminToken,
+        "idempotency-key": "sched-headless-1",
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        schedule_id: "headless-30m",
+        mode: "interval",
+        interval_minutes: 30,
+        per_run_count: 1,
+        auto_publish: true,
+        run_immediately: true,
+      }),
+    });
+    assert.equal(createRes.status, 200);
+
+    // Wait briefly for Coordinator background timer (no MCP session needed!) to materialize DUE run.
+    await new Promise((r) => setTimeout(r, 120));
+
+    const fakeManifest = "a".repeat(64);
+    let observedHold = false;
+    const cycleResult = await runAutonomousWorkerCycle({
+      coordinatorUrl: baseUrl,
+      workerId: "worker-headless-1",
+      workerToken: issued.token,
+      discoverCandidates: async () => [
+        {
+          video_id: "Headless001",
+          title: "Headless today lesson",
+          source_channel_id: BBC_CHANNEL_ID,
+          published_at: new Date(Date.now() - 30_000).toISOString(),
+        },
+      ],
+      executeJob: async (job, publicationLimits, client) => {
+        assert.equal(publicationLimits.autonomous_publish_authorized, false);
+        const fence = Number(job.fencing_token);
+        const jobId = String(job.job_id);
+        // Coordinator directly rejects unauthorized autonomous publications/prepare with 403 COORDINATOR_AUTONOMOUS_PUBLISH_HOLD.
+        await assert.rejects(
+          () =>
+            client.request(`/api/v1/jobs/${encodeURIComponent(jobId)}/publications/prepare`, {
+              method: "POST",
+              body: JSON.stringify({
+                fencing_token: fence,
+                idempotency_key: `pub-${jobId}`,
+                manifest_hash: fakeManifest,
+              }),
+            }),
+          /COORDINATOR_AUTONOMOUS_PUBLISH_HOLD/,
+        );
+        observedHold = true;
+        return {
+          stage: "DISCOVERY",
+          preparePublication: {
+            idempotency_key: `pub-${jobId}`,
+            manifest_hash: fakeManifest,
+          },
+        };
+      },
+    });
+
+    assert.equal(observedHold, true);
+    assert.equal(cycleResult.admitted_count, 1);
+    assert.equal(cycleResult.status, "JOB_PROCESSED");
+    assert.equal(cycleResult.publish_prepared, false);
+    assert.equal(cycleResult.publish_held, true);
+    assert.equal(cycleResult.autonomous_publish_authorized, false);
+  } finally {
+    await new Promise<void>((resolveClose) => coordinator.close(() => resolveClose()));
+    await rm(scratch, { recursive: true, force: true });
+  }
+});

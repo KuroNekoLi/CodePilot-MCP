@@ -67,6 +67,10 @@ export async function coordinatorRequest<T>(config: RemoteConfig, path: string, 
 
 type MetadataEntry={id:string;title:string;source_url:string;published_at?:string;source_channel_id:string;live_status?:string};
 type MetadataPage={entries:MetadataEntry[];raw_count:number};
+export async function fetchYoutubeChannelMetadata(channel:YoutubeChannel,limit=20,start=1){
+  return metadata(channel,limit,start);
+}
+
 async function metadata(channel:YoutubeChannel,limit: number,start=1): Promise<MetadataPage> {
   let payload: {channel_id?:string;entries?:Array<{id?:string;title?:string;timestamp?:number|null;live_status?:string;channel_id?:string}>};
   try {

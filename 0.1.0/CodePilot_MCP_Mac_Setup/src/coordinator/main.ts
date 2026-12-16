@@ -41,6 +41,8 @@ const server=createCoordinatorServer({
   ...(publisherTarget?{publisherTarget}:{}),
   ...(publisherToken?{publisherToken}:{}),
   ...(process.env.WORKFLOW_FIREBASE_PUBLISHER_URL?{publisherBaseUrl:process.env.WORKFLOW_FIREBASE_PUBLISHER_URL}:{}),
+  autonomousAutoPublishEnabled:process.env.COORDINATOR_AUTONOMOUS_PUBLISH_ENABLED==="true",
+  ...(process.env.WORKFLOW_COORDINATOR_AUTONOMOUS_TIMER_MS!==undefined?{autonomousTimerIntervalMs:Number(process.env.WORKFLOW_COORDINATOR_AUTONOMOUS_TIMER_MS)}:{}),
   maxArtifactBytes:Number(process.env.WORKFLOW_COORDINATOR_MAX_ARTIFACT_BYTES??256*1024*1024),
   maxArtifactStorageBytes:Number(process.env.WORKFLOW_COORDINATOR_MAX_ARTIFACT_STORAGE_BYTES??8*1024*1024*1024),
   maxConcurrentUploads:Number(process.env.WORKFLOW_COORDINATOR_MAX_CONCURRENT_UPLOADS??4),
