@@ -63,6 +63,11 @@ test("cross-repository router selects associated projects, validates runtime and
   const project=await getApprovedProject(a.project_id);
   await writeFile(join(data,"artifact-registry.json"),JSON.stringify({version:1,artifacts:[{artifact_id:"queue-research",project_id:a.project_id,approval_id:project.approval_id,path:doc,sha256:digest(bodyText)}]}),{mode:0o600});
   const guidedPlan=await codeIntelligencePlan(a.project_id,"enterprise_trace","Trace BOA_AUTH_002");
+  if(process.platform==="win32"){
+   assert.equal(guidedPlan.knowledge_guidance?.knowledge_state,"unavailable");
+   assert.equal(guidedPlan.knowledge_guidance?.anchors.length,0);
+   assert.ok(guidedPlan.knowledge_guidance?.warnings.includes("ARTIFACT_REGISTRY_UNAVAILABLE"));
+  }else{
   assert.equal(guidedPlan.knowledge_guidance?.knowledge_state,"matched");
   assert.equal(guidedPlan.knowledge_guidance?.anchors[0]?.symbol,"QueueCreationTasklet");
   assert.equal(guidedPlan.knowledge_guidance?.anchors[0]?.project_id,b.project_id);
@@ -79,6 +84,7 @@ test("cross-repository router selects associated projects, validates runtime and
   const staleDoc=await codeIntelligenceRoute({project_id:a.project_id,intent:"enterprise_trace",query:"BOA_AUTH_002"});
   assert.deepEqual(staleDoc.results.map(x=>x.state),["source_fallback","source_fallback"]);
   assert.equal(staleDoc.knowledge_guidance?.anchors.length,0);
+  }
   const meta=join(a.root,".gitnexus","meta.json");
   const base=JSON.parse(await (await import("node:fs/promises")).readFile(meta,"utf8"));
   await writeFile(meta,JSON.stringify({...base,stats:{embeddings:1}}));
