@@ -115,6 +115,10 @@
     <h2>Runtime 自動更新（Windows）</h2>
     <p>顯示上次執行紀錄，並非即時程序狀態。</p>
     <pre id="runtime-update-status">尚未載入。</pre>
+    <p>Owner Recovery：僅支援已結案的 Windows 部署紀錄封存，必須先檢視復原方案並完成原生身分驗證。</p>
+    <button id="recovery-preview">檢查復原方案</button>
+    <button id="recovery-archive" disabled>確認封存並驗證 Owner</button>
+    <pre id="recovery-result" role="status">尚未檢查。</pre>
   </section>
   <section>
     <h2>專案政策管理</h2>
@@ -439,8 +443,29 @@
         updateEnableButtons();
         historicalButtons();
         updatePolicyControls();
+        recoveryButtons();
       }
     }
+    let recoveryDigest = "";
+    function recoveryButtons() {
+      $("recovery-archive").disabled=busy||!sessionReady||!recoveryDigest;
+    }
+    $("recovery-preview").onclick=()=>act(async()=>{
+      recoveryDigest="";
+      const result=await api("recovery/preview",{});
+      $("recovery-result").textContent=JSON.stringify(result.plan,null,2);
+      if(result.plan.kind==="ARCHIVE_TERMINAL_ARTIFACTS"&&result.plan.executable===true)
+        recoveryDigest=result.plan.plan_digest;
+      return "請檢視復原方案。";
+    }).finally(recoveryButtons);
+    $("recovery-archive").onclick=()=>act(async()=>{
+      if(!recoveryDigest)return;
+      const digest=recoveryDigest;
+      recoveryDigest="";
+      const result=await api("recovery/archive",{plan_digest:digest},300000);
+      $("recovery-result").textContent=JSON.stringify(result,null,2);
+      return await refresh();
+    },"請在本機原生驗證視窗確認本次復原…").finally(recoveryButtons);
     $("refresh").onclick = () => act(refresh);
     $("preview").onclick = () =>
       act(async () => {

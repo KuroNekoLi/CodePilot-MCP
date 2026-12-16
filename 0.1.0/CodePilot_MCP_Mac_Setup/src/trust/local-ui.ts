@@ -99,6 +99,7 @@ export async function startTrustUi(
   }
   let origin = "",
     busy = false;
+  let recoveryPreview: {digest:string;revision:number;expires:number}|undefined;
   let verifiedAccounts: Array<{ provider: "postman"; account_id: string }> = [];
   // Provider discovery may involve external processes or network calls. Keep it
   // outside the core trust/registry read, and never retain stale account inventory.
@@ -278,6 +279,44 @@ export async function startTrustUi(
       }
       busy = true;
       try {
+        if(url.pathname==="/api/recovery/preview"||url.pathname==="/api/recovery/archive"){
+          if(process.platform!=="win32")throw Error("TRUST_RECOVERY_PLATFORM_UNSUPPORTED");
+          const revision=manager.assertRunning().revision;
+          const recovery=await import(new URL("../../scripts/windows-owner-recovery.mjs",import.meta.url).href);
+          const report=await recovery.inspectWindowsRecovery();
+          const plan=report.plan;
+          const summary={kind:plan.kind,executable:plan.executable,plan_digest:plan.plan_digest,
+            device_id:plan.device_id,session_state:plan.session_state,expected_revision:plan.expected_revision,
+            artifacts_to_archive:plan.artifacts_to_archive,blockers:plan.blockers};
+          if(url.pathname==="/api/recovery/preview"){
+            z.strictObject({}).parse(input);
+            recoveryPreview=plan.kind==="ARCHIVE_TERMINAL_ARTIFACTS"&&plan.executable===true
+              ? {digest:plan.plan_digest,revision,expires:Date.now()+120000}:undefined;
+            response(res,200,{ok:true,plan:summary});return;
+          }
+          const selected=z.strictObject({plan_digest:z.string().regex(/^[a-f0-9]{64}$/)}).parse(input);
+          const preview=recoveryPreview;
+          recoveryPreview=undefined;
+          if(!preview||preview.expires<Date.now()||preview.revision!==revision||
+            selected.plan_digest!==preview.digest||plan.kind!=="ARCHIVE_TERMINAL_ARTIFACTS"||
+            !plan.executable||plan.plan_digest!==preview.digest)throw Error("TRUST_RECOVERY_PLAN_CHANGED");
+          const result=await recovery.executeWindowsRecovery({
+            planKind:"ARCHIVE_TERMINAL_ARTIFACTS",planDigest:preview.digest,
+            confirm:async(snapshot:{plan:{kind:string;plan_digest:string;executable:boolean}})=>{
+              if(snapshot.plan.kind!=="ARCHIVE_TERMINAL_ARTIFACTS"||!snapshot.plan.executable||
+                snapshot.plan.plan_digest!==preview.digest)throw Error("TRUST_RECOVERY_PLAN_CHANGED");
+              const proof=await owner.verify();
+              const fresh=await recovery.inspectWindowsRecovery();
+              if(res.destroyed||manager.assertRunning().revision!==revision||preview.expires<Date.now()||
+                fresh.plan.kind!=="ARCHIVE_TERMINAL_ARTIFACTS"||!fresh.plan.executable||
+                fresh.plan.plan_digest!==preview.digest)throw Error("TRUST_RECOVERY_PLAN_CHANGED");
+              consumeOwnerProof(proof);
+              return true;
+            },
+          });
+          response(res,200,{ok:true,state:result.state,recovery_id:result.recovery_id,
+            admission:result.admission,archived_artifacts:result.archived_artifacts});return;
+        }
         if(url.pathname==="/api/policies/update"){
           const selection=z.discriminatedUnion("domain",[
             z.strictObject({domain:z.literal("security"),expectedRevision:expectedRevisionSchema,change:policyChangeSchema}),
