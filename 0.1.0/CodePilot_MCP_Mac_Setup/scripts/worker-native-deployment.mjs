@@ -1,5 +1,5 @@
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, readFileSync, copyFileSync, writeFileSync, renameSync, mkdirSync, rmdirSync } from 'node:fs';
+import { existsSync, lstatSync, readFileSync, copyFileSync, writeFileSync, renameSync, mkdirSync, rmdirSync } from 'node:fs';
 import { join, isAbsolute, resolve } from 'node:path';
 import { homedir } from 'node:os';
 import { randomUUID } from 'node:crypto';
@@ -30,9 +30,32 @@ export function assertWorkerRestart(snapshot,session,revision){
  if(snapshot?.maintenance_protocol!==2||snapshot.global?.admission!=='OPEN'||scoped?.device_id!==session.scope_id||scoped.effective_admission!=='BLOCKED'||active?.session_id!==session.session_id||active.generation!==session.generation||active.deployment_id!==session.deployment_id||active.state!=='DRAINED'||active.state_version!==session.state_version||active.operation_kind!=='MANUAL'||active.reason_code!=='NATIVE_RUNTIME_RESTART'||active.target_revision!==revision||active.previous_revision!==revision||scoped.leases?.drained!==true||scoped.leases.live_count!==0||scoped.leases.unresolved_publisher!==0||!Number.isFinite(snapshot.evaluated_at_ms)||!Number.isFinite(active.deadline_at_ms)||!Number.isFinite(active.heartbeat_at_ms)||snapshot.evaluated_at_ms>=active.deadline_at_ms||snapshot.evaluated_at_ms-active.heartbeat_at_ms>=120000)throw Error('NATIVE_WORKER_RESTART_UNVERIFIED');
  return scoped;
 }
-export function ownerAdminRequest(env=process.env,spawn=spawnSync,platform=process.platform){
- const target=env.CODEPILOT_RELEASE_DRAIN_SSH_TARGET,identity=env.CODEPILOT_RELEASE_DRAIN_SSH_IDENTITY;
- if(!/^[a-z_][a-z0-9_-]*@[A-Za-z0-9][A-Za-z0-9.-]*$/.test(target??'')||typeof identity!=='string'||!isAbsolute(identity))throw Error('NATIVE_ADMIN_SSH_CONFIG_REQUIRED');
+function defaultOwnerConfigDir(env=process.env,platform=process.platform){
+ if(platform==='win32')return join(env.APPDATA||join(homedir(),'AppData','Roaming'),'CodePilotMCP');
+ if(platform==='darwin')return join(homedir(),'Library','Application Support','CodePilotMCP');
+ return null;
+}
+function readPersistedSshConfig(configDir,platform){
+ if(!configDir)return null;
+ const readJson=file=>{
+  if(!existsSync(file))return null;
+  const st=lstatSync(file);
+  if(!st.isFile()||st.isSymbolicLink()||(platform!=='win32'&&((st.mode&0o077)!==0||st.uid!==process.getuid?.())))throw Error('NATIVE_ADMIN_SSH_CONFIG_REQUIRED');
+  return JSON.parse(readFileSync(file,'utf8'));
+ };
+ const policy=readJson(join(configDir,'owner-authorization.json'));
+ if(policy&&policy.schema===1&&typeof policy.ssh_target==='string'&&typeof policy.ssh_identity==='string')return {ssh_target:policy.ssh_target,ssh_identity:policy.ssh_identity};
+ const auto=readJson(join(configDir,'automatic-runtime-update.json'));
+ if(auto&&auto.schema===1&&auto.enabled===true&&typeof auto.ssh_target==='string'&&typeof auto.ssh_identity==='string')return {ssh_target:auto.ssh_target,ssh_identity:auto.ssh_identity};
+ return null;
+}
+export function ownerAdminRequest(env=process.env,spawn=spawnSync,platform=process.platform,options={}){
+ let target=env.CODEPILOT_RELEASE_DRAIN_SSH_TARGET,identity=env.CODEPILOT_RELEASE_DRAIN_SSH_IDENTITY;
+ if((!target||!identity)&&(options.configDir||env===process.env)){
+  const persisted=readPersistedSshConfig(options.configDir??defaultOwnerConfigDir(env,platform),platform);
+  if(persisted){target=target||persisted.ssh_target;identity=identity||persisted.ssh_identity;}
+ }
+ if(!/^[a-z_][a-z0-9_.-]*@[A-Za-z0-9][A-Za-z0-9.-]*$/.test(target??'')||typeof identity!=='string'||!isAbsolute(identity))throw Error('NATIVE_ADMIN_SSH_CONFIG_REQUIRED');
  return async request=>{
   const binary=platform==='darwin'?'/usr/bin/ssh':'ssh';
   const keychain=platform==='darwin'?['-o','UseKeychain=yes']:[];

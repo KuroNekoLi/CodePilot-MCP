@@ -2,6 +2,8 @@ import { createHash, randomUUID } from "node:crypto";
 import type { McpServer } from "@modelcontextprotocol/server";
 import * as z from "zod";
 import { parseStopAtTaipei } from "../coordinator/dynamic-scheduler.js";
+import { classifyErrorSource } from "../error-attribution.js";
+import { ownerScheduleEnabled, ownerScheduleRequest } from "./schedule-owner-admin.js";
 
 const ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,159}$/;
 const CHANNEL_PATTERN = /^UC[A-Za-z0-9_-]{22}$/;
@@ -46,15 +48,13 @@ function idempotencyKey(prefix: string, explicitRequestId: string | undefined, s
   return `${prefix}-${digest}`;
 }
 
-import { ownerScheduleEnabled, ownerScheduleRequest } from "./schedule-owner-admin.js";
-
 async function adminRequest<T>(path: string, init: RequestInit = {}): Promise<T> {
   if (ownerScheduleEnabled()) {
     const method = init.method ?? "GET";
     if (method !== "GET" && method !== "POST" && method !== "PUT") throw Error("AUTONOMOUS_SCHEDULE_REQUEST_INVALID");
     const key = new Headers(init.headers).get("idempotency-key");
     if (init.body !== undefined && typeof init.body !== "string") throw Error("AUTONOMOUS_SCHEDULE_REQUEST_INVALID");
-    return ownerScheduleRequest({ method, path, ...(key ? { key } : {}), ...(typeof init.body === "string" ? { body: JSON.parse(init.body) } : {}) }) as T;
+    return (await ownerScheduleRequest({ method, path, ...(key ? { key } : {}), ...(typeof init.body === "string" ? { body: JSON.parse(init.body) } : {}) })) as T;
   }
   const url = new URL(path, `${coordinatorBaseUrl()}/`);
   const headers = new Headers(init.headers);
@@ -94,10 +94,10 @@ function okResult(payload: Record<string, unknown>) {
 
 function failResult(error: unknown) {
   const raw = error instanceof Error ? error.message : "AUTONOMOUS_SCHEDULE_UNAVAILABLE";
-  const code = /^(AUTONOMOUS|COORDINATOR|SCHEDULER|MAINTENANCE)_[A-Z0-9_]{1,120}$/.test(raw)
+  const code = /^(AUTONOMOUS|COORDINATOR|SCHEDULER|MAINTENANCE|TRUST|OWNER)_[A-Z0-9_]{1,120}$/.test(raw)
     ? raw
     : "AUTONOMOUS_SCHEDULE_UNAVAILABLE";
-  const payload = { ok: false, code, message: raw };
+  const payload = { ok: false, code, error: { code, ...classifyErrorSource(code, { domain: "owner_ops" }) }, message: raw };
   return {
     isError: true,
     content: [{ type: "text" as const, text: JSON.stringify(payload, null, 2) }],
@@ -119,7 +119,7 @@ export function registerAutonomousSchedule(server: McpServer): void {
     {
       title: "Query Autonomous Schedule Status",
       description:
-        "Inspect autonomous YouTube lesson schedules, next trigger times (Asia/Taipei), progress counts (today admitted, in-progress, completed, published, remaining target), active timers, and recent trigger runs.",
+        "Inspect autonomous YouTube lesson schedules, next trigger times (Asia/Taipei), progress counts (today admitted, in-progress, completed, published, remaining target), active timers, and recent trigger runs. Automatically reuses unified Single-Owner Global Full Trust + persisted SSH authority and autonomously provisions/verifies the VPS schedule-admin helper when needed.",
       inputSchema: {
         schedule_id: z.string().regex(ID_PATTERN).optional().describe("Optional schedule ID filter."),
         trigger_tick: z.boolean().optional().describe("When true, evaluate due schedules immediately before returning status."),
@@ -168,7 +168,7 @@ export function registerAutonomousSchedule(server: McpServer): void {
     {
       title: "Create Autonomous Schedule",
       description:
-        "Create a dynamic autonomous YouTube lesson schedule supporting either fixed intervals (e.g. every 30 min, 1 hour, or 2 hours x 3 lessons) or daily Asia/Taipei schedule, with optional cumulative target limit (total_target_count), cutoff time (stop_at_taipei), daily cap (max 5/day), and auto_publish gate.",
+        "Create a dynamic autonomous YouTube lesson schedule supporting either fixed intervals (e.g. every 30 min, 1 hour, or 2 hours x 3 lessons) or daily Asia/Taipei schedule, with optional cumulative target limit (total_target_count), cutoff time (stop_at_taipei), daily cap (max 5/day), and auto_publish gate. Reuses unified Single-Owner authority and autonomously provisions the VPS schedule-admin helper if missing.",
       inputSchema: {
         schedule_id: z.string().regex(ID_PATTERN).optional().describe("Schedule ID (default: bbc-autonomous-default)."),
         request_id: z.string().regex(ID_PATTERN).optional().describe("Idempotency request key."),
@@ -235,7 +235,7 @@ export function registerAutonomousSchedule(server: McpServer): void {
     {
       title: "Edit Autonomous Schedule",
       description:
-        "Dynamically update schedule frequency (interval_minutes or time_taipei), per_run_count, daily_cap, cumulative total_target_count, stop_at_taipei cutoff, channels, or auto_publish while preserving CAS concurrency safety.",
+        "Dynamically update schedule frequency (interval_minutes or time_taipei), per_run_count, daily_cap, cumulative total_target_count, stop_at_taipei cutoff, channels, or auto_publish while preserving CAS concurrency safety. Reuses unified Single-Owner authority and autonomous VPS helper provisioning.",
       inputSchema: {
         schedule_id: z.string().regex(ID_PATTERN).describe("Target schedule ID."),
         request_id: z.string().regex(ID_PATTERN).optional().describe("Idempotency request key."),
@@ -302,7 +302,7 @@ export function registerAutonomousSchedule(server: McpServer): void {
     "autonomous_schedule_control",
     {
       title: "Control Autonomous Schedule",
-      description: "Start/activate, pause, resume, or stop/cancel an autonomous YouTube schedule.",
+      description: "Start/activate, pause, resume, or stop/cancel an autonomous YouTube schedule. Reuses unified Single-Owner authority and autonomous VPS helper provisioning.",
       inputSchema: {
         schedule_id: z.string().regex(ID_PATTERN).describe("Target schedule ID."),
         action: z.enum(["ACTIVATE", "START", "PAUSE", "RESUME", "CANCEL", "STOP"]).describe("Lifecycle transition action."),

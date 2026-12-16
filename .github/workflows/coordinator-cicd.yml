@@ -105,7 +105,7 @@ jobs:
           bash -n scripts/coordinator-deployment-state.sh
           bash scripts/coordinator-deployment-state.test.sh
           node --check scripts/deploy-coordinator-production.mjs
-          bash -n scripts/coordinator-schedule-admin.sh scripts/install-coordinator-schedule-owner.sh
+          bash -n scripts/coordinator-schedule-admin.sh scripts/install-coordinator-schedule-owner.sh scripts/install-coordinator-owner-helpers.sh
           npx --no-install tsc -p tsconfig.coordinator-tests.json
           node --test dist/coordinator/schedule-native-admin.test.js scripts/provision-autonomous-schedule-owner.test.mjs
           node scripts/muse-contract-docs.mjs --check
@@ -208,7 +208,7 @@ jobs:
           node --test --test-concurrency=1 dist/git/git.test.js
       - name: Verify governance, authentication and secret review
         run: |
-          node --test --test-concurrency=1 dist/git/governance.test.js dist/git/authentication.test.js scripts/secret-review-precision.test.mjs dist/trust/local-ui.test.js
+          node --test --test-concurrency=1 dist/git/governance.test.js dist/git/authentication.test.js scripts/secret-review-precision.test.mjs dist/trust/local-ui.test.js dist/trust/owner-provisioning.test.js
 
   runtime-verification-gate:
     if: always() && github.event_name != 'pull_request'

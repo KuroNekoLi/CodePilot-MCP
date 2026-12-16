@@ -1,10 +1,36 @@
 import { spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { lstatSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { platformPaths } from "./codepilot.mjs";
 import { readAutoConfig } from "./runtime-auto-update.mjs";
+
+function updateHelperRevocation(configDir, helperId, revoked, platform = process.platform) {
+  const policyPath = join(configDir, "owner-authorization.json");
+  let current = { schema: 1, revoked_helpers: [] };
+  if (existsSync(policyPath)) {
+    const st = lstatSync(policyPath);
+    if (!st.isFile() || st.isSymbolicLink() || (platform !== "win32" && ((st.mode & 0o077) !== 0 || st.uid !== process.getuid?.()))) {
+      throw Error("AUTONOMOUS_SCHEDULE_OWNER_CONFIG_REQUIRED");
+    }
+    current = JSON.parse(readFileSync(policyPath, "utf8"));
+  } else if (!revoked) {
+    return;
+  }
+  const set = new Set(Array.isArray(current.revoked_helpers) ? current.revoked_helpers : []);
+  if (revoked) set.add(helperId);
+  else set.delete(helperId);
+  const next = { ...current, schema: 1, revoked_helpers: [...set], updated_at: new Date().toISOString() };
+  mkdirSync(configDir, { recursive: true, mode: 0o700 });
+  const tmp = policyPath + "." + randomUUID();
+  try {
+    writeFileSync(tmp, JSON.stringify(next, null, 2) + "\n", { flag: "wx", mode: 0o600 });
+    renameSync(tmp, policyPath);
+  } finally {
+    rmSync(tmp, { force: true });
+  }
+}
 
 export function provisionScheduleOwner(configDir, spawn = spawnSync, platform = process.platform) {
   if (!["darwin","win32"].includes(platform)) throw Error("AUTONOMOUS_SCHEDULE_OWNER_PLATFORM_UNSUPPORTED");
@@ -29,6 +55,7 @@ export function provisionScheduleOwner(configDir, spawn = spawnSync, platform = 
     writeFileSync(tmp,JSON.stringify({schema:1,enabled:true,binding})+"\n",{flag:"wx",mode:0o600});
     renameSync(tmp,path);
   } finally { rmSync(tmp,{force:true}); }
+  updateHelperRevocation(configDir, "schedule-admin", false, platform);
   return {status:"AUTHORIZED"};
 }
 
@@ -38,6 +65,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     const {configDir} = platformPaths();
     if (args.length === 1 && args[0] === "--disable") {
       rmSync(join(configDir,"autonomous-schedule-owner.json"),{force:true});
+      updateHelperRevocation(configDir, "schedule-admin", true);
       console.log("AUTONOMOUS_SCHEDULE_OWNER_DISABLED");
     } else if (args.length === 1 && args[0] === "--enable") {
       provisionScheduleOwner(configDir);
