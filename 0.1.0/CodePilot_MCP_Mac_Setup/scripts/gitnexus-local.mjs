@@ -5,7 +5,7 @@ import {fileURLToPath} from "node:url";
 import {realpathSync,lstatSync,mkdirSync,rmdirSync} from "node:fs";
 import {resolve,isAbsolute,join} from "node:path";
 
-const ownRoot=realpathSync(fileURLToPath(new URL("../../../",import.meta.url)));
+const ownRoot=realpathSync.native(fileURLToPath(new URL("../../../",import.meta.url)));
 const mode=process.argv[2]??"status";
 const args=process.argv.slice(3);
 if(!["status","refresh","watch","probe"].includes(mode))throw Error("Expected status, refresh, watch, or probe SYMBOL RELATIVE_FILE");
@@ -15,7 +15,7 @@ while(args.length){
  if(args.shift()!=="--repo")throw Error("Expected --repo ABSOLUTE_ROOT");
  const path=args.shift();
  if(!path||!isAbsolute(path))throw Error("Repository root must be absolute");
- roots.push(realpathSync(path));
+ roots.push(realpathSync.native(path));
 }
 if(!roots.length)roots.push(ownRoot);
 if(roots.length>20||new Set(roots).size!==roots.length||mode==="probe"&&(roots.length!==1||probeArgs.length!==2))throw Error("Invalid repository selection");
@@ -28,7 +28,7 @@ Object.assign(env,{GITNEXUS_CONTENT_RETENTION:"full",GIT_OPTIONAL_LOCKS:"0",GIT_
 const run=(root,args,options={})=>spawnSync(node,[cli,...args],{cwd:root,env,encoding:"utf8",maxBuffer:4*1024*1024,...options});
 const gitRun=(root,args)=>spawnSync("git",["-C",root,...args],{encoding:"utf8",timeout:5000,env,windowsHide:true});
 const git=(root,args)=>{const r=gitRun(root,args);if(r.status!==0)throw Error("Git preflight failed");return r.stdout.trim();};
-const sameRoot=(a,b)=>typeof a==="string"&&isAbsolute(a)&&realpathSync(a)===b;
+const sameRoot=(a,b)=>typeof a==="string"&&isAbsolute(a)&&realpathSync.native(a)===b;
 function snapshot(root){
  if(!sameRoot(git(root,["rev-parse","--show-toplevel"]),root))throw Error("Repository root mismatch");
  const head=git(root,["rev-parse","HEAD"]),branch=git(root,["rev-parse","--abbrev-ref","HEAD"]);
@@ -39,7 +39,7 @@ function metadataExists(root){
  for(const [path,dir] of [[join(root,".gitnexus"),true],[join(root,".gitnexus","meta.json"),false]]){
   let stat;
   try{stat=lstatSync(path);}catch(e){if(e?.code==="ENOENT")return false;throw e;}
-  if(stat.isSymbolicLink()||!(dir?stat.isDirectory():stat.isFile())||realpathSync(path)!==path)throw Error("GitNexus index path unsafe");
+  if(stat.isSymbolicLink()||!(dir?stat.isDirectory():stat.isFile())||realpathSync.native(path)!==path)throw Error("GitNexus index path unsafe");
  }
  return true;
 }
@@ -66,7 +66,7 @@ function assertRefreshable(root,rev){
 function refresh(root){
  const initial=snapshot(root);assertRefreshable(root,initial);
  // Per-worktree Git directory is distinct even when repository objects are shared.
- const lock=join(realpathSync(git(root,["rev-parse","--absolute-git-dir"])),"codepilot-gitnexus-refresh.lock");
+ const lock=join(realpathSync.native(git(root,["rev-parse","--absolute-git-dir"])),"codepilot-gitnexus-refresh.lock");
  try{mkdirSync(lock);}catch(e){if(e?.code==="EEXIST")throw Error("GitNexus refresh already locked; check owner process before clearing a stale lock");throw e;}
  try{
   const before=status(root);assertRefreshable(root,before);

@@ -11,7 +11,7 @@ const fakeSource=`
 import {mkdirSync,writeFileSync,readFileSync,appendFileSync,realpathSync} from "node:fs";
 import {execFileSync} from "node:child_process";
 import {join} from "node:path";
-const root=realpathSync(process.cwd()),meta=join(root,".gitnexus","meta.json");
+const root=realpathSync.native(process.cwd()),meta=join(root,".gitnexus","meta.json");
 const git=(args)=>execFileSync("git",args,{encoding:"utf8"}).trim();
 if(process.argv[2]==="analyze"){
  if(!process.argv.includes("--index-only")||process.argv.includes("--force"))process.exit(3);
@@ -29,10 +29,10 @@ if(process.argv[2]==="analyze"){
 else process.exit(4);
 `;
 function fixture(t){
- const base=mkdtempSync(join(tmpdir(),"codepilot-gitnexus-"));t.after(()=>rmSync(base,{recursive:true,force:true}));
+ const base=realpathSync.native(mkdtempSync(join(tmpdir(),"codepilot-gitnexus-")));t.after(()=>rmSync(base,{recursive:true,force:true}));
  const cli=join(base,"fake.mjs");writeFileSync(cli,fakeSource);
  const git=(root,args)=>{const r=spawnSync("git",["-C",root,...args],{encoding:"utf8"});assert.equal(r.status,0,r.stderr);return r.stdout.trim();};
- const repo=(name,ignored=true)=>{const root=join(base,name);mkdirSync(root);git(root,["init","-b","main"]);writeFileSync(join(root,".gitignore"),ignored?".gitnexus/\n":"");writeFileSync(join(root,"file.ts"),"export const value=1;\n");git(root,["add","."]);git(root,["-c","user.name=Fixture","-c","user.email=fixture@example.invalid","commit","-m","test: fixture"]);return realpathSync(root);};
+ const repo=(name,ignored=true)=>{const root=join(base,name);mkdirSync(root);git(root,["init","-b","main"]);writeFileSync(join(root,".gitignore"),ignored?".gitnexus/\n":"");writeFileSync(join(root,"file.ts"),"export const value=1;\n");git(root,["add","."]);git(root,["-c","user.name=Fixture","-c","user.email=fixture@example.invalid","commit","-m","test: fixture"]);return realpathSync.native(root);};
  const run=(mode,roots,extra=[])=>spawnSync(process.execPath,[script,mode,...extra,...roots.flatMap(root=>["--repo",root])],{encoding:"utf8",timeout:30000,env:{...process.env,CODEPILOT_GITNEXUS_NODE:process.execPath,CODEPILOT_GITNEXUS_CLI:cli}});
  return {repo,run,git};
 }
@@ -65,7 +65,7 @@ test("linked Git worktrees retain independent index metadata and locks",t=>{
  const {repo,run,git}=fixture(t),a=repo("main");
  const linked=join(a,"..","linked");
  git(a,["worktree","add","-b","linked",linked]);
- const b=realpathSync(linked);
+ const b=realpathSync.native(linked);
  assert.equal(run("refresh",[a]).status,0);
  assert.equal(JSON.parse(run("status",[b]).stdout).provider_status,"missing");
  const r=run("refresh",[b]);assert.equal(r.status,0,r.stderr);
