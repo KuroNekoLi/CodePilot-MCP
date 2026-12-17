@@ -3,11 +3,13 @@ import type { McpServer } from "@modelcontextprotocol/server";
 import * as z from "zod";
 import { parseStopAtTaipei } from "../coordinator/dynamic-scheduler.js";
 import { classifyErrorSource } from "../error-attribution.js";
+import { bindScheduleToAgentTask, getScheduleAgentTaskBinding, readAutonomousWorkerStatus } from "./autonomous-agent-bridge.js";
 import { ownerScheduleEnabled, ownerScheduleRequest } from "./schedule-owner-admin.js";
 
 const ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,159}$/;
 const CHANNEL_PATTERN = /^UC[A-Za-z0-9_-]{22}$/;
 const TAIPEI_TIME_PATTERN = /^([01]\d|2[0-3]):([0-5]\d)$/;
+const TASK_ID_PATTERN = /^t_[a-f0-9]{32}$/;
 
 type ScheduleRecordView = Record<string, unknown> & {
   scheduleId: string;
@@ -22,6 +24,7 @@ type ScheduleStatusPayload = {
   schedules: ScheduleRecordView[];
   timers: Array<Record<string, unknown>>;
   recent_runs: Array<Record<string, unknown>>;
+  autonomous_jobs?: Array<Record<string, unknown>>;
 };
 
 function coordinatorBaseUrl(): string {
@@ -123,6 +126,8 @@ export function registerAutonomousSchedule(server: McpServer): void {
       inputSchema: {
         schedule_id: z.string().regex(ID_PATTERN).optional().describe("Optional schedule ID filter."),
         trigger_tick: z.boolean().optional().describe("When true, evaluate due schedules immediately before returning status."),
+        project_id: z.string().min(1).max(100).optional().describe("Optional CodePilot project ID to bind or inspect with schedule_id."),
+        task_id: z.string().regex(TASK_ID_PATTERN).optional().describe("Optional Chat-Native Agent task ID (t_...) to bind to schedule_id for reasoning notifications."),
       },
       annotations: {
         readOnlyHint: true,
@@ -133,6 +138,9 @@ export function registerAutonomousSchedule(server: McpServer): void {
     },
     async (args) => {
       try {
+        if (args.schedule_id && args.project_id && args.task_id) {
+          bindScheduleToAgentTask(args.schedule_id, args.project_id, args.task_id);
+        }
         const path = args.trigger_tick ? "/api/v1/admin/schedules/tick" : "/api/v1/admin/schedules";
         const data = await adminRequest<ScheduleStatusPayload & { tick?: unknown }>(path, {
           method: args.trigger_tick ? "POST" : "GET",
@@ -147,6 +155,10 @@ export function registerAutonomousSchedule(server: McpServer): void {
         const recentRuns = args.schedule_id
           ? data.recent_runs.filter((item) => item.schedule_id === args.schedule_id)
           : data.recent_runs;
+        const autonomousJobs = (data.autonomous_jobs ?? []).filter((item) =>
+          args.schedule_id ? item.schedule_id === args.schedule_id : true,
+        );
+        const taskBinding = args.schedule_id ? getScheduleAgentTaskBinding(args.schedule_id) : null;
         return okResult({
           ok: true,
           scope: data.scope,
@@ -156,6 +168,9 @@ export function registerAutonomousSchedule(server: McpServer): void {
           schedules,
           timers,
           recent_runs: recentRuns,
+          autonomous_jobs: autonomousJobs,
+          worker_status: readAutonomousWorkerStatus(),
+          ...(taskBinding ? { task_binding: taskBinding } : {}),
         });
       } catch (error) {
         return failResult(error);
@@ -183,6 +198,8 @@ export function registerAutonomousSchedule(server: McpServer): void {
         auto_publish: z.boolean().optional().describe("Request auto-publication to Firebase/ELP after quality gate (requires Coordinator approval flag)."),
         activate: z.boolean().optional().describe("Activate schedule immediately (default: true)."),
         run_immediately: z.boolean().optional().describe("Trigger the first run immediately upon activation instead of waiting one interval."),
+        project_id: z.string().min(1).max(100).optional().describe("Optional CodePilot project ID to bind with this schedule for Chat-Native reasoning."),
+        task_id: z.string().regex(TASK_ID_PATTERN).optional().describe("Optional Chat-Native Agent task ID (t_...) to bind for reasoning requests."),
       },
       annotations: {
         readOnlyHint: false,
@@ -223,7 +240,11 @@ export function registerAutonomousSchedule(server: McpServer): void {
             body: JSON.stringify(body),
           },
         );
-        return okResult({ ok: true, ...data });
+        const taskBinding =
+          args.project_id && args.task_id
+            ? bindScheduleToAgentTask(scheduleId, args.project_id, args.task_id)
+            : null;
+        return okResult({ ok: true, ...data, ...(taskBinding ? { task_binding: taskBinding } : {}) });
       } catch (error) {
         return failResult(error);
       }
