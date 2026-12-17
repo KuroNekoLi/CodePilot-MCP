@@ -37,6 +37,7 @@ import {
   loadAutonomousWorkerConfigFromEnv,
   resolveDownloadedM4aPath,
   runAutonomousWorkerCycle,
+  runLearningKitPrepare,
 } from "./autonomous-youtube-worker.js";
 
 test("dynamic scheduler enforces today-only, dedup, manual priority, maintenance yield, crash recovery, target limit, and stop_at", async () => {
@@ -651,6 +652,26 @@ test("resolveDownloadedM4aPath recovers non-ASCII Windows fullwidth filename by 
 
     const direct = await resolveDownloadedM4aPath({ path: realPath, sha256 }, videoId, scratch);
     assert.equal(direct, realPath);
+  } finally {
+    await rm(scratch, { recursive: true, force: true });
+  }
+});
+
+test("runLearningKitPrepare stages extensionless cached SRT blobs and recovers from empty manifest.json", async () => {
+  const scratch = await mkdtemp(join(tmpdir(), "autonomous-kit-prepare-"));
+  try {
+    const blobSha = "b823e37b556346e67472db5bf519fd81f3134dc4407d72194b28f8108c378307";
+    const cachedBlob = join(scratch, blobSha);
+    const workDir = join(scratch, "kit-work");
+    const srtContent = "1\n00:00:00,000 --> 00:00:04,500\nCyber attacks on critical infrastructure are rising.\n針對關鍵基礎設施的網路攻擊正在增加。\n";
+    await writeFile(cachedBlob, srtContent, "utf8");
+    await mkdir(workDir, { recursive: true });
+    await writeFile(join(workDir, "manifest.json"), JSON.stringify({ jobs: [] }), "utf8");
+
+    const prepared = await runLearningKitPrepare(cachedBlob, workDir, AbortSignal.timeout(30_000), "mDmetGGlRQg");
+    assert.match(prepared.jobId, /^[a-f0-9]{64}$/);
+    assert.equal(prepared.chunks.length > 0, true);
+    assert.equal(prepared.requests.length, prepared.chunks.length);
   } finally {
     await rm(scratch, { recursive: true, force: true });
   }
