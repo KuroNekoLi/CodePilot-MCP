@@ -64,6 +64,16 @@ export async function previewGitOperation(project:string|null,input:GitOperation
  }
  const plan:Plan={...repository,id:'gitop_'+randomUUID().replaceAll('-',''),created:Date.now(),state:'pending',input,args,baseline:snapshot(root),summary,...(target?{target_sha:target}:{}),...(remoteUrlHash?{remote_url_hash:remoteUrlHash}:{}),...(remoteSha!==undefined?{remote_sha:remoteSha}:{})};await save(plan);return {proposal_id:plan.id,project_id:project,status:'preview',summary,head_sha:currentHead(root),expires_in_seconds:600};
 }
+// Read-only reconciliation after an approved push. Never reapply the operation.
+export async function pushReceipt(id:string,project:string,sha:string,branchName:string) {
+ const plan=JSON.parse(await readFile(file(id),"utf8")) as Plan;
+ if (plan.id!==id || plan.project_id!==project || (plan.repository_path??".")!=="." ||
+     plan.input.operation!=="push" || plan.input.remote!=="origin" || plan.input.name!==branchName ||
+     plan.summary.local_sha!==sha) throw Error("AGENT_PUSH_MISMATCH");
+ if (plan.state==="failed" || (plan.state!=="applied" && Date.now()-plan.created>600000))
+   throw Error("AGENT_PUSH_RECONCILE");
+ return plan.state==="applied";
+}
 export async function readGitOperation(id:string,project:string|null){const plan=JSON.parse(await readFile(file(id),'utf8')) as Plan;if(plan.project_id!==project)throw new Error('GIT_PROJECT_MISMATCH');if(Date.now()-plan.created>600000)throw new Error('GIT_PROPOSAL_EXPIRED');if(plan.state!=='pending')throw new Error('GIT_PROPOSAL_NOT_PENDING');return plan;}
 export async function applyGitOperation(id:string,project:string|null){
  const plan=await readGitOperation(id,project);await requireGitWriteAccess(project);const root=await gitProposalRoot(plan);

@@ -1,5 +1,7 @@
 import { COMMIT_MESSAGE_INSTRUCTIONS } from "./commit-policy.js";
 import { executeGitMutation } from "./execute.js";
+import { agentCommand } from "../memory/agent.js";
+import { workflows } from "../memory/agent-ci.js";
 import { gitErrorSource, gitRecoveryMessage } from "./authentication.js";
 import { classifyErrorSource } from "../error-attribution.js";
 import { McpServer } from "@modelcontextprotocol/server";
@@ -381,6 +383,9 @@ export function registerGitTools(
           .optional(),
         name: z.string().max(200).optional(),
         remote: z.string().max(200).optional(),
+        monitor: z.object({
+          task_id:z.string().regex(/^t_[a-f0-9]{32}$/), revision:z.number().int().positive(), workflows:workflows.optional()
+        }).optional().describe("For operation_apply on an approved project origin push, bind required Actions workflow filenames (or omit to auto-detect) to an active agent plan before executing."),
       },
     },
     async (input) => {
@@ -478,8 +483,16 @@ export function registerGitTools(
             await gitProposalRoot(plan);
             data = await queue.requestWithPolicy(
               project,
-              plan.summary,
-              () => executeGitMutation(project, "operation", id, repositoryPath),
+              input.monitor ? {...plan.summary,monitor:input.monitor} : plan.summary,
+              async () => {
+                if (!input.monitor) return executeGitMutation(project, "operation", id, repositoryPath);
+                if (!project || repositoryPath!=="." || plan.input.operation!=="push" || plan.input.remote!=="origin")
+                  throw Error("GIT_MONITOR_SCOPE");
+                const monitor = await agentCommand({project_id:project,action:"watch",...input.monitor},
+                  {id,sha:plan.summary.local_sha,branch:plan.input.name});
+                const applied = await executeGitMutation(project, "operation", id, repositoryPath);
+                return {applied,monitor};
+              },
               recordGit,
             );
             break;
