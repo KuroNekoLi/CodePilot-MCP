@@ -53,15 +53,25 @@ function ghFallbackEnabled(token: string | undefined) {
   return !token && process.env.CODEPILOT_ACTIONS_GH_FALLBACK !== "0";
 }
 
-async function ghApi(path: string, signal: AbortSignal): Promise<string> {
-  const { stdout } = await execFileAsync("gh", ["api", path], {
-    signal, timeout: 20000, maxBuffer: 8_000_000, windowsHide: true, encoding: "utf8"
-  });
-  return stdout;
+async function ghApi(path: string, signal: AbortSignal, allowEscape = false): Promise<string> {
+  const opts = { signal, timeout: 20000, maxBuffer: 8_000_000, windowsHide: true, encoding: "utf8" as const };
+  if (!allowEscape) {
+    const { stdout } = await execFileAsync("gh", ["api", path], opts);
+    return stdout;
+  }
+  try {
+    const { stdout } = await execFileAsync("gh", ["api", "--allow-escape-sequences", path], opts);
+    return stdout;
+  } catch (e: unknown) {
+    const msg = e instanceof Error ? `${e.message} ${String((e as { stderr?: unknown }).stderr ?? "")}` : "";
+    if (!/unknown flag/i.test(msg)) throw e;
+    const { stdout } = await execFileAsync("gh", ["api", path], opts);
+    return stdout;
+  }
 }
 
 export function extractLogErrors(text: string): string[] {
-  return text.split(/\r?\n/)
+  return text.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, "").split(/\r?\n/)
     .filter(line => /##\[error\]|not ok |AssertionError|error TS\d+|\bError: /.test(line)).slice(-6)
     .map(line => scrub(line).replace(/https?:\/\/\S+/g, "[URL]").slice(0, 320));
 }
@@ -114,7 +124,7 @@ async function readLog(repo:string, job:number, signal:AbortSignal):Promise<Part
   if ([401,403,404].includes(response.status)) {
     if (ghFallbackEnabled(token)) {
       try {
-        const text = await ghApi("repos/" + repo + "/actions/jobs/" + job + "/logs", signal);
+        const text = await ghApi("repos/" + repo + "/actions/jobs/" + job + "/logs", signal, true);
         const buf = Buffer.from(text, "utf8");
         const tail = (buf.length > 2_000_000 ? buf.subarray(buf.length - 2_000_000) : buf).toString("utf8");
         return { log_status: "available", log_errors: extractLogErrors(tail) };
