@@ -96,6 +96,7 @@ export type AutonomousWorkerConfig = {
   agentSlot?: number;
   leaseMs?: number;
   pollIntervalMs?: number;
+  recordStatus?: boolean;
   discoverCandidates?: (
     channels: readonly YoutubeChannel[],
     schedule: DynamicScheduleView,
@@ -320,7 +321,30 @@ function strippedEnv(): NodeJS.ProcessEnv {
       delete env[k];
     }
   }
+  env.PYTHONUTF8 = "1";
+  env.PYTHONIOENCODING = "utf-8";
+  env.LANG = "C.UTF-8";
   return env;
+}
+
+export async function resolveDownloadedM4aPath(
+  dl: { path?: string; sha256?: string },
+  videoId: string,
+  destDir: string,
+): Promise<string | undefined> {
+  if (dl.path && existsSync(dl.path)) return dl.path;
+  if (!dl.sha256 || !HASH.test(dl.sha256) || !existsSync(destDir)) return dl.path;
+  const { createReadStream } = await import("node:fs");
+  const { readdirSync } = await import("node:fs");
+  const suffix = `[${videoId}].m4a`;
+  const candidates = readdirSync(destDir).filter((name) => name.endsWith(suffix));
+  if (candidates.length !== 1) return dl.path;
+  const candidatePath = join(destDir, candidates[0]!);
+  const hash = createHash("sha256");
+  for await (const chunk of createReadStream(candidatePath)) {
+    hash.update(chunk as Buffer);
+  }
+  return hash.digest("hex") === dl.sha256 ? candidatePath : dl.path;
 }
 
 async function runDownloadForVideo(
@@ -349,13 +373,15 @@ async function runDownloadForVideo(
     .map((line) => line.trim())
     .filter(Boolean);
   if (!lines.length) throw new Error("BBC_DOWNLOAD_EMPTY_OUTPUT");
-  return JSON.parse(lines.at(-1)!) as {
+  const parsed = JSON.parse(lines.at(-1)!) as {
     status: string;
     path?: string;
     sha256?: string;
     full_decode?: boolean;
     error?: string;
   };
+  const resolvedPath = await resolveDownloadedM4aPath(parsed, videoId, destDir);
+  return resolvedPath ? { ...parsed, path: resolvedPath } : parsed;
 }
 
 async function runLearningKitPrepare(
@@ -1121,14 +1147,16 @@ export async function runAutonomousWorkerCycle(config: AutonomousWorkerConfig) {
     body: JSON.stringify({ lease_ms: Math.min(config.leaseMs ?? 120_000, 600_000) }),
   });
 
-  if (claimDue.maintenance_blocked) {
+    if (claimDue.maintenance_blocked) {
     const out = {
       status: "MAINTENANCE_PAUSED" as const,
       admitted_count: 0,
       claimed_job_id: null,
       autonomous_publish_authorized: claimDue.autonomous_publish_authorized,
     };
-    writeAutonomousWorkerStatus({ worker_id: config.workerId, pid: process.pid, last_cycle: out });
+    if (config.recordStatus === true) {
+      writeAutonomousWorkerStatus({ worker_id: config.workerId, pid: process.pid, last_cycle: out });
+    }
     return out;
   }
 
@@ -1165,7 +1193,9 @@ export async function runAutonomousWorkerCycle(config: AutonomousWorkerConfig) {
       claimed_job_id: null,
       autonomous_publish_authorized: claimDue.autonomous_publish_authorized,
     };
-    writeAutonomousWorkerStatus({ worker_id: config.workerId, pid: process.pid, last_cycle: out });
+    if (config.recordStatus === true) {
+      writeAutonomousWorkerStatus({ worker_id: config.workerId, pid: process.pid, last_cycle: out });
+    }
     return out;
   }
 
@@ -1210,7 +1240,9 @@ export async function runAutonomousWorkerCycle(config: AutonomousWorkerConfig) {
       claimed_job_id: null,
       autonomous_publish_authorized: claimDue.autonomous_publish_authorized,
     };
-    writeAutonomousWorkerStatus({ worker_id: config.workerId, pid: process.pid, last_cycle: out });
+    if (config.recordStatus === true) {
+      writeAutonomousWorkerStatus({ worker_id: config.workerId, pid: process.pid, last_cycle: out });
+    }
     return out;
   }
 
@@ -1248,7 +1280,7 @@ export async function runAutonomousWorkerCycle(config: AutonomousWorkerConfig) {
       execResult = await config.executeJob(detail.job, detail.publication_limits, client);
     } catch (error) {
       await heartbeat.stop().catch(() => {});
-      const code = error instanceof Error ? error.message.slice(0, 120) : "AUTONOMOUS_EXECUTION_ERROR";
+      const code = error instanceof Error ? error.message.slice(0, 300) : "AUTONOMOUS_EXECUTION_ERROR";
       try {
         await checkpointRemote(remote, jobId, fencingToken, {
           stage: String(detail.job.stage),
@@ -1378,7 +1410,9 @@ export async function runAutonomousWorkerCycle(config: AutonomousWorkerConfig) {
     ...(publicationState ? { publication_state: publicationState } : {}),
     autonomous_publish_authorized: lastAutonomousPublishAuthorized,
   };
-  writeAutonomousWorkerStatus({ worker_id: config.workerId, pid: process.pid, last_cycle: out });
+  if (config.recordStatus === true) {
+    writeAutonomousWorkerStatus({ worker_id: config.workerId, pid: process.pid, last_cycle: out });
+  }
   return out;
 }
 

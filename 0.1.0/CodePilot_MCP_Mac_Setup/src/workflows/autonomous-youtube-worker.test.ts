@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -34,6 +35,7 @@ import {
 import {
   hydrateAutonomousWorkerEnvironment,
   loadAutonomousWorkerConfigFromEnv,
+  resolveDownloadedM4aPath,
   runAutonomousWorkerCycle,
 } from "./autonomous-youtube-worker.js";
 
@@ -630,5 +632,26 @@ test("autonomous-agent-bridge posts deterministic reasoning request to agent_con
     if (prevDataDir === undefined) delete process.env.CODEPILOT_DATA_DIR;
     else process.env.CODEPILOT_DATA_DIR = prevDataDir;
     await rm(scratch, { recursive: true, force: true, maxRetries: 3 });
+  }
+});
+
+test("resolveDownloadedM4aPath recovers non-ASCII Windows fullwidth filename by videoId suffix and sha256", async () => {
+  const scratch = await mkdtemp(join(tmpdir(), "autonomous-worker-utf8-"));
+  try {
+    const videoId = "mDmetGGlRQg";
+    const bytes = Buffer.from("m4a-utf8-fixture-bytes");
+    const sha256 = createHash("sha256").update(bytes).digest("hex");
+    const realName = `Microsoft warning \uff5c BBC News [${videoId}].m4a`;
+    const realPath = join(scratch, realName);
+    await writeFile(realPath, bytes);
+
+    const corruptedPath = join(scratch, `Microsoft warning \ufffd BBC News [${videoId}].m4a`);
+    const resolved = await resolveDownloadedM4aPath({ path: corruptedPath, sha256 }, videoId, scratch);
+    assert.equal(resolved, realPath);
+
+    const direct = await resolveDownloadedM4aPath({ path: realPath, sha256 }, videoId, scratch);
+    assert.equal(direct, realPath);
+  } finally {
+    await rm(scratch, { recursive: true, force: true });
   }
 });

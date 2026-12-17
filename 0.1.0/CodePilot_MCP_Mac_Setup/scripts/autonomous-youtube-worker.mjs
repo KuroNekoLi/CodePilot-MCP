@@ -16,6 +16,7 @@ const supervised = process.argv.includes("--supervised");
 const baseConfig = loadAutonomousWorkerConfigFromEnv();
 const config = {
   ...baseConfig,
+  recordStatus: true,
   executeJob: createProductionAutonomousJobExecutor(baseConfig),
 };
 
