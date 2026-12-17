@@ -4,6 +4,7 @@ import { registerInteractiveTextbookWorkflow } from "./workflows/interactive-tex
 import { registerBbcPipeline } from "./workflows/bbc-pipeline.js";
 import { registerOriginalContent } from "./workflows/original-content-mcp.js";
 import { registerAutonomousSchedule } from "./workflows/autonomous-schedule-mcp.js";
+import { registerReasoningBridgeProbe } from "./workflows/reasoning-bridge-probe.js";
 import {findReferenceLeads} from "./adapters/reference-leads.js";
 import {findLocalSyntaxSymbol} from "./adapters/local-symbol.js";
 import { registerCodeIntelligenceTools } from "./memory/code-intelligence-tools.js";
@@ -116,6 +117,7 @@ export function createServer(): McpServer {
   registerBbcPipeline(server);
   registerOriginalContent(server);
   registerAutonomousSchedule(server);
+  registerReasoningBridgeProbe(server);
   registerEngineeringMemoryTools(server);
   registerAgent(server);
   registerSharedMemoryTools(server);
