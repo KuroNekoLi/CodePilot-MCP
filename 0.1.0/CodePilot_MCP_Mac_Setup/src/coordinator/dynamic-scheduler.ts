@@ -399,7 +399,10 @@ export function reconcileScheduleStopConditions(db: Database.Database, now = Dat
     let reason: string | null = null;
     if (row.total_target_count !== null) {
       const progress = getScheduleProgress(db, row.schedule_id, row.daily_cap, row.total_target_count, now);
-      if (progress.completed_count >= row.total_target_count) {
+      const reachedTarget = row.auto_publish
+        ? progress.published_count >= row.total_target_count && progress.completed_count >= row.total_target_count
+        : progress.completed_count >= row.total_target_count;
+      if (reachedTarget) {
         reason = "TOTAL_TARGET_REACHED";
       }
     }
@@ -421,6 +424,180 @@ export function reconcileScheduleStopConditions(db: Database.Database, now = Dat
     changed++;
   }
   return changed;
+}
+
+export type AutonomousJobRecordView = {
+  schedule_id: string;
+  run_id: string;
+  business_date: string;
+  created_at_ms: number;
+  job_id: string;
+  job_key: string;
+  video_id: string;
+  title: string;
+  stage: string;
+  status: string;
+  attempt: number;
+  max_attempts: number;
+  fencing_token: number;
+  lease_owner: string | null;
+  updated_at_ms: number;
+  awaiting_reasoning: boolean;
+  reasoning_pending: Record<string, unknown> | null;
+  v3_transcript_path: string | null;
+  caption_source_state: string | null;
+  category: string | null;
+  auto_publish_requested: boolean;
+  hashes: Record<string, unknown> | null;
+  publication_id: string | null;
+  publication_state: string | null;
+  manifest_hash: string | null;
+  publication_updated_at_ms: number | null;
+  publication_receipt: Record<string, unknown> | null;
+};
+
+export function listAutonomousJobs(
+  db: Database.Database,
+  options: { scheduleId?: string; status?: string; limit?: number } = {},
+): AutonomousJobRecordView[] {
+  const limit = Math.max(1, Math.min(options.limit ?? 50, 200));
+  const clauses: string[] = [];
+  const params: unknown[] = [];
+  if (options.scheduleId) {
+    clauses.push("aj.schedule_id = ?");
+    params.push(options.scheduleId);
+  }
+  if (options.status) {
+    clauses.push("j.status = ?");
+    params.push(options.status);
+  }
+  const where = clauses.length ? `WHERE ${clauses.join(" AND ")}` : "";
+  const rows = db.prepare(`
+    SELECT
+      aj.schedule_id,
+      aj.run_id,
+      aj.business_date,
+      aj.created_at_ms,
+      j.job_id,
+      j.job_key,
+      j.title,
+      j.stage,
+      j.status,
+      j.attempt,
+      j.max_attempts,
+      j.fencing_token,
+      j.lease_owner,
+      j.checkpoint_json,
+      j.updated_at_ms,
+      p.publication_id,
+      p.state AS publication_state,
+      p.manifest_hash,
+      p.receipt_json,
+      p.updated_at_ms AS publication_updated_at_ms
+    FROM coordinator_autonomous_jobs aj
+    JOIN coordinator_jobs j ON j.job_id = aj.job_id
+    LEFT JOIN coordinator_publications p ON p.publication_id = (
+      SELECT p2.publication_id
+      FROM coordinator_publications p2
+      WHERE p2.job_id = j.job_id
+      ORDER BY p2.publication_generation DESC, p2.updated_at_ms DESC
+      LIMIT 1
+    )
+    ${where}
+    ORDER BY aj.created_at_ms DESC, j.job_id DESC
+    LIMIT ?
+  `).all(...params, limit) as Array<{
+    schedule_id: string;
+    run_id: string;
+    business_date: string;
+    created_at_ms: number;
+    job_id: string;
+    job_key: string;
+    title: string;
+    stage: string;
+    status: string;
+    attempt: number;
+    max_attempts: number;
+    fencing_token: number;
+    lease_owner: string | null;
+    checkpoint_json: string;
+    updated_at_ms: number;
+    publication_id: string | null;
+    publication_state: string | null;
+    manifest_hash: string | null;
+    receipt_json: string | null;
+    publication_updated_at_ms: number | null;
+  }>;
+
+  return rows.map((row) => {
+    let cp: Record<string, unknown> = {};
+    try {
+      cp = JSON.parse(row.checkpoint_json) as Record<string, unknown>;
+    } catch {
+      cp = {};
+    }
+    const reasoningPending =
+      cp.autonomous_reasoning_pending &&
+      typeof cp.autonomous_reasoning_pending === "object" &&
+      !Array.isArray(cp.autonomous_reasoning_pending)
+        ? (cp.autonomous_reasoning_pending as Record<string, unknown>)
+        : null;
+    const captionObj =
+      cp.v3_source_caption && typeof cp.v3_source_caption === "object" && !Array.isArray(cp.v3_source_caption)
+        ? (cp.v3_source_caption as Record<string, unknown>)
+        : null;
+    const hintObj =
+      cp.v3_caption_hint && typeof cp.v3_caption_hint === "object" && !Array.isArray(cp.v3_caption_hint)
+        ? (cp.v3_caption_hint as Record<string, unknown>)
+        : null;
+    const hashes =
+      cp.hashes && typeof cp.hashes === "object" && !Array.isArray(cp.hashes)
+        ? (cp.hashes as Record<string, unknown>)
+        : null;
+    let receipt: Record<string, unknown> | null = null;
+    if (row.receipt_json) {
+      try {
+        receipt = JSON.parse(row.receipt_json) as Record<string, unknown>;
+      } catch {
+        receipt = null;
+      }
+    }
+    const videoId = bbcVideoId(row.job_key) ?? row.job_key;
+    return {
+      schedule_id: row.schedule_id,
+      run_id: row.run_id,
+      business_date: row.business_date,
+      created_at_ms: row.created_at_ms,
+      job_id: row.job_id,
+      job_key: row.job_key,
+      video_id: videoId,
+      title: row.title,
+      stage: row.stage,
+      status: row.status,
+      attempt: row.attempt,
+      max_attempts: row.max_attempts,
+      fencing_token: row.fencing_token,
+      lease_owner: row.lease_owner,
+      updated_at_ms: row.updated_at_ms,
+      awaiting_reasoning: Boolean(reasoningPending && row.status === "BLOCKED"),
+      reasoning_pending: reasoningPending,
+      v3_transcript_path: typeof cp.v3_transcript_path === "string" ? cp.v3_transcript_path : null,
+      caption_source_state:
+        typeof captionObj?.source_state === "string"
+          ? captionObj.source_state
+          : typeof hintObj?.source_state === "string"
+            ? hintObj.source_state
+            : null,
+      category: typeof cp.category === "string" ? cp.category : null,
+      auto_publish_requested: cp.auto_publish_requested === true,
+      hashes,
+      publication_id: row.publication_id,
+      publication_state: row.publication_state,
+      manifest_hash: row.manifest_hash,
+      publication_updated_at_ms: row.publication_updated_at_ms,
+      publication_receipt: receipt,
+    };
+  });
 }
 
 function withIdempotency<T>(

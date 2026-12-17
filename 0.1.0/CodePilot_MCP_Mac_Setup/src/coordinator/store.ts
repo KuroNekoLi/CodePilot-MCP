@@ -18,9 +18,11 @@ import {
   createDynamicSchedule,
   editDynamicSchedule,
   initDynamicScheduler,
+  listAutonomousJobs,
   listDynamicSchedules,
   reconcileScheduleStopConditions,
   tickDynamicSchedules,
+  type AutonomousJobRecordView,
   type CandidateVideoInput,
   type CreateDynamicScheduleInput,
   type DynamicControlAction,
@@ -783,7 +785,7 @@ export function assertBbcAgentSlot(db:Database.Database,jobId:string,workerId:st
   if(row&&pooledWorkflow(row.workflow_id) && (row.agent_slot??1)!==agentSlot) throw new Error("COORDINATOR_AGENT_SLOT_CONFLICT");
 }
 
-export function claimNextJob(db: Database.Database, workerId: string, workflowId: string, leaseMs = 300_000, now = Date.now(), jobKey?: string, agentSlot=1, recovery?:RecoveryClaim, sourceChannelId?:string, todayOnly=false, allowedStages?:readonly string[], publisherOnly=false, v3Only=false, semanticOnly=false, sourceAdmissionProtocolOrScheduled: boolean | SchedulerWork = false, scheduledArg?: SchedulerWork): CoordinatorJob | null {
+export function claimNextJob(db: Database.Database, workerId: string, workflowId: string, leaseMs = 300_000, now = Date.now(), jobKey?: string, agentSlot=1, recovery?:RecoveryClaim, sourceChannelId?:string, todayOnly=false, allowedStages?:readonly string[], publisherOnly=false, v3Only=false, semanticOnly=false, sourceAdmissionProtocolOrScheduled: boolean | SchedulerWork = false, scheduledArg?: SchedulerWork, autonomousFilter?: { only: true; scheduleId?: string }): CoordinatorJob | null {
   const sourceAdmissionProtocol = typeof sourceAdmissionProtocolOrScheduled === "boolean" ? sourceAdmissionProtocolOrScheduled : false;
   const scheduled = typeof sourceAdmissionProtocolOrScheduled === "object" && sourceAdmissionProtocolOrScheduled !== null ? sourceAdmissionProtocolOrScheduled : scheduledArg;
   if(todayOnly&&(workflowId!==BBC_WORKFLOW_ID||(!jobKey&&!recovery)))throw Error("COORDINATOR_TODAY_CLAIM_TARGET_REQUIRED");
@@ -833,13 +835,15 @@ export function claimNextJob(db: Database.Database, workerId: string, workflowId
     const compatibleSourceFilter=isBbcWorkflow&&!sourceAdmissionProtocol?" AND NOT EXISTS (SELECT 1 FROM coordinator_youtube_daily_admission a WHERE a.job_id=coordinator_jobs.job_id)":"";
     const sourceFilter=sourceChannelId?" AND json_extract(checkpoint_json,'$.source_channel_id')=?":"";
     const sourceParams=sourceChannelId?[sourceChannelId]:[];
+    const autonomousJoinFilter=autonomousFilter?.only?" AND EXISTS (SELECT 1 FROM coordinator_autonomous_jobs aj WHERE aj.job_id=coordinator_jobs.job_id"+(autonomousFilter.scheduleId?" AND aj.schedule_id=?":"")+")":"";
+    const autonomousJoinParams=autonomousFilter?.only&&autonomousFilter.scheduleId?[autonomousFilter.scheduleId]:[];
     const requestedVideo=isBbcWorkflow&&jobKey?bbcVideoId(jobKey):undefined;
     const candidates = recovery
       ? db.prepare(`SELECT * FROM coordinator_jobs WHERE workflow_id=? AND job_id=? AND status=? AND lease_owner IS NULL${laneFilter}${deferredFilter} AND NOT EXISTS (SELECT 1 FROM coordinator_publications p WHERE p.job_id=coordinator_jobs.job_id AND p.state<>'PERMANENT_FAILURE')${stageFilter}${compatibleSourceFilter}`).all(workflowId,recovery.jobId,recovery.expectedStatus,...laneParams,...saturated) as Array<Record<string,unknown>>
       : jobKey
-      ? db.prepare(`SELECT * FROM coordinator_jobs WHERE workflow_id=? AND job_key IN (?,?) AND status IN ('PENDING','RETRYABLE') AND available_at_ms<=?${laneFilter}${stageFilter}${contentStageFilter}${paidAdmissionFilter}${deferredFilter}${sourceFilter}${compatibleSourceFilter}`).all(workflowId,requestedVideo??jobKey,requestedVideo?`bbc-${requestedVideo}`:jobKey,now,...laneParams,...saturated,...sourceParams) as Array<Record<string,unknown>>
-      : db.prepare(`SELECT * FROM coordinator_jobs WHERE workflow_id=? AND status IN ('PENDING','RETRYABLE') AND available_at_ms<=?${laneFilter}${stageFilter}${contentStageFilter}${paidAdmissionFilter}${deferredFilter}${sourceFilter}${compatibleSourceFilter}
-        ORDER BY ${startedFirstOrder}${ageOrder}priority DESC,CASE stage ${stageRank} ELSE 0 END DESC,${captionOrder}CASE status WHEN 'RETRYABLE' THEN 0 ELSE 1 END,updated_at_ms ASC,job_id ASC LIMIT 100`).all(workflowId,now,...laneParams,...saturated,...sourceParams) as Array<Record<string,unknown>>;
+      ? db.prepare(`SELECT * FROM coordinator_jobs WHERE workflow_id=? AND job_key IN (?,?) AND status IN ('PENDING','RETRYABLE') AND available_at_ms<=?${laneFilter}${stageFilter}${contentStageFilter}${paidAdmissionFilter}${deferredFilter}${sourceFilter}${compatibleSourceFilter}${autonomousJoinFilter}`).all(workflowId,requestedVideo??jobKey,requestedVideo?`bbc-${requestedVideo}`:jobKey,now,...laneParams,...saturated,...sourceParams,...autonomousJoinParams) as Array<Record<string,unknown>>
+      : db.prepare(`SELECT * FROM coordinator_jobs WHERE workflow_id=? AND status IN ('PENDING','RETRYABLE') AND available_at_ms<=?${laneFilter}${stageFilter}${contentStageFilter}${paidAdmissionFilter}${deferredFilter}${sourceFilter}${compatibleSourceFilter}${autonomousJoinFilter}
+        ORDER BY ${startedFirstOrder}${ageOrder}priority DESC,CASE stage ${stageRank} ELSE 0 END DESC,${captionOrder}CASE status WHEN 'RETRYABLE' THEN 0 ELSE 1 END,updated_at_ms ASC,job_id ASC LIMIT 100`).all(workflowId,now,...laneParams,...saturated,...sourceParams,...autonomousJoinParams) as Array<Record<string,unknown>>;
     const job = candidates.find(row => {
       if(workflowId==="original-content-v1"&&row.stage==="AUDIO_GENERATION"){
         const generation=db.prepare("SELECT g.state,b.capture_json FROM coordinator_original_generation g LEFT JOIN coordinator_original_budget_ledger b USING(job_id) WHERE g.job_id=?").get(row.job_id) as {state:string;capture_json:string|null}|undefined;
@@ -1791,6 +1795,7 @@ function finishCoordinatorPublication(db:Database.Database,row:PublicationRow,ow
     db.prepare("UPDATE coordinator_publications SET state='COMPLETED',receipt_json=?,publisher_owner=NULL,publisher_lease_until_ms=NULL,last_error_code=NULL,updated_at_ms=? WHERE publication_id=? AND publisher_owner=?").run(receiptJson,now,row.publication_id,owner);
     db.prepare("UPDATE coordinator_jobs SET stage=CASE WHEN workflow_id IN ('authentic-content-v1','original-content-v1') THEN 'FINAL_VERIFICATION' ELSE stage END,status='COMPLETED',lease_owner=NULL,lease_until_ms=NULL,updated_at_ms=? WHERE job_id=? AND status='BLOCKED'").run(now,row.job_id);
     db.prepare("INSERT INTO coordinator_events(event_id,workflow_id,job_id,event_type,payload_json,occurred_at_ms) SELECT ?,workflow_id,?,'PUBLICATION_COMPLETED',?,? FROM coordinator_jobs WHERE job_id=?").run(randomUUID(),row.job_id,JSON.stringify({publication_id:row.publication_id,receipt_hash:hashCanonical(receipt)}),now,row.job_id);
+    reconcileScheduleStopConditions(db,now);
   });finish.immediate();
 }
 export function failPublication(db:Database.Database,row:PublicationRow,owner:string,errorCode:string,now=Date.now()){
@@ -2156,9 +2161,11 @@ export {
   controlDynamicSchedule,
   createDynamicSchedule,
   editDynamicSchedule,
+  listAutonomousJobs,
   listDynamicSchedules,
   reconcileScheduleStopConditions,
   tickDynamicSchedules,
+  type AutonomousJobRecordView,
   type CandidateVideoInput,
   type CreateDynamicScheduleInput,
   type DynamicControlAction,
