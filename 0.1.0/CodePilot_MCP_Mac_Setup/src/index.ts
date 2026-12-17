@@ -41,7 +41,7 @@ import { inspectHeaderBindings } from "./workflows/header-inserters.js";
 import { getProjectWorkflow, readTargetBinding, saveTargetBinding } from "./workflows/gbp.js";
 import { previewRequest, applyRequest, readRequestPlan, verifyRequest, PostmanRequestVerificationError } from "./workflows/postman-request.js";
 import { McpServer } from "@modelcontextprotocol/server";
-import { registerAgent } from "./memory/agent.js";
+import { registerAgent, startAgentMonitor } from "./memory/agent.js";
 import { registerAppResource, registerAppTool, RESOURCE_MIME_TYPE } from "@modelcontextprotocol/ext-apps/server";
 import { readFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
@@ -1857,6 +1857,7 @@ export function createServer(): McpServer {
 }
 
 async function main(): Promise<void> {
+  startAgentMonitor();
   const transport = instrumentMcpTransport(new StdioServerTransport());
   serveStdio(() => {
     const server = createServer();

@@ -7,7 +7,7 @@ import { join, resolve } from "node:path";
 import { Client } from "@modelcontextprotocol/client";
 import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 import { approveProjectRegistration, requestProjectRegistration } from "../workspace/registry.js";
-import { agentCommand, pollOnce } from "./agent.js";
+import { agentCommand, pollOnce, startAgentMonitor } from "./agent.js";
 import { observe, checkout, extractLogErrors, type Watch } from "./agent-ci.js";
 import { createTaskPlan, claimTaskPacket, finishTaskPacket, reviewTaskPacket } from "./task-plans.js";
 import { openDatabase, updateTask } from "./tasks.js";
@@ -362,4 +362,6 @@ test("auto watch persistence, scope enforcement, log error extraction and view i
   const done=await agentCommand({...ids,action:"status"});
   assert.equal(done.next,"report_and_stop");
   assert.ok(done.instruction.includes("agent_continue result"));
+  startAgentMonitor();
+  startAgentMonitor();
 });
