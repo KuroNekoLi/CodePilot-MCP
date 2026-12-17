@@ -29,3 +29,33 @@
 以已核准的隔離儲存庫及一般 ChatGPT Connector 執行。一次要求多階段變更、測試、已授權分支推送及 PR 驗收，保留對話中工具順序與時間。中途加入可修復失敗，確認讀取正確 job、提交決策、修復提交、新 SHA 全部必要檢查、最終通知及停止監控。中斷另一輪工作並檢查重啟、跨回合續接和原生事件喚醒。獨立執行 #57，分別記錄 capability、form、MRTR request/response、sampling。沒有該客戶端、事件選項或實際回覆時記為未驗。
 
 十項 DoD 均未取得完整的普通 ChatGPT 端到端證據。第 2、3、4、5、7、9 項已有局部執行證據。第 1、6、8 項尚待真實環境。第 10 項程式路徑不需要額外 LLM API 或其他代理產品，仍待普通 ChatGPT 獨立驗證。現階段沒有自動建立原生排程、直接喚醒聊天或對外推送訊息的能力。工作流程推理、一般工具修復、PR 建立及完成回報需要仍在執行的聊天。macOS、Linux 實機與正式更新維持未驗。
+
+
+## 真實普通 ChatGPT 驗收（Acceptance Owner）
+
+本專案的驗證明確區分為三個層級，不可互相冒充：
+1. **本機測試**：隔離暫存目錄下的單元測試與建置（`npm run build`、`agent.test.js`、完整回歸測試）。
+2. **MCP 協定測試**：透過真實 `scripts/codepilot.mjs start` 正式執行路徑以 `StdioClientTransport` 呼叫工具，並由 AI agent 代理推理完成真實 GitHub CI 閉環。
+3. **真實普通 ChatGPT 驗收**：由 Acceptance Owner 在一般 ChatGPT 網頁／App（非 Codex、非 Work、非 Muse/Dot、無額外 API）透過 custom connector 親自操作驗收。
+
+### 事前準備
+1. 在 ChatGPT 的 Connector / MCP 設定中重新整理 **CodePilot**，確認工具清單已包含 `agent_continue`。
+2. 確認使用已授權的測試分支（例如 `acceptance/agent-ci-e2e-20261217`），不要在 `main` 上直接製造測試失敗。
+
+### 單一指令驗收範例（直接貼給普通 ChatGPT）
+> 請在專案 `p_3714a8977e6a41cfb20868ebab93415d`（或透過 `workspace_list` 查詢 `CodePilot-MCP` 對應的 `project_id`）目前簽出的 `acceptance/agent-ci-e2e-20261217` 分支上建立多階段自主任務，修正 `acceptance/agent-ci/sum.mjs` 的錯誤並通過本機與 GitHub Actions CI 檢查，完成所有封包驗收與監控停止後再回報結果；中途不要停止等我輸入「下一步」。
+
+### 必截證據清單
+1. `task_id` 與各階段遞增的 `revision`。
+2. `reasoning_request` 的出現與 GPT 主動呼叫 `agent_continue submit`（含 `request_id` 與 `revision`）。
+3. `git_manage operation_apply` 帶入 `monitor`（省略 `workflows` 自動偵測）與對應的 GitHub Actions `run_id`。
+4. 最終 `agent_continue result` 回傳 `plan_state: "COMPLETED"`、`next: "report_and_stop"`，且使用者全程沒有輸入「下一步」。
+
+### 中斷與跨回合續接測試
+1. 在任務進行或監控中直接關閉目前 ChatGPT 對話。
+2. 開啟全新的 ChatGPT 對話，只輸入：`續接 task <task_id>`。
+3. 確認 GPT 透過 `agent_continue resume` 取回先前的 `checkpoint`、已提交決策與最新 CI 狀態，且不重複已完成的工作。
+
+### 排程續接測試（驗證平台限制）
+1. 請 ChatGPT 建立一個 Scheduled Task，設定於數分鐘後檢查同一個 `<task_id>` 的狀態。
+2. 記錄排程觸發時，Scheduled Task 是否能實際呼叫 custom connector（CodePilot MCP）並讀取最新狀態；若平台不允許在排程回合存取 custom connector，請記錄實際錯誤或未觸發行為作為平台限制證據。

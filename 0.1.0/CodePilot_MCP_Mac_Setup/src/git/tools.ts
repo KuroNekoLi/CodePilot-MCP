@@ -384,8 +384,8 @@ export function registerGitTools(
         name: z.string().max(200).optional(),
         remote: z.string().max(200).optional(),
         monitor: z.object({
-          task_id:z.string().regex(/^t_[a-f0-9]{32}$/), revision:z.number().int().positive(), workflows
-        }).optional().describe("For operation_apply on an approved project origin push, bind required Actions workflow filenames to an active agent plan before executing."),
+          task_id:z.string().regex(/^t_[a-f0-9]{32}$/), revision:z.number().int().positive(), workflows:workflows.optional()
+        }).optional().describe("For operation_apply on an approved project origin push, bind required Actions workflow filenames (or omit to auto-detect) to an active agent plan before executing."),
       },
     },
     async (input) => {

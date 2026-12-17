@@ -8,7 +8,7 @@ import { Client } from "@modelcontextprotocol/client";
 import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 import { approveProjectRegistration, requestProjectRegistration } from "../workspace/registry.js";
 import { agentCommand, pollOnce } from "./agent.js";
-import { observe, checkout, type Watch } from "./agent-ci.js";
+import { observe, checkout, extractLogErrors, type Watch } from "./agent-ci.js";
 import { createTaskPlan, claimTaskPacket, finishTaskPacket, reviewTaskPacket } from "./task-plans.js";
 import { openDatabase, updateTask } from "./tasks.js";
 
@@ -114,7 +114,7 @@ test("expired in-progress lease cannot finish after same actor reclaims",async t
 });
 
 const sample:Watch={repository:"example/repo",sha:"1".repeat(40),branch:"main",state:"pending",
-  event:"push",required:["ci.yml"],deadline:Date.now()+60000,failures:0,repairs:0,runs:[]};
+  event:"push",required:["ci.yml"],started:Date.now(),deadline:Date.now()+3600000,failures:0,repairs:0,runs:[]};
 const run={id:123,path:".github/workflows/ci.yml",head_sha:sample.sha,head_branch:"main",event:"push",
   status:"completed",conclusion:"success",run_attempt:1};
 
@@ -240,4 +240,121 @@ test("stale checkout cannot inherit successful acceptance and idle waits are bou
     db.prepare("UPDATE agent_continuations SET watch=? WHERE task_id=?").run(JSON.stringify({...sample,...checkout(root),sha:"a".repeat(40),state:"success"}),ids.task_id);
     await assert.rejects(finish(fence),/REVISION_CHANGED/);
   } finally {db.close();}
+});
+
+test("auto workflow detection, settle window, no-run timeout and single-run refresh",async()=>{
+  const signal=new AbortController().signal;
+  const started=1_000_000;
+  const autoWatch:Watch={repository:"example/repo",sha:"2".repeat(40),branch:"main",state:"pending",
+    event:"push",required:[],auto:true,started,deadline:started+3600000,failures:0,repairs:0,runs:[]};
+  const makeRun=(id:number,wf:string,status:string,conclusion:string|null,attempt=1)=>({
+    id,path:".github/workflows/"+wf,head_sha:autoWatch.sha,head_branch:"main",event:"push",status,conclusion,run_attempt:attempt
+  });
+
+  // 1. Detects 2 workflows; pending inside settle window, success after settle window
+  const twoRuns=[makeRun(101,"build.yml","completed","success"),makeRun(102,"lint.yml","completed","success")];
+  const insideSettle=await observe(autoWatch,signal,async()=>({total_count:2,workflow_runs:twoRuns}),async()=>({log_status:"unavailable"}),started+60000);
+  assert.deepEqual(insideSettle.required,["build.yml","lint.yml"]);
+  assert.equal(insideSettle.state,"pending");
+  const afterSettle=await observe(autoWatch,signal,async()=>({total_count:2,workflow_runs:twoRuns}),async()=>({log_status:"unavailable"}),started+120000);
+  assert.deepEqual(afterSettle.required,["build.yml","lint.yml"]);
+  assert.equal(afterSettle.state,"success");
+
+  // 2. Auto mode failure -> attention
+  const failedAuto=await observe(autoWatch,signal,async(_r,p)=>{
+    if (p.includes("/jobs?")) return {jobs:[{id:501,name:"unit",conclusion:"failure",steps:[{name:"test",conclusion:"failure"}]}]};
+    if (p.includes("/annotations")) return [];
+    if (p.startsWith("/actions/runs/102")) return makeRun(102,"lint.yml","completed","failure");
+    return {total_count:2,workflow_runs:[makeRun(101,"build.yml","completed","success"),makeRun(102,"lint.yml","completed","failure")]};
+  },async()=>({log_status:"available",log_errors:["AssertionError [ERR_ASSERTION]: 5 == -1"]}),started+30000);
+  assert.equal(failedAuto.state,"attention");
+  assert.equal(failedAuto.runs.find(r=>r.workflow==="lint.yml")?.status,"failure");
+
+  // 3. Auto mode 0 runs > 10 minutes -> attention with AGENT_CI_NO_RUN
+  const autoNoRun=await observe(autoWatch,signal,async()=>({total_count:0,workflow_runs:[]}),async()=>({log_status:"unavailable"}),started+600000);
+  assert.equal(autoNoRun.state,"attention");
+  assert.equal(autoNoRun.error,"AGENT_CI_NO_RUN");
+
+  // 4. Explicit mode awaiting_run > 10 minutes -> attention with AGENT_CI_NO_RUN
+  const explicitWatch:Watch={...sample,started,deadline:started+3600000};
+  const explicitNoRun=await observe(explicitWatch,signal,async()=>({total_count:0,workflow_runs:[]}),async()=>({log_status:"unavailable"}),started+600000);
+  assert.equal(explicitNoRun.state,"attention");
+  assert.equal(explicitNoRun.error,"AGENT_CI_NO_RUN");
+
+  // 5. Single-run refresh overrides stale list entry (attempt 1 in_progress -> attempt 2 completed success)
+  const staleListRun={...makeRun(200,"ci.yml","in_progress",null,1),head_sha:explicitWatch.sha};
+  const freshSingleRun={...makeRun(200,"ci.yml","completed","success",2),head_sha:explicitWatch.sha};
+  const refreshed=await observe(explicitWatch,signal,async(_r,p)=>{
+    if (p==="/actions/runs/200") return freshSingleRun;
+    return {total_count:1,workflow_runs:[staleListRun]};
+  },async()=>({log_status:"unavailable"}),started+30000);
+  assert.equal(refreshed.state,"success");
+  assert.equal(refreshed.runs[0]?.attempt,2);
+  assert.equal(refreshed.runs[0]?.status,"success");
+});
+
+test("auto watch persistence, scope enforcement, log error extraction and view instructions",async t=>{
+  const {ids,start,claim,finish}=await fixture(t);
+  assert.equal(start.next,"continue_plan");
+  assert.ok("instruction" in start && start.instruction.includes("task_packet_review"));
+
+  const req=await agentCommand({...ids,action:"request",revision:start.revision,text:"Confirm plan"});
+  assert.equal(req.next,"reason_and_submit");
+  assert.ok(req.instruction.includes("agent_continue submit"));
+
+  const submitted=await agentCommand({...ids,action:"submit",revision:req.revision,request_id:req.reasoning_request!.request_id,text:"Proceed"});
+  const watched=await agentCommand({...ids,action:"watch",revision:submitted.revision});
+  assert.equal(watched.ci?.auto,true);
+  assert.equal(typeof watched.ci?.started,"number");
+  assert.equal(watched.next,"monitor");
+  assert.ok(watched.instruction.includes("agent_continue wait"));
+
+  const db=openDatabase();
+  try {
+    db.prepare("UPDATE agent_continuations SET due=NULL WHERE task_id=?").run(ids.task_id);
+    await pollOnce(db,async w=>({...w,state:"attention",error:"AGENT_CI_NO_RUN",runs:[]}));
+  } finally {
+    // ensure attention state via direct due=0 poll
+    const d=openDatabase();
+    try {
+      d.prepare("UPDATE agent_continuations SET due=0,lease=0 WHERE task_id=?").run(ids.task_id);
+      await pollOnce(d,async w=>({...w,state:"attention",error:"AGENT_CI_NO_RUN",runs:[]}));
+    } finally {d.close();}
+    db.close();
+  }
+  const attn=await agentCommand({...ids,action:"status"});
+  assert.equal(attn.next,"reason_and_submit");
+  assert.ok(attn.reasoning_request?.question.includes("AGENT_CI_NO_RUN"));
+  const resolved=await agentCommand({...ids,action:"submit",revision:attn.revision,request_id:attn.reasoning_request!.request_id,text:"Fix"});
+  assert.equal(resolved.next,"repair_and_rewatch");
+  assert.ok(resolved.instruction.includes("git_manage operation_apply"));
+
+  await assert.rejects(agentCommand({...ids,action:"watch",revision:resolved.revision,workflows:["ci.yml"]}),/WATCH_SCOPE/);
+
+  const logs=extractLogErrors([
+    "normal line",
+    "Error: secret token=abc123 failed at https://example.com/a/b",
+    "AssertionError [ERR_ASSERTION]: expected 5",
+    "not ok 1 - bad",
+    "error TS2322: bad type",
+    "##[error]Process completed with exit code 1",
+    "Error: line 6",
+    "Error: line 7"
+  ].join("\n"));
+  assert.equal(logs.length,6);
+  assert.ok(logs.some(l=>l.includes("AssertionError")));
+  assert.ok(!logs.some(l=>l.includes("secret token=abc123")));
+
+  const {fence}=await claim();
+  const afterClaim=await agentCommand({...ids,action:"status"});
+  await agentCommand({...ids,action:"watch",revision:afterClaim.revision});
+  const d2=openDatabase();
+  try {
+    d2.prepare("UPDATE agent_continuations SET due=0,lease=0 WHERE task_id=?").run(ids.task_id);
+    await pollOnce(d2,async w=>({...w,required:["ci.yml"],state:"success",runs:[{workflow:"ci.yml",status:"success"}]}));
+  } finally {d2.close();}
+  await finish(fence);
+  const done=await agentCommand({...ids,action:"status"});
+  assert.equal(done.next,"report_and_stop");
+  assert.ok(done.instruction.includes("agent_continue result"));
 });
