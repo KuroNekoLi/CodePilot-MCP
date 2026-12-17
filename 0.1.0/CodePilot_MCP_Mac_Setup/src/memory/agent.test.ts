@@ -345,6 +345,11 @@ test("auto watch persistence, scope enforcement, log error extraction and view i
   assert.ok(logs.some(l=>l.includes("AssertionError")));
   assert.ok(!logs.some(l=>l.includes("secret token=abc123")));
 
+  const ansiLogs=extractLogErrors("\x1b[31mAssertionError [ERR_ASSERTION]: -1 !== 5\x1b[0m\n");
+  assert.equal(ansiLogs.length,1);
+  assert.ok(ansiLogs[0]?.includes("AssertionError [ERR_ASSERTION]: -1 !== 5"));
+  assert.ok(!ansiLogs[0]?.includes("\x1b"));
+
   const {fence}=await claim();
   const afterClaim=await agentCommand({...ids,action:"status"});
   await agentCommand({...ids,action:"watch",revision:afterClaim.revision});
