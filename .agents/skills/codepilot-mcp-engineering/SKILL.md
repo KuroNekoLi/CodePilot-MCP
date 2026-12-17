@@ -59,11 +59,14 @@ description: Build, debug, operate, deploy, or review CodePilot-MCP across Windo
   - **Never** manually delete `automatic-runtime-update.lock` or `maintenance-deployment-v2.json`.
 
 ## 6. Code Intelligence, Engineering Memory & Skills
-- **Managed Serena** (`1.5.3` + `uv 0.9.18` under `%USERPROFILE%\.codepilot-mcp\providers\serena\1.5.3`):
+- **Standalone Persistent `serena` & `gitnexus` MCP Servers (High-Performance Path)**:
+  - `~/.gemini/config/mcp_config.json` (Antigravity) and `~/.codex/config.toml` (Codex) configure persistent standalone `serena` (`1.5.3`, 27 tools, LSP backend) and standalone `gitnexus` (`1.6.12`, 17 tools) alongside `codepilot` (`394f389`, 141 tools).
+  - Persistent standalone `serena` keeps language servers warm in memory across calls (avoiding repeated ~17–41s per-invocation Dart LSP cold starts on ELP). Use standalone `gitnexus` (`context`/`impact` with exact file & symbol anchors; pass full repo path when multiple `CodePilot-MCP` checkouts are registered) + standalone `serena` (`activate_project`, `find_symbol`, `find_referencing_symbols`) for cross-module refactors, shared interface changes, or complex call chains; skip both for simple single-file or docs edits per `AGENTS.md`.
+- **Managed Serena** (`1.5.3` + `uv 0.9.18` under `%USERPROFILE%\.codepilot-mcp\providers\serena\1.5.3`, fallback when standalone MCP is unavailable):
   - Automatically wired when launching via `scripts/codepilot.mjs start` (`applySerenaEnvironment`).
   - TypeScript probes on `CodePilot-MCP` run in ~3s (`read_probe_pass`).
-  - Known boundary on ELP (Dart/Flutter): Dart SDK LSP cold-start takes ~17–41s per ephemeral spawn, so the fixed 8s timeout inside `code_intelligence_health` / `code_intelligence_lookup` can report `SERENA_SYMBOL_TIMEOUT` even though Managed Serena Dart LSP succeeds when given full warm-up time.
-- **Managed GitNexus** (`CodePilotMCP-GitNexusWatch` + `D:\CodePilot-Tools\gitnexus-runtime`):
+  - Known boundary on ELP (Dart/Flutter): Dart SDK LSP cold-start takes ~17–41s per ephemeral spawn, so the fixed 8s timeout inside `code_intelligence_health` / `code_intelligence_lookup` can report `SERENA_SYMBOL_TIMEOUT` even though Managed Serena Dart LSP succeeds when given full warm-up time; prefer standalone persistent `serena` on ELP.
+- **Managed GitNexus** (`CodePilotMCP-GitNexusWatch` + `D:\CodePilot-Tools\gitnexus-runtime`, fallback when standalone MCP is unavailable):
   - Owner routing config lives at `%USERPROFILE%\.codepilot-mcp\graph-routing.json` (`ELP` + `CodePilot-MCP`).
   - Prefer anchor-based `code_intelligence_route` / `gitnexus context` (exact graph traversal). Note: upstream LadybugDB `v0.18.1/win_amd64/fts` currently returns HTTP 404, so pure-keyword `gitnexus query` runs with FTS degraded while `context` / `code_intelligence_route` graph lookups pass.
 - **Engineering Memory**:
