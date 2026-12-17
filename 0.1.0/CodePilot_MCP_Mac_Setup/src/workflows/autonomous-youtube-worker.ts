@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { execFile, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -384,45 +384,70 @@ async function runDownloadForVideo(
   return resolvedPath ? { ...parsed, path: resolvedPath } : parsed;
 }
 
-async function runLearningKitPrepare(
+/** Prepare ELP Kit v1.2 chunks, staging extensionless cached SRT blobs with a `.srt` suffix. */
+export async function runLearningKitPrepare(
   srtPath: string,
   workDir: string,
   signal: AbortSignal,
+  videoId?: string,
 ): Promise<{ jobId: string; chunks: string[]; requests: Array<Record<string, unknown>> }> {
   mkdirSync(workDir, { recursive: true, mode: 0o700 });
   const manifestFile = join(workDir, "manifest.json");
   const script = fileURLToPath(new URL("../../skills/learning-content/chatgpt-learning-kit/learning_kit.py", import.meta.url));
   const python = process.env.PYTHON_PATH ?? (process.platform === "win32" ? "python" : "python3");
 
-  if (!existsSync(manifestFile)) {
-    const { stdout } = await exec(python, [script, "prepare", "--srt", srtPath, "--work", workDir], {
-      env: { ...strippedEnv(), PYTHONUTF8: "1", LANG: "C.UTF-8" },
-      encoding: "utf8",
-      timeout: 60_000,
-      maxBuffer: 2 * 1024 * 1024,
-      signal,
-      windowsHide: true,
-    });
-    const prepared = obj(JSON.parse(stdout));
-    const rows = Array.isArray(prepared.results) ? prepared.results : [];
-    if (rows.length !== 1 || obj(rows[0]).status !== "prepared") {
-      throw new Error("BBC_KIT_PREPARE_FAILED");
+  const readPreparedManifest = (): { jobId: string; chunks: string[]; requests: Array<Record<string, unknown>> } | null => {
+    if (!existsSync(manifestFile)) return null;
+    try {
+      const manifest = obj(JSON.parse(readFileSync(manifestFile, "utf8")));
+      const jobs = Array.isArray(manifest.jobs) ? manifest.jobs : [];
+      if (jobs.length !== 1) return null;
+      const jobMeta = obj(jobs[0]);
+      const jobId = String(jobMeta.jobId ?? "");
+      const chunks = Array.isArray(jobMeta.chunks) ? jobMeta.chunks.map(String) : [];
+      if (!HASH.test(jobId) || !chunks.length) return null;
+      const requests = chunks.map((chunkId) => {
+        const reqPath = join(workDir, jobId, `${chunkId}.request.json`);
+        return obj(JSON.parse(readFileSync(reqPath, "utf8")));
+      });
+      return { jobId, chunks, requests };
+    } catch {
+      return null;
     }
+  };
+
+  const existing = readPreparedManifest();
+  if (existing) return existing;
+
+  // Replace stale or empty manifests written by an earlier failed prepare attempt.
+  rmSync(manifestFile, { force: true });
+
+  let prepareSrtPath = srtPath;
+  if (!srtPath.toLowerCase().endsWith(".srt")) {
+    const safeStem = videoId && /^[A-Za-z0-9_-]{6,32}$/.test(videoId) ? videoId : "source";
+    const inputDir = join(workDir, "_input");
+    mkdirSync(inputDir, { recursive: true, mode: 0o700 });
+    prepareSrtPath = join(inputDir, `${safeStem}.srt`);
+    copyFileSync(srtPath, prepareSrtPath);
   }
 
-  const manifest = obj(JSON.parse(readFileSync(manifestFile, "utf8")));
-  const jobs = Array.isArray(manifest.jobs) ? manifest.jobs : [];
-  if (jobs.length !== 1) throw new Error("BBC_KIT_MANIFEST_INVALID");
-  const jobMeta = obj(jobs[0]);
-  const jobId = String(jobMeta.jobId ?? "");
-  const chunks = Array.isArray(jobMeta.chunks) ? jobMeta.chunks.map(String) : [];
-  if (!HASH.test(jobId) || !chunks.length) throw new Error("BBC_KIT_MANIFEST_INVALID");
-
-  const requests = chunks.map((chunkId) => {
-    const reqPath = join(workDir, jobId, `${chunkId}.request.json`);
-    return obj(JSON.parse(readFileSync(reqPath, "utf8")));
+  const { stdout } = await exec(python, [script, "prepare", "--srt", prepareSrtPath, "--work", workDir], {
+    env: { ...strippedEnv(), PYTHONUTF8: "1", LANG: "C.UTF-8" },
+    encoding: "utf8",
+    timeout: 60_000,
+    maxBuffer: 2 * 1024 * 1024,
+    signal,
+    windowsHide: true,
   });
-  return { jobId, chunks, requests };
+  const prepared = obj(JSON.parse(stdout));
+  const rows = Array.isArray(prepared.results) ? prepared.results : [];
+  if (rows.length !== 1 || obj(rows[0]).status !== "prepared") {
+    throw new Error("BBC_KIT_PREPARE_FAILED");
+  }
+
+  const loaded = readPreparedManifest();
+  if (!loaded) throw new Error("BBC_KIT_MANIFEST_INVALID");
+  return loaded;
 }
 
 function scheduleMetadata(job: Record<string, unknown>): {
@@ -824,7 +849,7 @@ export function createProductionAutonomousJobExecutor(
 
       const downloadedSub = await downloadArtifactRemote(remote, jobId, fence, subtitleSha);
       const workDir = join(artifactRoot, "auto-kit", `${videoId}-${subtitleSha.slice(0, 12)}`);
-      const prepared = await runLearningKitPrepare(downloadedSub.local_cache_path, workDir, AbortSignal.timeout(60_000));
+      const prepared = await runLearningKitPrepare(downloadedSub.local_cache_path, workDir, AbortSignal.timeout(60_000), videoId);
 
       return pauseForReasoning(
         remote,
