@@ -3,6 +3,7 @@ import { openDatabase, beginTask, scrub, type TaskMode } from "./tasks.js";
 import { getApprovedProject } from "../workspace/registry.js";
 import { getProjectSourceIdentity } from "../workspace/source-identity.js";
 import { isAbsolute } from "node:path";
+import { checkout, outstanding, type Watch } from "./agent-ci.js";
 
 export type PacketState = "PROPOSED" | "REUSE_REVIEW" | "READY" | "CLAIMED" | "IN_PROGRESS" | "VERIFYING" | "DONE" | "BLOCKED" | "NEEDS_APPROVAL" | "FAILED" | "CANCELLED";
 
@@ -65,6 +66,8 @@ function ensureSchema(): void {
     ) STRICT;`);
     const columns = db.pragma("table_info(task_plans)") as Array<{ name: string }>;
     if (!columns.some((column) => column.name === "working_tree_sha256")) db.exec("ALTER TABLE task_plans ADD COLUMN working_tree_sha256 TEXT");
+    const packetColumns = db.pragma("table_info(task_packets)") as Array<{name:string}>;
+    if (!packetColumns.some(c=>c.name==="generation")) db.exec("ALTER TABLE task_packets ADD COLUMN generation INTEGER NOT NULL DEFAULT 0");
     const lockColumns = db.pragma("table_info(task_packet_locks)") as Array<{ name: string }>;
     if (!lockColumns.some((column) => column.name === "root_identity")) {
       db.exec(`ALTER TABLE task_packet_locks RENAME TO task_packet_locks_legacy;
@@ -160,7 +163,9 @@ export async function reviewTaskPacket(projectId: string, packetId: string, acti
     if (action === "block" && ["DONE", "CANCELLED"].includes(row.state)) throw new Error("TASK_PACKET_TRANSITION_DENIED");
     const now = new Date().toISOString();
     const transaction = db.transaction(() => {
-      db.prepare("UPDATE task_packets SET state=?,vendor_evidence=COALESCE(?,vendor_evidence),blocked_reason=?,updated_at=? WHERE packet_id=?").run(next, evidence ? scrub(evidence).slice(0, 4000) : null, action === "block" ? scrub(reason!).slice(0, 1000) : null, now, packetId);
+      const changed=db.prepare("UPDATE task_packets SET state=?,vendor_evidence=COALESCE(?,vendor_evidence),blocked_reason=?,updated_at=? WHERE packet_id=? AND state=?").run(next, evidence ? scrub(evidence).slice(0, 4000) : null, action === "block" ? scrub(reason!).slice(0, 1000) : null, now, packetId,row.state);
+      if (!changed.changes) throw Error("TASK_PACKET_TRANSITION_DENIED");
+      if (next==="BLOCKED") db.prepare("DELETE FROM task_packet_locks WHERE packet_id=?").run(packetId);
       const counts = db.prepare("SELECT COUNT(*) AS total,SUM(state='DONE') AS done,SUM(state='BLOCKED') AS blocked FROM task_packets WHERE task_id=?").get(row.task_id) as { total: number; done: number; blocked: number };
       const planState = counts.blocked ? "BLOCKED" : counts.done === counts.total ? "COMPLETED" : "IN_PROGRESS";
       db.prepare("UPDATE task_plans SET state=?,updated_at=? WHERE task_id=?").run(planState, now, row.task_id);
@@ -187,13 +192,15 @@ export async function claimTaskPacket(projectId: string, packetId: string, actor
       const held = db.prepare("SELECT path,packet_id FROM task_packet_locks WHERE root_identity=?").all(project.canonical_root) as Array<{ path: string; packet_id: string }>;
       for (const path of paths) { const collision = held.find((lock) => lock.packet_id !== packetId && pathPrefixOverlaps(path, lock.path)); if (collision) throw new Error(`TASK_PACKET_WRITE_LOCKED:${collision.path}`); }
       for (const path of paths) db.prepare("INSERT INTO task_packet_locks(task_id,root_identity,path,packet_id,actor_id,expires_at) VALUES (?,?,?,?,?,?)").run(row.task_id, project.canonical_root, path, packetId, actorId, expires);
-      db.prepare("UPDATE task_packets SET state='CLAIMED',actor_id=?,lease_expires_at=?,updated_at=? WHERE packet_id=? AND state='READY'").run(actorId, expires, now.toISOString(), packetId);
-    }); transaction.immediate();
-    return { packet_id: packetId, state: "CLAIMED", actor_id: actorId, lease_expires_at: expires, locked_write_paths: paths };
+      const claim = db.prepare("UPDATE task_packets SET state='CLAIMED',generation=generation+1,actor_id=?,lease_expires_at=?,updated_at=? WHERE packet_id=? AND state='READY' RETURNING generation").get(actorId, expires, now.toISOString(), packetId) as { generation:number } | undefined;
+      if (!claim) throw Error("TASK_PACKET_NOT_READY");
+      return claim.generation;
+    }); const fence = transaction.immediate();
+    return { packet_id: packetId, fence, state: "CLAIMED", actor_id: actorId, lease_expires_at: expires, locked_write_paths: paths };
   } finally { db.close(); }
 }
 
-export async function finishTaskPacket(projectId: string, packetId: string, actorId: string, state: "IN_PROGRESS" | "VERIFYING" | "DONE" | "BLOCKED" | "FAILED" | "NEEDS_APPROVAL" | "CANCELLED", result: string, evidenceRefs: string[], verification: "passed" | "failed" | "not_run") {
+export async function finishTaskPacket(projectId: string, packetId: string, actorId: string, state: "IN_PROGRESS" | "VERIFYING" | "DONE" | "BLOCKED" | "FAILED" | "NEEDS_APPROVAL" | "CANCELLED", result: string, evidenceRefs: string[], verification: "passed" | "failed" | "not_run", fence?: number) {
   const project = await getApprovedProject(projectId); ensureSchema(); const db = openDatabase();
   try {
     const row = db.prepare("SELECT p.*,pl.root_identity FROM task_packets p JOIN task_plans pl ON pl.task_id=p.task_id JOIN tasks t ON t.id=p.task_id WHERE p.packet_id=? AND t.project_id=?").get(packetId, projectId) as { task_id: string; state: PacketState; actor_id: string | null; root_identity: string; lease_expires_at: string | null } | undefined;
@@ -204,6 +211,8 @@ export async function finishTaskPacket(projectId: string, packetId: string, acto
     const now = new Date().toISOString(); const safe = result.replace(/((?:authorization|cookie|token|password|secret)\s*[:=]\s*)[^\s,;]+/ig, "$1[REDACTED]").slice(0, 4000);
     if (!["CLAIMED", "IN_PROGRESS", "VERIFYING"].includes(row.state)) throw new Error("TASK_PACKET_TRANSITION_DENIED");
     const transaction = db.transaction(() => {
+      const active = db.prepare("SELECT generation FROM task_packets WHERE packet_id=? AND state IN ('CLAIMED','IN_PROGRESS','VERIFYING') AND actor_id=? AND lease_expires_at>?").get(packetId,actorId,new Date().toISOString()) as {generation:number}|undefined;
+      if (!active || (fence===undefined ? active.generation>1 : active.generation!==fence)) throw Error("TASK_PACKET_FENCE_INVALID");
       db.prepare("UPDATE task_packets SET state=?,blocked_reason=?,updated_at=?,lease_expires_at=CASE WHEN ? IN ('DONE','BLOCKED','FAILED','NEEDS_APPROVAL','CANCELLED') THEN NULL ELSE lease_expires_at END WHERE packet_id=?")
         .run(state, state === "BLOCKED" || state === "NEEDS_APPROVAL" ? safe : null, now, state, packetId);
       const insert = db.prepare("INSERT OR IGNORE INTO task_packet_evidence(packet_id,evidence_ref,result_json,created_at) VALUES (?,?,?,?)");
@@ -211,6 +220,16 @@ export async function finishTaskPacket(projectId: string, packetId: string, acto
       if (["DONE","BLOCKED","FAILED","NEEDS_APPROVAL","CANCELLED"].includes(state)) db.prepare("DELETE FROM task_packet_locks WHERE packet_id=?").run(packetId);
       const counts = db.prepare("SELECT COUNT(*) AS total,SUM(state='DONE') AS done,SUM(state='BLOCKED') AS blocked FROM task_packets WHERE task_id=?").get(row.task_id) as { total: number; done: number; blocked: number };
       const planState = counts.done === counts.total ? "COMPLETED" : counts.blocked ? "BLOCKED" : "IN_PROGRESS";
+      if (planState==="COMPLETED" && db.prepare("SELECT 1 FROM sqlite_master WHERE name='agent_continuations'").get()) {
+        const continuation = db.prepare("SELECT watch FROM agent_continuations WHERE task_id=?").get(row.task_id) as {watch:string|null}|undefined;
+        if (continuation?.watch) {
+          const ci = JSON.parse(continuation.watch) as Watch;
+          if (outstanding(ci).length) throw Error("AGENT_ACCEPTANCE_PENDING");
+          const current = checkout(project.canonical_root);
+          if (ci.sha!==current.sha || ci.branch!==current.branch || ci.repository!==current.repository)
+            throw Error("AGENT_ACCEPTANCE_REVISION_CHANGED");
+        }
+      }
       db.prepare("UPDATE task_plans SET state=?,updated_at=? WHERE task_id=?").run(planState, now, row.task_id);
       db.prepare("UPDATE tasks SET status=?,updated_at=? WHERE id=?").run(planState, now, row.task_id);
     }); transaction.immediate();
@@ -225,10 +244,11 @@ export async function resumeTaskPlan(projectId: string, taskId: string) {
       JOIN tasks t ON t.id=p.task_id WHERE p.task_id=? AND t.project_id=?`).get(taskId, projectId) as { root_identity: string; created_at: string; updated_at: string } | undefined;
     if (!plan) throw new Error("TASK_PLAN_NOT_FOUND"); if (plan.root_identity !== project.canonical_root) throw new Error("PROJECT_ROOT_MISMATCH");
     const now = new Date().toISOString();
-    const expired = db.prepare("SELECT packet_id FROM task_packets WHERE task_id=? AND state='CLAIMED' AND lease_expires_at<=?").all(taskId, now) as Array<{ packet_id: string }>;
-    const transaction = db.transaction(() => {
-      for (const item of expired) { db.prepare("UPDATE task_packets SET state='READY',actor_id=NULL,lease_expires_at=NULL,updated_at=? WHERE packet_id=?").run(now, item.packet_id); db.prepare("DELETE FROM task_packet_locks WHERE packet_id=?").run(item.packet_id); }
-    }); transaction.immediate();
+    const expired = db.transaction(() => {
+      const rows = db.prepare("UPDATE task_packets SET state='READY',actor_id=NULL,lease_expires_at=NULL,updated_at=? WHERE task_id=? AND state IN ('CLAIMED','IN_PROGRESS','VERIFYING') AND lease_expires_at<=? RETURNING packet_id").all(now,taskId,now) as Array<{packet_id:string}>;
+      for (const item of rows) db.prepare("DELETE FROM task_packet_locks WHERE packet_id=?").run(item.packet_id);
+      return rows;
+    }).immediate();
     const current = await getProjectSourceIdentity(projectId);
     const resumed = await getTaskPlan(projectId, taskId);
     const original = resumed.source_revision as { branch: string | null; head: string | null; working_tree_sha256: string | null };

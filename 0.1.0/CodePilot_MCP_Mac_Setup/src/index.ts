@@ -41,6 +41,7 @@ import { inspectHeaderBindings } from "./workflows/header-inserters.js";
 import { getProjectWorkflow, readTargetBinding, saveTargetBinding } from "./workflows/gbp.js";
 import { previewRequest, applyRequest, readRequestPlan, verifyRequest, PostmanRequestVerificationError } from "./workflows/postman-request.js";
 import { McpServer } from "@modelcontextprotocol/server";
+import { registerAgent } from "./memory/agent.js";
 import { registerAppResource, registerAppTool, RESOURCE_MIME_TYPE } from "@modelcontextprotocol/ext-apps/server";
 import { readFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
@@ -106,7 +107,7 @@ export function createServer(): McpServer {
     ? " For software engineering requests not covered by the workflows above (bug, sync, crash, CI failure, feature, refactor, review, architecture, latest API docs), call agent_prepare_task FIRST with the original request and project_id if known; follow its profile and load only the listed skills with agent_skill_read. Skip it for casual conversation."
     : "";
   const server = new McpServer({ name: "codepilot-mcp", version: "0.1.0" }, {
-    instructions: baseInstructions + agentInstructions
+    instructions: baseInstructions + agentInstructions + " For multi-stage work use task_plan_create and agent_continue start. Save checkpoints, answer pending decisions yourself, arm required CI before push/PR, use bounded waits while work is pending and report terminal evidence. On interruption preserve the task ID. Respect authorization and client limits."
   });
   instrumentTrust(server);
   registerLearningContentWorkflow(server);
@@ -116,6 +117,7 @@ export function createServer(): McpServer {
   registerOriginalContent(server);
   registerAutonomousSchedule(server);
   registerEngineeringMemoryTools(server);
+  registerAgent(server);
   registerSharedMemoryTools(server);
   const openAIExtensions = new OpenAIExtensions(server);
   registerOracleTools(server, openAIExtensions);
@@ -742,9 +744,9 @@ export function createServer(): McpServer {
   );
   server.registerTool(
     "task_packet_finish",
-    { title: "Record a packet result", annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false }, description: "Persist the packet result and evidence references. DONE requires a passed machine check and at least one evidence reference; otherwise it is rejected.", inputSchema: { project_id: z.string().min(1).max(100), packet_id: z.string().regex(/^pk_[a-f0-9]{32}$/), actor_id: z.string().trim().min(1).max(100), state: z.enum(["IN_PROGRESS", "VERIFYING", "DONE", "BLOCKED", "FAILED", "NEEDS_APPROVAL", "CANCELLED"]), result: z.string().trim().min(1).max(4000), evidence_refs: z.array(z.string().trim().min(1).max(500)).max(30).default([]), verification: z.enum(["passed", "failed", "not_run"]).default("not_run") } },
-    async ({ project_id, packet_id, actor_id, state, result: packet_result, evidence_refs, verification }) => {
-      try { const data = await finishTaskPacket(project_id, packet_id, actor_id, state, packet_result, evidence_refs, verification); await recordSafely(project_id, "task_packet_finish", { packet_id, state, verification, evidence_refs }); return { content: [{ type: "text", text: JSON.stringify({ ok: true, project_id, data }) }], structuredContent: { ok: true, project_id, data } }; }
+    { title: "Record a packet result", annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false }, description: "Persist the packet result and evidence references. Pass the fence returned by claim (required on reclaim). DONE requires a passed machine check and at least one evidence reference; otherwise it is rejected.", inputSchema: { project_id: z.string().min(1).max(100), packet_id: z.string().regex(/^pk_[a-f0-9]{32}$/), actor_id: z.string().trim().min(1).max(100), fence: z.number().int().positive().optional(), state: z.enum(["IN_PROGRESS", "VERIFYING", "DONE", "BLOCKED", "FAILED", "NEEDS_APPROVAL", "CANCELLED"]), result: z.string().trim().min(1).max(4000), evidence_refs: z.array(z.string().trim().min(1).max(500)).max(30).default([]), verification: z.enum(["passed", "failed", "not_run"]).default("not_run") } },
+    async ({ project_id, packet_id, actor_id, fence, state, result: packet_result, evidence_refs, verification }) => {
+      try { const data = await finishTaskPacket(project_id, packet_id, actor_id, state, packet_result, evidence_refs, verification, fence); await recordSafely(project_id, "task_packet_finish", { packet_id, state, verification, evidence_refs }); return { content: [{ type: "text", text: JSON.stringify({ ok: true, project_id, data }) }], structuredContent: { ok: true, project_id, data } }; }
       catch (error) { const code = error instanceof Error ? error.message : "TASK_PACKET_FINISH_FAILED"; const result = { ok: false, project_id, error: { code, message: "The packet result or completion evidence was rejected." } }; return { content: [{ type: "text", text: JSON.stringify(result) }], structuredContent: result, isError: true }; }
     },
   );
