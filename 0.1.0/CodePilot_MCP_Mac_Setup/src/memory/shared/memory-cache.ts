@@ -16,6 +16,23 @@ export class SyncFailure extends Error {
   constructor(readonly kind:"offline"|"denied"|"invalid"|"reset_required"){super("MEMORY_SYNC_"+kind.toUpperCase());}
 }
 const APP=0x4d434833,TTL=300000,ID=/^[A-Za-z0-9_-]{1,100}$/,KEY=/^repo_[a-f0-9]{64}$/;
+export type MemoryCacheOptions={offlineGraceMs?:number};
+function searchTokens(query:string):string[]{
+  const folded=query.normalize("NFKC").toLowerCase().trim();
+  const words=folded.replace(/\p{Script=Han}+/gu," ").match(/[\p{L}\p{N}_./-]+/gu)??[];
+  const han:string[]=[];
+  for(const m of folded.matchAll(/\p{Script=Han}+/gu)){
+    const chars=[...m[0]];
+    if(chars.length===1){han.push(chars[0]!);}
+    else{for(let i=0;i<chars.length-1;i++)han.push(chars[i]!+chars[i+1]!);}
+  }
+  const tokens=[...new Set([...words,...han].filter(Boolean))];
+  return tokens.length?tokens:[folded];
+}
+function claimSearchText(record:CachedRecord):string{
+  const c=record.claim;
+  return [c.title,c.problem,c.decision,c.changes,c.verification,c.limitations,c.commit_sha??""].join(" ").normalize("NFKC").toLowerCase();
+}
 function invalid():never{throw new SyncFailure("invalid");}
 function obj(value:unknown):Record<string,unknown>{if(!value||typeof value!=="object"||Array.isArray(value))invalid();return value as Record<string,unknown>;}
 function exact(o:Record<string,unknown>,keys:string[]){if(Object.keys(o).length!==keys.length||keys.some(k=>!Object.hasOwn(o,k)))invalid();}
@@ -64,10 +81,13 @@ export class MemoryCache {
   private syncActive=false;
   private invalidation=0;
   private offline=true;
-  // One cache per enrolled workspace. Read leases are process-local, never
-  // restored after restart. The on-disk cursor is durable.
+  private readonly offlineGraceMs:number;
+  // One cache per enrolled workspace. Process-local leases protect tests and
+  // short-lived TTL; opt-in offlineGraceMs enables bounded offline reads across restarts.
   constructor(path:string,private readonly scope:CacheScope,private readonly workspace:()=>Promise<WorkspaceIdentity>,
-    private readonly clock:{wall:()=>number;mono:()=>number}={wall:Date.now,mono:()=>performance.now()}){
+    private readonly clock:{wall:()=>number;mono:()=>number}={wall:Date.now,mono:()=>performance.now()},
+    options:MemoryCacheOptions={}){
+    this.offlineGraceMs=Math.max(0,options.offlineGraceMs??0);
     this.scope=structuredClone(scope);this.scopeId=scopeKey(this.scope);this.repo=this.scope.binding.repository.repository_key;
     const target=resolve(path);mkdirSync(dirname(target),{recursive:true,mode:0o700});
     try{closeSync(openSync(target,"wx",0o600));}catch(e){if((e as NodeJS.ErrnoException).code!=="EEXIST")throw e;}
@@ -86,6 +106,7 @@ export class MemoryCache {
         this.db.prepare("INSERT INTO cache_state VALUES(1,?,NULL,0,0)").run(this.scopeId);
         this.db.pragma("application_id = "+APP);this.db.pragma("user_version = 1");
       }).immediate();
+      this.db.exec("CREATE TABLE IF NOT EXISTS cache_lease (singleton INTEGER PRIMARY KEY CHECK(singleton=1), last_online_at INTEGER NOT NULL, offline_until INTEGER NOT NULL, epoch TEXT, cursor INTEGER NOT NULL)");
       this.state();
     }catch(e){this.db.close();throw e;}
   }
@@ -98,9 +119,24 @@ export class MemoryCache {
       throw new SyncFailure("denied");
   }
   status(){const s=this.state();return {...s,repository_key:this.repo,offline:this.offline,readable:this.readable(s)};}
-  private readable(s:State){return !this.syncActive&&this.leaseCursor===s.cursor&&this.leaseEpoch===s.epoch&&s.cursor===s.high_water&&
-    this.clock.mono()<this.leaseUntil&&this.clock.wall()>=this.lastOnline&&this.clock.wall()<this.wallUntil;}
-  invalidate(){this.leaseUntil=0;this.wallUntil=0;this.leaseCursor=-1;this.leaseEpoch=null;this.offline=true;++this.invalidation;}
+  private persistedLeaseReadable(s:State):boolean{
+    if(this.offlineGraceMs<=0||!s.epoch||s.cursor!==s.high_water)return false;
+    const row=this.db.prepare("SELECT last_online_at,offline_until,epoch,cursor FROM cache_lease WHERE singleton=1").get() as {last_online_at:number;offline_until:number;epoch:string|null;cursor:number}|undefined;
+    if(!row||row.epoch!==s.epoch||row.cursor!==s.cursor)return false;
+    const now=this.clock.wall();
+    return now>=row.last_online_at&&now<row.offline_until;
+  }
+  private readable(s:State){
+    if(this.syncActive)return false;
+    if(this.leaseCursor===s.cursor&&this.leaseEpoch===s.epoch&&s.cursor===s.high_water&&
+      this.clock.mono()<this.leaseUntil&&this.clock.wall()>=this.lastOnline&&this.clock.wall()<this.wallUntil)return true;
+    return this.persistedLeaseReadable(s);
+  }
+  invalidate(){
+    this.leaseUntil=0;this.wallUntil=0;this.leaseCursor=-1;this.leaseEpoch=null;this.offline=true;++this.invalidation;
+    try{this.db.prepare("DELETE FROM cache_lease").run();}catch{ /* DB may already be closed */ }
+  }
+  markOffline(){this.offline=true;}
   close(){this.invalidate();this.db.close();}
   private async checkWorkspace(){
     try{if(!sameWorkspace(this.scope.binding.workspace,await this.workspace()))throw new SyncFailure("denied");}
@@ -147,6 +183,10 @@ export class MemoryCache {
           if(remaining<=0||this.clock.wall()<startWall)throw new SyncFailure("denied");
           this.leaseUntil=this.clock.mono()+remaining;this.wallUntil=this.clock.wall()+remaining;
           this.lastOnline=this.clock.wall();this.leaseCursor=page.next;this.leaseEpoch=page.epoch;this.offline=false;
+          if(this.offlineGraceMs>0){
+            this.db.prepare("INSERT INTO cache_lease VALUES(1,?,?,?,?) ON CONFLICT(singleton) DO UPDATE SET last_online_at=excluded.last_online_at,offline_until=excluded.offline_until,epoch=excluded.epoch,cursor=excluded.cursor")
+              .run(this.lastOnline,this.lastOnline+this.offlineGraceMs,page.epoch,page.next);
+          }
           return {complete:true,cursor:page.next,high_water:page.high};
         }
       }
@@ -165,10 +205,18 @@ export class MemoryCache {
     const result=this.db.transaction(()=>{
       const s=this.state();if(!this.readable(s))throw new SyncFailure("denied");
       const normalized=query.normalize("NFKC").toLowerCase().trim();
-      // Exact substring fallback; shared results remain a distinct historical
-      // group instead of changing the legacy lexical/semantic ranking.
-      const rows=this.db.prepare("SELECT record_json FROM cached_claims WHERE record_json IS NOT NULL AND instr(lower(record_json),?)>0 ORDER BY id LIMIT ?").all(normalized,limit) as {record_json:string}[];
-      return {repository_key:this.repo,memories:rows.map(r=>JSON.parse(r.record_json) as CachedRecord),cursor:s.cursor,
+      const tokens=searchTokens(query);
+      const rows=this.db.prepare("SELECT record_json FROM cached_claims WHERE record_json IS NOT NULL ORDER BY id").all() as {record_json:string}[];
+      const scored=rows.map(r=>{
+        const record=JSON.parse(r.record_json) as CachedRecord;
+        const text=claimSearchText(record);
+        const exact=text.includes(normalized);
+        const hits=tokens.reduce((n,t)=>n+(text.includes(t)?1:0),0);
+        return {record,exact,hits};
+      }).filter(x=>x.exact||x.hits>0);
+      const allMatched=scored.filter(x=>x.exact||x.hits===tokens.length);
+      const picked=(allMatched.length?allMatched:scored).sort((a,b)=>Number(b.exact)-Number(a.exact)||b.hits-a.hits||a.record.memory_id.localeCompare(b.record.memory_id)).slice(0,limit).map(x=>x.record);
+      return {repository_key:this.repo,memories:picked,cursor:s.cursor,
         epoch:s.epoch,cached:true,stale:true,offline:this.offline,historical:true,usable_as_current_fact:false};
     })();
     await this.checkWorkspace();

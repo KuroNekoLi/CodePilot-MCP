@@ -10,7 +10,7 @@ import {findLocalSyntaxSymbol} from "./adapters/local-symbol.js";
 import { registerCodeIntelligenceTools } from "./memory/code-intelligence-tools.js";
 import { registerAgentIntelligenceTools } from "./agent-intelligence/tools.js";
 import { registerEngineeringMemoryTools, engineeringCloseoutSchema, captureTaskCloseout } from "./memory/engineering-tools.js";
-import { registerSharedMemoryTools } from "./memory/shared/runtime-tools.js";
+import { registerSharedMemoryTools, syncSharedQueryOnRead } from "./memory/shared/runtime-tools.js";
 import { proposeRelation, relationReviewPreview, reviewRelation, relationTypes } from "./memory/relationships/store.js";
 import { memoryRelated, suggestRelations } from "./memory/relationships/traverse.js";
 import { registerOracleTools } from "./oracle/tools.js";
@@ -1658,11 +1658,19 @@ export function createServer(): McpServer {
           ...(detail === undefined ? {} : { detail }), ...(debug === undefined ? {} : { debug }),
           ...(query_expansions === undefined ? {} : { query_expansions }),
         });
+        const shared = include_historical === false ? null : await syncSharedQueryOnRead(project_id, query, limit);
         await recordSafely(project_id, "memory_query", {
           query_hash: createHash("sha256").update(query).digest("hex"), result_count: data.memories.length, event_count: data.events.length,
           duration_ms: Math.round(performance.now() - startedAt), retrieval_mode: data.retrieval_mode ?? "legacy", query_version: data.query_version ?? 0,
         });
-        const result = { ok: true, project_id, data };
+        const result = {
+          ok: true,
+          project_id,
+          data: {
+            ...data,
+            ...(shared ? { shared_memories: shared.memories, shared_status: shared.shared_status, shared_sync: shared.sync } : {}),
+          },
+        };
         return { content: [{ type: "text", text: JSON.stringify(result) }], structuredContent: result };
       } catch (error) {
         const code = error instanceof Error && /^[A-Z][A-Z0-9_]{2,60}$/.test(error.message) ? error.message : "MEMORY_QUERY_FAILED";

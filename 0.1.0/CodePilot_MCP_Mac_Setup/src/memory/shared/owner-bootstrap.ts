@@ -8,7 +8,7 @@ import { certificateAuthenticator, readPrivateFile, type CertificateBinding } fr
 
 const ID=/^[A-Za-z0-9_-]{1,100}$/;
 const HASH=/^[a-f0-9]{64}$/;
-const MAX_GRANT=30*24*60*60*1000;
+const MAX_GRANT=365*24*60*60*1000;
 type Device={device_id:string;enrollment_id:string;generation:number;certificate_file:string;
   repository:string;repository_id:string;access:"read"|"write";reviewer:boolean;expires_at:number};
 export type BootstrapInput={tenant_id:string;account_id:string;port:number;devices:Device[]};
