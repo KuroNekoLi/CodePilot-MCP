@@ -8,6 +8,7 @@ import { pushReceipt } from "../git/operations.js";
 import { getApprovedProject } from "../workspace/registry.js";
 import { getDatabasePath, openDatabase, scrub } from "./tasks.js";
 import { getTaskPlan, resumeTaskPlan } from "./task-plans.js";
+import { assertAutonomousReasoningAdvanced, reconcileAutonomousReasoning } from "../workflows/autonomous-agent-bridge.js";
 import { checkout, observe, outstanding, workflows, type Watch } from "./agent-ci.js";
 
 type Db = ReturnType<typeof openDatabase>;
@@ -85,7 +86,9 @@ function view(r:Row) {
     ci?.state==="attention" ? "repair_and_rewatch" : ci?.state==="pending" ? "monitor" : remaining.length ? "verify_prior_gates" : "continue_plan";
   return {task_id:r.task_id,revision:r.revision,plan_state:r.state,checkpoint:r.checkpoint,
     reasoning_request:pending, last_decision:history.at(-1) ?? null, ci:ci ? current : null, remaining,
-    next, instruction:instructions[next]!};
+    next, instruction: next === "reason_and_submit" && isAutonomousReasoningRequest(pending)
+      ? "Use the exact job and current Coordinator status. Recovery-claim a BLOCKED job, call resume-context with the fresh fence, and perform the listed semantic stage. Record artifact and receipt evidence, advance, and verify the new stage before agent_continue submit. If unresolved, preserve the checkpoint and release the lease without submitting completion."
+      : instructions[next]!};
 }
 
 type Push = {id:string;sha:unknown;branch:string|undefined};
@@ -161,6 +164,10 @@ function transition(db:Db, cmd:Command, root:string, binding?:ReturnType<typeof 
   return row(db,task,project,root);
 }
 
+function isAutonomousReasoningRequest(pending: Question | null) {
+  return pending?.kind === "decision" && pending.question.startsWith('{"kind":"autonomous_youtube_reasoning_v1",');
+}
+
 export async function agentCommand(raw:Command, push?:Push) {
   const cmd = commandSchema().parse(raw);
   const {project_id:project,task_id:task,action}=cmd;
@@ -171,9 +178,18 @@ export async function agentCommand(raw:Command, push?:Push) {
     try {row(check,task,project,root);} finally {check.close();}
   }
   const resumed = action==="resume" ? await resumeTaskPlan(project,task) : undefined;
+  const handoff = resumed ? await reconcileAutonomousReasoning(project,task) : undefined;
   const binding = action==="watch" ? checkout(root) : undefined;
   const db=openDatabase();
   try {
+    if (action === "submit") {
+      const snapshot = row(db, task, project, root);
+      const pending = snapshot.pending ? JSON.parse(snapshot.pending) as Question : null;
+      if (pending && snapshot.revision === cmd.revision &&
+          pending.request_id === cmd.request_id && isAutonomousReasoningRequest(pending)) {
+        await assertAutonomousReasoningAdvanced(project, task, pending.question);
+      }
+    }
     let r=db.transaction(()=>transition(db,cmd,root,binding,push)).immediate();
     if (r.due!==null) schedule(0);
     if (action==="wait") {
@@ -186,7 +202,7 @@ export async function agentCommand(raw:Command, push?:Push) {
         interval=Math.min(interval*2,1500);
       }
     }
-    const result=view(r);
+    const result={...view(r),...(handoff ? {reasoning_handoff:handoff} : {})};
     if (action==="result" || action==="resume" || closed(r)) {
       const plan = resumed ?? await getTaskPlan(project,task);
       const previous_ci = r.watch ? (JSON.parse(r.watch) as Watch).previous ?? [] : [];

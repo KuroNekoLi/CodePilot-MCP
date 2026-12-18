@@ -497,7 +497,7 @@ async function pauseForReasoning(
     requested_at: new Date().toISOString(),
     recovery_claim_required: true,
     recovery_instructions:
-      "Use bbc_news_pipeline recovery-claim (expected_status=BLOCKED), perform the stage semantic work, submit recovery_review receipt ({resolved:true, evidence:[...]}), clear autonomous_reasoning_pending, and advance.",
+      "Use bbc_news_pipeline recovery-claim (expected_status=BLOCKED) and resume-context with the fresh fence. Perform the semantic work, submit a recovery_review receipt ({resolved:true, evidence:[...]}, omit receipt_sha256 for Runtime hashing), then clear autonomous_reasoning_pending on advance and verify the new Coordinator stage.",
     summary,
     details,
   };
@@ -750,13 +750,13 @@ export function createProductionAutonomousJobExecutor(
         initialJob,
         "TRANSCRIPTION",
         "asr_transcript_review",
-        `Full Whisper ASR transcript prepared for "${meta.title}" (${videoId}). Review segments against full-summary/windows, optionally correct+revalidate, or upload muse_asr_review + asr_review receipt, then advance to SUBTITLE_GENERATION.`,
+        `Full Whisper ASR transcript prepared for "${meta.title}" (${videoId}). Review every segment against the source evidence. Resolve discrepancies using quality-v3 correct when needed, then run revalidate with a complete hash-bound ASR review JSON before advancing to SUBTITLE_GENERATION.`,
         {
           transcript_route: "ASR",
           asr_candidate_sha256: fullAsr.sha256,
           media_sha256: obj(cp.hashes).media,
           window_count: Array.isArray(fullAsr.windows) ? fullAsr.windows.length : 1,
-          recommended_ops: ["artifact-download", "quality-receipt(asr_review)", "advance"],
+          recommended_ops: ["artifact-download", "quality-v3(correct if needed)", "quality-v3(revalidate)", "quality-receipt(recovery_review)", "advance"],
         },
       );
     }

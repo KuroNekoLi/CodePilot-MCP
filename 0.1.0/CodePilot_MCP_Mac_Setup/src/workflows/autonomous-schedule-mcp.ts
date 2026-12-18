@@ -171,6 +171,14 @@ export function registerAutonomousSchedule(server: McpServer): void {
           autonomous_jobs: autonomousJobs,
           worker_status: readAutonomousWorkerStatus(),
           ...(taskBinding ? { task_binding: taskBinding } : {}),
+          ...(args.schedule_id ? { reasoning_handoff: {
+            visible_pending_jobs: autonomousJobs.filter((job) => job.awaiting_reasoning === true).length,
+            task_binding: taskBinding ? "BOUND" : "UNBOUND",
+            starts_model_turn: false,
+            instruction: taskBinding
+              ? "In an active model turn, call agent_continue resume to recover undelivered Coordinator requests."
+              : "In an active model turn, use the Coordinator reasoning_pending entries in autonomous_jobs. A task binding is required to deliver them through agent_continue.",
+          } } : {}),
         });
       } catch (error) {
         return failResult(error);
