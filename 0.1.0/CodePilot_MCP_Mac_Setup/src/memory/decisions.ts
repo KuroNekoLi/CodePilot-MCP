@@ -11,6 +11,7 @@ import { memoryRevision } from "./retrieval/revision.js";
 import { syncSupersession } from "./migrations/relations.js";
 import { routeAdaptive, type AdaptiveDiagnostics } from "./retrieval/adaptive.js";
 import { purgeEmbeddingQueryCache } from "./embedding/search.js";
+import { syncApprovedMemoryToShared, syncWithdrawnMemoryToShared, type SharedSyncSummary } from "./shared/client-runtime.js";
 import { scrubMemoryText } from "./retrieval/redaction.js";
 import { boundedExcerpt, LEXICAL_INDEX_VERSION, normalizeQuery } from "./retrieval/normalize.js";
 import { syncLexicalIndex } from "./retrieval/lexical-index.js";
@@ -164,8 +165,21 @@ export async function reviewMemory(memoryId: string, action: "approve" | "reject
     });
     transaction.immediate();
     if (action === "delete" || action === "deprecate" || action === "approve") purgeEmbeddingQueryCache(requested.project_id);
+    let shared_sync: SharedSyncSummary | undefined;
+    if (action === "approve") {
+      shared_sync = await syncApprovedMemoryToShared(requested.project_id, memoryId).catch((e) => ({
+        status: "error" as const,
+        error: e instanceof Error ? e.message : "SHARED_SYNC_ERROR",
+      }));
+    } else if (action === "deprecate" || action === "delete") {
+      shared_sync = await syncWithdrawnMemoryToShared(requested.project_id, memoryId).catch((e) => ({
+        status: "error" as const,
+        error: e instanceof Error ? e.message : "SHARED_SYNC_ERROR",
+      }));
+    }
     return { memory_id: memoryId, project_id: requested.project_id, status: action === "delete" ? "deleted" : status, action, reviewed_at: now,
-      ...(action === "delete" ? {} : { review_event_id: reviewEventId }) };
+      ...(action === "delete" ? {} : { review_event_id: reviewEventId }),
+      ...(shared_sync && shared_sync.status !== "disabled" ? { shared_sync } : {}) };
   } finally { db.close(); }
 }
 

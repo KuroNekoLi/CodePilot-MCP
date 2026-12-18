@@ -14,7 +14,7 @@ const hash=(x:unknown)=>createHash("sha256").update(JSON.stringify(x)).digest("h
 type Status="candidate"|"approved"|"rejected"|"withdrawn";
 export type Principal=Readonly<{tenant_id:string;device_id:string;account_id:string;enrollment_id:string;generation:number}>;
 export type Grant=Principal & {repository:RepositoryIdentity;access:"read"|"write";reviewer:boolean;expires_at:number};
-export type Claim=Readonly<{kind:"incident"|"architecture_decision"|"implementation"|"verification";title:string;
+export type Claim=Readonly<{kind:"incident"|"architecture_decision"|"implementation"|"verification"|"task_closeout";title:string;
   problem:string;decision:string;changes:string;verification:string;limitations:string;observed_at:string;
   scope:"repository"|"commit";commit_sha?:string}>;
 type RecordRow={id:string;repository_key:string;fingerprint:string;claim_json:string;status:Status;version:number;device_id:string;account_id:string};
@@ -30,7 +30,7 @@ export function canonicalClaim(input:Claim):Claim{
   if(!input||typeof input!=="object"||Array.isArray(input))fail("MEMORY_INVALID_CLAIM");
   const allowed=new Set(["kind","title","problem","decision","changes","verification","limitations","observed_at","scope","commit_sha"]);
   if(Object.keys(input).some(k=>!allowed.has(k)))fail("MEMORY_INVALID_CLAIM");
-  if(!["incident","architecture_decision","implementation","verification"].includes(input.kind)||
+  if(!["incident","architecture_decision","implementation","verification","task_closeout"].includes(input.kind)||
      !["repository","commit"].includes(input.scope)||typeof input.observed_at!=="string"||
      !Number.isFinite(Date.parse(input.observed_at)))fail("MEMORY_INVALID_CLAIM");
   if(input.scope==="commit"&&(typeof input.commit_sha!=="string"||!shaPattern.test(input.commit_sha)))fail("MEMORY_INVALID_CLAIM");

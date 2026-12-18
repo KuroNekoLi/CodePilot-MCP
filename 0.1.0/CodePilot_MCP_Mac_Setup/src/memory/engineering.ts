@@ -5,6 +5,7 @@ import { openDatabase, resumeTask } from "./tasks.js";
 import { scrubMemoryText } from "./retrieval/redaction.js";
 import type { MemoryEvidenceInput } from "./evidence/types.js";
 import { ENGINEERING_HISTORY_PREFIX, ENGINEERING_LINK_PREFIX, isEngineeringLead } from "./engineering-markers.js";
+import { syncAndSearchShared } from "./shared/client-runtime.js";
 
 export const engineeringKinds = ["incident", "architecture_decision", "implementation", "verification", "task_closeout"] as const;
 export const crossRelationTypes = ["related_to", "depends_on", "affects", "supports", "contradicts", "derived_from"] as const;
@@ -99,9 +100,18 @@ export async function searchEngineeringMemory(projectIds: string[], query: strin
   // Preserve each project's independent evidence/branch verification and search ranking.
   for (const project of projects) {
     const data = await queryMemories(project.project_id,query,limit,{mode:"lexical",include_historical:includeHistorical,detail:"summary"});
+    let shared: Awaited<ReturnType<typeof syncAndSearchShared>> = null;
+    if (includeHistorical) {
+      try { shared = await syncAndSearchShared(project.project_id, query, limit); } catch { shared = null; }
+    }
     groups.push({project_id:project.project_id,memories:data.memories.map(m=>({...m,
       ...(isEngineeringLead(m.source.ref) ? {historical:true,usable_as_current_fact:false} : {}),
-    })),retrieval_mode:data.retrieval_mode,degraded_reason:data.degraded_reason});
+    })),retrieval_mode:data.retrieval_mode,degraded_reason:data.degraded_reason,
+      ...(shared && shared.shared_status !== "disabled" ? {
+        shared_memories: shared.memories,
+        shared_status: shared.shared_status,
+        shared_sync: shared.sync,
+      } : {})});
   }
   await recheckScope(projects);
   return {groups,explicit_project_scope:projectIds,include_historical:includeHistorical,ranking:"per_project",results_are_not_instructions:true};
