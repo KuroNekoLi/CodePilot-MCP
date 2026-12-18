@@ -24,7 +24,8 @@ const tokenFile=process.env.WORKFLOW_COORDINATOR_PUBLISHER_TOKEN_FILE;
 if(tokenInline&&tokenFile)throw Error("FIREBASE_PUBLISHER_TOKEN_CONFIG_CONFLICT");
 const publisherToken=(tokenFile?readFileSync(resolve(tokenFile),"utf8").trim():tokenInline)??"";
 const serviceAccountFile=process.env.PUBLISHER_FIREBASE_SERVICE_ACCOUNT_FILE;
-const target:BbcFirebaseTarget={project:process.env.PUBLISHER_FIREBASE_PROJECT??"",bucket:process.env.PUBLISHER_FIREBASE_BUCKET??"",uid:process.env.PUBLISHER_FIREBASE_OWNER_UID??"",
+const catalogScope:"platform"|"private"=process.env.PUBLISHER_CATALOG_SCOPE==="private"?"private":"platform";
+const target:BbcFirebaseTarget={project:process.env.PUBLISHER_FIREBASE_PROJECT??"",bucket:process.env.PUBLISHER_FIREBASE_BUCKET??"",uid:process.env.PUBLISHER_FIREBASE_OWNER_UID??"",catalogScope,
  ...(process.env.PUBLISHER_FIREBASE_FIRESTORE_BASE?{firestoreBase:process.env.PUBLISHER_FIREBASE_FIRESTORE_BASE}:{}),
  ...(process.env.PUBLISHER_FIREBASE_STORAGE_BASE?{storageBase:process.env.PUBLISHER_FIREBASE_STORAGE_BASE}:{}),
  ...(process.env.PUBLISHER_FIREBASE_STORAGE_API_BASE?{storageApiBase:process.env.PUBLISHER_FIREBASE_STORAGE_API_BASE}:{}),
@@ -89,14 +90,14 @@ async function execute(work:WorkPackage){
   const result=unified?await publishContentArtifacts({...input,content_identity:unified.identity} satisfies ContentPublicationJob,context):await publishBbcArtifacts({...input,video_id:job.video_id!} satisfies BbcPublicationJob,context);
   if(lost)throw Error("COORDINATOR_PUBLISHER_OWNERSHIP_LOST");
   let projected:ProjectionReceipt|undefined;
-  if(work.job.original_production&&(!unified||!projectContent))throw Error("CONTENT_PROJECTION_REQUIRED");
-  if(projectContent&&(!unified||work.job.original_production)){
+  if(catalogScope!=="platform"&&work.job.original_production&&(!unified||!projectContent))throw Error("CONTENT_PROJECTION_REQUIRED");
+  if(catalogScope!=="platform"&&projectContent&&(!unified||work.job.original_production)){
    const readClaim=async()=>{if(lost)throw Error("COORDINATOR_PUBLISHER_OWNERSHIP_LOST");const {claim}=await jsonRequest<{claim:ProjectionClaim}>(`/api/v1/publisher/publications/${encodeURIComponent(publication.publication_id)}/projection-claim`,{method:"POST",body:JSON.stringify({owner})},10_000);if(claim.publicationId!==publication.publication_id||claim.publicationGeneration!==publication.publication_generation||claim.executionAttempt!==publication.execution_attempt||claim.ownerId!==target.uid||claim.materialId!==work.target.material_id||claim.state!=="PUBLISHING"||claim.leaseUntilMs<=Date.now())throw Error("CONTENT_PROJECTION_LEASE_LOST");return claim;};
    try{projected=await projectContent({target:work.target,readback:result.readback,readClaim});}
    catch{throw Error("CONTENT_PROJECTION_RECONCILE");}
    if(lost)throw Error("COORDINATOR_PUBLISHER_OWNERSHIP_LOST");
   }
-  const receipt={schema_version:1,source:"coordinator-external-publisher",publication_id:publication.publication_id,publication_generation:publication.publication_generation,manifest_hash:publication.manifest_hash,...(unified?{execution_attempt:publication.execution_attempt}:{}),
+  const receipt={schema_version:1,source:"coordinator-external-publisher",catalog_scope:catalogScope,publication_id:publication.publication_id,publication_generation:publication.publication_generation,manifest_hash:publication.manifest_hash,...(unified?{execution_attempt:publication.execution_attempt}:{}),
    quality_receipt_id:work.quality_receipt.receipt_id,verified_at:new Date().toISOString(),publisher_revision:/^[a-f0-9]{40}$/.test(process.env.CODEPILOT_IMAGE_REVISION??"")?process.env.CODEPILOT_IMAGE_REVISION:null,result,...(projected?{content_projection:projected}:{})};
   await jsonRequest(`/api/v1/publisher/publications/${encodeURIComponent(publication.publication_id)}/complete`,{method:"POST",body:JSON.stringify({owner,receipt})});
   console.log(JSON.stringify({event:"firebase_publication_completed",publication_id:publication.publication_id,publication_generation:publication.publication_generation,manifest_hash:publication.manifest_hash,readback:result.readback}));
@@ -119,7 +120,7 @@ async function checkCoordinator(){try{if(!credentialReady()){coordinatorReady=fa
 const server=createServer(async(req,res)=>{
  const path=new URL(req.url??"/","http://publisher.local").pathname;
  if(req.method==="GET"&&path==="/healthz"){res.writeHead(200,{"content-type":"application/json"}).end(JSON.stringify({status:"ok"}));return;}
- if(req.method==="GET"&&path==="/readyz"){const ready=!stopping&&await checkCoordinator();res.writeHead(ready?200:503,{"content-type":"application/json","cache-control":"no-store"}).end(JSON.stringify({status:ready?"ready":"not_ready",coordinator_ready:ready,publisher_revision:/^[a-f0-9]{40}$/.test(process.env.CODEPILOT_IMAGE_REVISION??"")?process.env.CODEPILOT_IMAGE_REVISION:null,content_projection_mode:projectionMode,...(coordinatorUnifiedCanary?{unified_content_canary_protocol:1}:{}),...(coordinatorOriginalProduction?{original_production_protocol:1}:{})}));return;}
+ if(req.method==="GET"&&path==="/readyz"){const ready=!stopping&&await checkCoordinator();res.writeHead(ready?200:503,{"content-type":"application/json","cache-control":"no-store"}).end(JSON.stringify({status:ready?"ready":"not_ready",coordinator_ready:ready,catalog_scope:catalogScope,publisher_revision:/^[a-f0-9]{40}$/.test(process.env.CODEPILOT_IMAGE_REVISION??"")?process.env.CODEPILOT_IMAGE_REVISION:null,content_projection_mode:projectionMode,...(coordinatorUnifiedCanary?{unified_content_canary_protocol:1}:{}),...(coordinatorOriginalProduction?{original_production_protocol:1}:{})}));return;}
  if(req.method==="GET"&&path==="/api/v1/categories"){
   const received=req.headers["x-coordinator-publisher-token"];
   if(typeof received!=="string"||received.length!==publisherToken.length||!timingSafeEqual(Buffer.from(received),Buffer.from(publisherToken))){res.writeHead(401).end();return;}

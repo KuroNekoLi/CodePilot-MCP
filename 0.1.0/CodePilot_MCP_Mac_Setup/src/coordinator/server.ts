@@ -481,6 +481,8 @@ export function createCoordinatorServer(options:CoordinatorServerOptions):Server
           const receipt=input.receipt as Record<string,any>|undefined,result=receipt?.result,readback=result?.readback;
           const expected=publisherWorkPackage(db,row,options);
           if(!receipt||receipt.schema_version!==1||receipt.source!=="coordinator-external-publisher"||receipt.publication_id!==row.publication_id||receipt.publication_generation!==row.publication_generation||receipt.manifest_hash!==row.manifest_hash||receipt.quality_receipt_id!==row.quality_receipt_id||typeof receipt.verified_at!=="string"||!Number.isFinite(Date.parse(receipt.verified_at))||result?.firebase_sync_status!=="VERIFIED"||!readback||readback.media!==expected.artifacts.media.sha256||readback.subtitle!==expected.artifacts.subtitle.sha256||readback.reviewed_learning_content!==expected.artifacts.learning_content.sha256)throw Error("COORDINATOR_PUBLISHER_READBACK_RECEIPT_INVALID");
+          const isPlatformCatalog=receipt.catalog_scope==="platform"&&result.catalog_scope==="platform";
+          const expectedOwnerUid=isPlatformCatalog?"platform":expected.target.uid;
           if("content_identity" in expected.job){
             const ref=contentIdentity(expected.job.content_identity).ref;
             const manifestPath=artifactPath(artifactRoot,row.manifest_hash).path;
@@ -488,13 +490,13 @@ export function createCoordinatorServer(options:CoordinatorServerOptions):Server
             const manifest=JSON.parse(readFileSync(manifestPath,"utf8"));
             const canonicalLearning=Array.isArray(manifest.artifacts)?manifest.artifacts.find((a:any)=>a.kind==="learning")?.sha256:undefined;
             if(receipt.execution_attempt!==row.execution_attempt||canonicalLearning!==readback.learning_content)throw Error("CONTENT_PUBLICATION_READBACK_INVALID");
-            if(result.owner_uid!==expected.target.uid||result.material_id!==expected.target.material_id||hashCanonical(result.content_ref)!==hashCanonical(ref)||!HASH.test(readback.catalog_projection??"")||!HASH.test(readback.category??"")||!HASH.test(readback.learning_content??""))throw Error("CONTENT_PUBLICATION_READBACK_INVALID");
+            if(result.owner_uid!==expectedOwnerUid||result.material_id!==expected.target.material_id||hashCanonical(result.content_ref)!==hashCanonical(ref)||!HASH.test(readback.catalog_projection??"")||!HASH.test(readback.category??"")||!HASH.test(readback.learning_content??""))throw Error("CONTENT_PUBLICATION_READBACK_INVALID");
           }
           const unifiedPrivateCanary="content_identity" in expected.job&&
             options.unifiedContentCanaryMaterialId===expected.target.material_id&&!("original_production" in expected.job);
-          if(options.publisherProjectionRequired&&!unifiedPrivateCanary){
+          if(options.publisherProjectionRequired&&!unifiedPrivateCanary&&!isPlatformCatalog){
             const live=readContentPublicationClaim(db,publicationId,input.owner,expected.target),projected=receipt.content_projection;
-            if(result.owner_uid!==expected.target.uid||result.material_id!==expected.target.material_id||!HASH.test(readback.learning_content??"")||!projected||
+            if(result.owner_uid!==expectedOwnerUid||result.material_id!==expected.target.material_id||!HASH.test(readback.learning_content??"")||!projected||
               projected.schema_version!==1||projected.scope!=="private"||projected.materialId!==expected.target.material_id||projected.publicationId!==publicationId||
               projected.publicationGeneration!==live.publicationGeneration||projected.executionAttempt!==live.executionAttempt||
               typeof projected.releaseId!=="string"||!/^[A-Za-z0-9_-]{1,128}$/.test(projected.releaseId)||!HASH.test(projected.manifestSha256??"")||

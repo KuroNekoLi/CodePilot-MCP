@@ -637,6 +637,13 @@ test("V3 prepare HTTP assembles quality receipt from stored evidence and exposes
       assert.equal(row.state,"COMPLETED");
       assert.equal(JSON.parse(row.receipt_json).content_projection.executionAttempt,2);
     }finally{receiptDb.close();}
+    // Platform catalog receipts also pass when publisherProjectionRequired=true without private projection,
+    // while unexpected content_projection on platform scope is still rejected.
+    const dbPlat=openCoordinatorDatabase(databasePath);
+    try{dbPlat.prepare("UPDATE coordinator_publications SET state='PUBLISHING',publisher_owner='publisher-contract-retry',publisher_lease_until_ms=? WHERE publication_id=?").run(Date.now()+60_000,prepared.body.publication_id);}finally{dbPlat.close();}
+    assert.equal((await publisherRequest(completePath,{owner:"publisher-contract-retry",receipt:{...validReceipt,catalog_scope:"platform",result:{...validReceipt.result,owner_uid:"platform",catalog_scope:"platform"},content_projection:projection}})).response.status,500);
+    const platformComplete=await publisherRequest(completePath,{owner:"publisher-contract-retry",receipt:{...validReceipt,catalog_scope:"platform",publisher_revision:"a".repeat(40),result:{...validReceipt.result,owner_uid:"platform",catalog_scope:"platform"}}});
+    assert.equal(platformComplete.response.status,200);
 
     // Unrecognized OS errors must not leak filesystem paths to the worker.
   }finally{await new Promise<void>(resolve=>server.close(()=>resolve()));await rm(root,{recursive:true,force:true,maxRetries:5,retryDelay:100});}

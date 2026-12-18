@@ -599,3 +599,98 @@ test("atomic taxonomy rejects foreign, malformed and duplicate records instead o
   assert.throws(()=>decodeAtomicCategorySnapshot(uid,{fields:{...fields,recordsJson:"bad"},updateTime:"now"}),/SNAPSHOT_INVALID/);
   assert.throws(()=>decodeAtomicCategorySnapshot(uid,{fields}),/SNAPSHOT_INVALID/);
 });
+
+test("platform catalog scope targets platformCatalog/v1, ownerId platform and platform storage prefix",async()=>{
+  const {
+    targetCatalogScope,
+    targetCatalogOwner,
+    targetRootSegments,
+    targetStoragePrefix,
+    requireCatalogV3:requireV3,
+    publicationProjectionPlan:projectionPlan,
+    readCatalogV3Projection:readV3Projection,
+    listBbcCategoryTaxonomy:listTaxonomy,
+    atomicCategoryFields:atomicFields,
+  }=await import("./bbc-firebase-sync.js");
+  const target={project:"elp-test",bucket:"elp-bucket",uid:"legacy-uid",catalogScope:"platform" as const};
+  assert.equal(targetCatalogScope(target),"platform");
+  assert.equal(targetCatalogOwner(target),"platform");
+  assert.deepEqual(targetRootSegments(target),["platformCatalog","v1"]);
+  assert.equal(targetStoragePrefix(target),"platform");
+
+  const inboxId="inbox_plat_1",materialId="bbc_plat123",publicationId="pub_plat_1",payloadHash="a".repeat(64);
+  const identity={service:"firebase-publisher",publication_id:publicationId,generation:2};
+  const taxRows=[
+    {ownerId:"platform",schemaVersion:1,field:"folderName",entityId:"root",value:"英文學習",revision:1,opId:"a".repeat(36)},
+    {ownerId:"platform",schemaVersion:1,field:"folderName",entityId:"tech",value:"科技與人工智慧",revision:1,opId:"b".repeat(36)},
+    {ownerId:"platform",schemaVersion:1,field:"folderParent",entityId:"tech",value:"root",revision:1,opId:"c".repeat(36)},
+  ];
+  const expected={
+    materialId,title:"Shared BBC Report",assetId:"bbc_plat123_asset",mediaHash:"b".repeat(64),mediaBytes:100,
+    subtitleHash:"c".repeat(64),subtitleBytes:20,learningHash:"d".repeat(64),learningBytes:30,
+    documentId:"doc_1",folderId:"tech",rootId:"root",folderName:"科技與人工智慧",
+  };
+  const docs=new Map<string,Record<string,unknown>>([
+    ["platformCatalog/v1/syncV3/manifest",{protocolVersion:3,status:"ACTIVE"}],
+    ["platformCatalog/v1/syncV3/catalogState",{protocolVersion:3,domain:"catalog",ready:true,generation:1,revision:5,retentionFloor:0,snapshotGeneration:1,partitionCount:1}],
+    ["platformCatalog/v1/syncV3/categoryTaxonomy",atomicFields("platform",taxRows,1)],
+    ["platformCatalog/v1/publicationProjectionInbox/"+inboxId,{protocolVersion:3,ownerId:"platform",inboxId,materialId,publicationId,publicationGeneration:2,payloadHash,status:"COMPLETED",projectionGeneration:1,projectionSequence:5}],
+    ["platformCatalog/v1/syncV3/catalogState/snapshots/g1-p00",{
+      protocolVersion:3,domain:"catalog",generation:1,partitionCount:1,index:0,
+      snapshot:{
+        schemaVersion:1,epoch:1,revision:5,highWater:5,standaloneSubtitles:[],tombstones:[],
+        folders:[{id:"root",name:"英文學習",parentId:null},{id:"tech",name:"科技與人工智慧",parentId:"root"}],
+        materials:[{id:materialId,displayName:expected.title,assetId:expected.assetId,sha256:expected.mediaHash,byteLength:100,folderIds:["tech"],
+          subtitleTracks:["en","zh-TW"].map(languageTag=>({languageTag,sha256:expected.subtitleHash,byteLength:20,cueProjection:"bilingual"})),
+          learningManifest:{documentId:expected.documentId,sha256:expected.learningHash,byteLength:30}}],
+      },
+    }],
+  ]);
+  const readPaths:string[]=[];
+  const client={readDoc:async(path:readonly string[])=>{
+    const key=path.join("/");
+    readPaths.push(key);
+    assert.ok(key.startsWith("platformCatalog/v1/"),`Expected platformCatalog/v1 read, got ${key}`);
+    const value=docs.get(key);
+    return value?{fields:value,updateTime:"2026-12-18T00:00:00Z"}:null;
+  }};
+  assert.equal((await requireV3(client,target)).revision,5);
+  const plan=await projectionPlan(client,target,materialId,identity,inboxId,payloadHash,[
+    {path:["platformCatalog","v1","materials",materialId],fields:{ownerId:"platform"},previous:null},
+    {path:["platformCatalog","v1","libraryChanges","materialTitle_"+materialId],fields:{ownerId:"platform"},previous:null},
+  ]);
+  assert.ok(plan.some(w=>w.path.join("/")===`platformCatalog/v1/publicationProjectionInbox/${inboxId}`&&w.fields.ownerId==="platform"));
+  assert.ok(plan.some(w=>w.path[0]==="platformCatalog"&&w.path[1]==="v1"&&w.path[2]==="publicationProjectionRoutes"));
+  const readback=await readV3Projection(client,target,expected,identity,inboxId,payloadHash);
+  assert.ok(readback?.projectionDigest);
+
+  // Verify HTTP listBbcCategoryTaxonomy against platformCatalog/v1 atomic snapshot without reading users/<uid>.
+  const baseUrl=(await new Promise<string>(resolve=>{
+    const srv=createServer((req,res)=>{
+      const url=req.url??"";
+      assert.ok(!url.includes("/users/"),`Unexpected user-scoped read: ${url}`);
+      if(url.includes("/platformCatalog/v1/syncV3/categoryTaxonomy")){
+        const f=atomicFields("platform",taxRows,1);
+        res.writeHead(200,{"content-type":"application/json"}).end(JSON.stringify({
+          name:"projects/elp-test/databases/(default)/documents/platformCatalog/v1/syncV3/categoryTaxonomy",
+          updateTime:"2026-12-18T00:00:00Z",
+          fields:{schemaVersion:{integerValue:String(f.schemaVersion)},ownerId:{stringValue:f.ownerId},status:{stringValue:f.status},revision:{integerValue:String(f.revision)},recordsJson:{stringValue:f.recordsJson}},
+        }));
+        return;
+      }
+      res.writeHead(404).end();
+    });
+    srv.listen(0,"127.0.0.1",()=>{
+      const addr=srv.address() as {port:number};
+      setImmediate(()=>resolve(`http://127.0.0.1:${addr.port}`));
+    });
+    (globalThis as any).__platTaxSrv=srv;
+  }));
+  try{
+    const tax=await listTaxonomy({...target,firestoreBase:baseUrl},()=>"tok-plat",3,true);
+    assert.deepEqual(tax.categories,["科技與人工智慧"]);
+  }finally{
+    await new Promise<void>(r=>(globalThis as any).__platTaxSrv.close(()=>r()));
+  }
+  assert.ok(readPaths.length>0);
+});
