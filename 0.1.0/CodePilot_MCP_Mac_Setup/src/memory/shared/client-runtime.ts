@@ -286,19 +286,23 @@ export function closeSharedMemoryCaches(): void {
   caches.clear();
 }
 
+export function closeSharedMemoryRuntime(): void {
+  closeSharedMemoryCaches();
+  for (const child of activeTunnelProcesses.values()) {
+    try {
+      if (!child.killed) child.kill();
+    } catch {
+      // Ignore cleanup failure on exit.
+    }
+  }
+  activeTunnelProcesses.clear();
+}
+
 function registerTunnelCleanup(): void {
   if (exitHookRegistered) return;
   exitHookRegistered = true;
   process.once("exit", () => {
-    closeSharedMemoryCaches();
-    for (const child of activeTunnelProcesses.values()) {
-      try {
-        if (!child.killed) child.kill();
-      } catch {
-        // Ignore cleanup failure on exit.
-      }
-    }
-    activeTunnelProcesses.clear();
+    closeSharedMemoryRuntime();
   });
 }
 

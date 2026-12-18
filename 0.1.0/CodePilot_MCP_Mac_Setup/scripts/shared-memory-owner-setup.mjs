@@ -487,71 +487,84 @@ console.log(JSON.stringify({ ok: true, bindings: bindings.map(b => ({ repo: b.re
 async function migrate() {
   const { listApprovedProjects } = await import("../dist/workspace/registry.js");
   const {
+    closeSharedMemoryRuntime,
     listApprovedLocalClaimsForProject,
     resolveSharedTarget,
     syncApprovedMemoryToShared,
     syncAndSearchShared,
   } = await import("../dist/memory/shared/client-runtime.js");
 
-  const projects = await listApprovedProjects();
-  const seenFingerprints = new Set();
-  const summary = [];
-  for (const proj of projects) {
-    const target = await resolveSharedTarget(proj.project_id).catch(() => null);
-    if (!target) continue;
-    const claims = await listApprovedLocalClaimsForProject(proj.project_id);
-    let pushed = 0;
-    let skippedDup = 0;
-    let errors = 0;
-    for (const item of claims) {
-      const fp = `${target.repository_key}:${createHash("sha256").update(JSON.stringify(item.claim)).digest("hex")}`;
-      if (seenFingerprints.has(fp)) {
-        skippedDup++;
-        continue;
+  try {
+    const projects = await listApprovedProjects();
+    const seenFingerprints = new Set();
+    const summary = [];
+    for (const proj of projects) {
+      const target = await resolveSharedTarget(proj.project_id).catch(() => null);
+      if (!target) continue;
+      const claims = await listApprovedLocalClaimsForProject(proj.project_id);
+      let pushed = 0;
+      let skippedDup = 0;
+      let errors = 0;
+      for (const item of claims) {
+        const fp = `${target.repository_key}:${createHash("sha256").update(JSON.stringify(item.claim)).digest("hex")}`;
+        if (seenFingerprints.has(fp)) {
+          skippedDup++;
+          continue;
+        }
+        seenFingerprints.add(fp);
+        const res = await syncApprovedMemoryToShared(proj.project_id, item.local_memory_id);
+        if (res.status === "synced") pushed++;
+        else errors++;
       }
-      seenFingerprints.add(fp);
-      const res = await syncApprovedMemoryToShared(proj.project_id, item.local_memory_id);
-      if (res.status === "synced") pushed++;
-      else errors++;
+      const check = await syncAndSearchShared(proj.project_id, "CodePilot", 5);
+      summary.push({
+        project_id: proj.project_id,
+        full_name: target.full_name,
+        local_eligible: claims.length,
+        synced_or_deduped: pushed,
+        worktree_deduped: skippedDup,
+        errors,
+        central_high_water: check?.high_water ?? null,
+      });
     }
-    const check = await syncAndSearchShared(proj.project_id, "CodePilot", 5);
-    summary.push({
-      project_id: proj.project_id,
-      full_name: target.full_name,
-      local_eligible: claims.length,
-      synced_or_deduped: pushed,
-      worktree_deduped: skippedDup,
-      errors,
-      central_high_water: check?.high_water ?? null,
-    });
+    console.log(JSON.stringify({ ok: true, action: "migrate", summary }, null, 2));
+  } finally {
+    closeSharedMemoryRuntime();
   }
-  console.log(JSON.stringify({ ok: true, action: "migrate", summary }, null, 2));
 }
 
 async function verify() {
   const { listApprovedProjects } = await import("../dist/workspace/registry.js");
-  const { resolveSharedTarget, getSyncedSharedCacheForProject } = await import("../dist/memory/shared/client-runtime.js");
-  const projects = await listApprovedProjects();
-  const seenRepo = new Set();
-  const results = [];
-  for (const proj of projects) {
-    const target = await resolveSharedTarget(proj.project_id).catch(() => null);
-    if (!target || seenRepo.has(target.repository_key)) continue;
-    seenRepo.add(target.repository_key);
-    const ready = await getSyncedSharedCacheForProject(proj.project_id);
-    const st = ready?.cache.status();
-    results.push({
-      project_id: proj.project_id,
-      full_name: target.full_name,
-      repository_key: target.repository_key,
-      offline: ready?.offline ?? true,
-      cursor: st?.cursor ?? 0,
-      high_water: st?.high_water ?? 0,
-      epoch: st?.epoch ?? null,
-      sync: ready?.sync ?? null,
-    });
+  const {
+    closeSharedMemoryRuntime,
+    resolveSharedTarget,
+    getSyncedSharedCacheForProject,
+  } = await import("../dist/memory/shared/client-runtime.js");
+  try {
+    const projects = await listApprovedProjects();
+    const seenRepo = new Set();
+    const results = [];
+    for (const proj of projects) {
+      const target = await resolveSharedTarget(proj.project_id).catch(() => null);
+      if (!target || seenRepo.has(target.repository_key)) continue;
+      seenRepo.add(target.repository_key);
+      const ready = await getSyncedSharedCacheForProject(proj.project_id);
+      const st = ready?.cache.status();
+      results.push({
+        project_id: proj.project_id,
+        full_name: target.full_name,
+        repository_key: target.repository_key,
+        offline: ready?.offline ?? true,
+        cursor: st?.cursor ?? 0,
+        high_water: st?.high_water ?? 0,
+        epoch: st?.epoch ?? null,
+        sync: ready?.sync ?? null,
+      });
+    }
+    console.log(JSON.stringify({ ok: true, action: "verify", results }, null, 2));
+  } finally {
+    closeSharedMemoryRuntime();
   }
-  console.log(JSON.stringify({ ok: true, action: "verify", results }, null, 2));
 }
 
 const { cmd, flags } = parseFlags(process.argv.slice(2));
