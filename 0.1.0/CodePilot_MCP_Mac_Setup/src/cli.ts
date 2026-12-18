@@ -15,6 +15,7 @@ import { manageEmbeddings } from "./memory/embedding/maintenance.js";
 import { repairLegacyIndex, backfillLexicalIndex, importMemoryAliases, readLexicalIndexStatus } from "./memory/retrieval/maintenance.js";
 import { memoryHealth, stageRecovery } from "./memory/safety.js";
 import { memoryReviewDigest, backupMemoryDatabase, getMemoryCandidate, getMemoryForReview, reviewMemory } from "./memory/decisions.js";
+import { closeSharedMemoryRuntime } from "./memory/shared/client-runtime.js";
 import { approveChangeSet, applyApprovedChangeSet, getChangeSetPreview } from "./patch/change-sets.js";
 import { applyGitCommit, applyGitStage, getGitCommitPreview, getGitStagePreview } from "./git/workflow.js";
 
@@ -121,7 +122,7 @@ async function main(args: string[]): Promise<void> {
         return;
       }
       process.stdout.write(`${JSON.stringify(await reviewMemory(value, command as "approve" | "reject" | "deprecate" | "delete","local-cli",{projectId:memory.project_id,snapshot}), null, 2)}\n`);
-    } finally { rl.close(); }
+    } finally { rl.close(); closeSharedMemoryRuntime(); }
     return;
   }
   if(group==="memory"&&command==="health"&&!value){
