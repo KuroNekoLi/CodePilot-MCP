@@ -112,6 +112,10 @@ function ensureOwnerPki(tlsDir, openssl) {
   if (!allValid) {
     if (!existsSync(caKey) || !certValidForDays(caPem, 60)) {
       ssl("req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", "ca.key", "-out", "ca.pem", "-days", "730", "-subj", "/CN=CodePilot Shared Memory Owner CA");
+      if (process.platform !== "win32") {
+        chmodSync(caPem, 0o600);
+        chmodSync(caKey, 0o600);
+      }
     }
     const signLeaf = (keyPath, csrPath, pemPath, cn, extContent) => {
       const extPath = `${csrPath}.ext`;

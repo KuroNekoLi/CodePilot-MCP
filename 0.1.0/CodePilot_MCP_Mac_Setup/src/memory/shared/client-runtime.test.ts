@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -42,7 +42,10 @@ function createCerts(tlsDir: string) {
       name === "server" ? "subjectAltName=IP:127.0.0.1\nextendedKeyUsage=serverAuth\n" : "extendedKeyUsage=clientAuth\n",
     );
     ssl("x509", "-req", "-in", `${name}.csr`, "-CA", "ca.pem", "-CAkey", "ca.key", "-CAcreateserial", "-out", `${name}.pem`, "-days", "1", "-extfile", `${name}.ext`);
+    chmodSync(join(tlsDir, `${name}.pem`), 0o600);
+    chmodSync(join(tlsDir, `${name}.key`), 0o600);
   }
+  chmodSync(join(tlsDir, "ca.pem"), 0o600);
   const fp = (name: string) =>
     execFileSync("openssl", ["x509", "-in", join(tlsDir, `${name}.pem`), "-noout", "-fingerprint", "-sha256"], { encoding: "utf8" })
       .trim()
@@ -110,7 +113,9 @@ test("bidirectional shared memory syncs Mac<->Windows, prevents duplicates/loops
         { full_name: "owner/repo-b", repository_id: "202", enrollment_id: "mac_b", generation: 1, access: "write", reviewer: true },
       ],
     }),
+    { mode: 0o600 },
   );
+  chmodSync(macCfgPath, 0o600);
   writeFileSync(
     winCfgPath,
     JSON.stringify({
@@ -124,7 +129,9 @@ test("bidirectional shared memory syncs Mac<->Windows, prevents duplicates/loops
         { full_name: "owner/repo-b", repository_id: "202", enrollment_id: "win_b", generation: 1, access: "write", reviewer: true },
       ],
     }),
+    { mode: 0o600 },
   );
+  chmodSync(winCfgPath, 0o600);
 
   try {
     // 1. Setup Mac local DB and projects
