@@ -560,7 +560,7 @@ test("autonomous_only claim skips manual priority backlog, exposes autonomous-jo
   }
 });
 
-test("autonomous-agent-bridge posts deterministic reasoning request to agent_continuations idempotently", async () => {
+test("autonomous-agent-bridge delivers requests idempotently and replays a second blocked job on resume", async (t) => {
   const scratch = await mkdtemp(join(tmpdir(), "autonomous-agent-bridge-"));
   const repoDir = join(scratch, "repo");
   const prevDataDir = process.env.CODEPILOT_DATA_DIR;
@@ -629,6 +629,72 @@ test("autonomous-agent-bridge posts deterministic reasoning request to agent_con
     assert.equal(second.reason, "ALREADY_POSTED");
     const status2 = await agentCommand({ project_id: approved.project_id, task_id: plan.task_id, action: "status" });
     assert.equal(status2.revision, 2);
+    assert.match(status2.instruction, /perform the listed semantic stage.*before agent_continue submit/);
+
+    const unreplayed = {
+      schema: "autonomous-reasoning-pending-v1",
+      schedule_id: "sched-bridge-1", run_id: "run-2", job_id: "job-456", video_id: "Vid12345679",
+      title: "A separate video", stage: "TRANSCRIPTION",
+      request_id: deterministicReasoningRequestId("job-456", "TRANSCRIPTION", 5),
+      summary: "Review the registered ASR candidate.",
+      details: { asr_candidate_sha256: "a".repeat(64) },
+    };
+    const source = (request: typeof unreplayed, stage = request.stage, status = "BLOCKED") => ({
+      job_id: request.job_id, schedule_id: request.schedule_id, stage, status, awaiting_reasoning: true, reasoning_pending: request,
+    });
+    const original = {
+      ...unreplayed, job_id: "job-123", run_id: "run-1", stage: "CLASSIFICATION", request_id: reqId,
+    };
+    const advanced = source({
+      ...unreplayed, job_id: "job-789",
+      request_id: deterministicReasoningRequestId("job-789", "TRANSCRIPTION", 5),
+    }, "SUBTITLE_GENERATION", "RUNNING");
+    let jobs = [advanced, source(unreplayed), source(original)];
+    t.mock.method(globalThis, "fetch", async (url: string) => {
+      const endpoint = new URL(url);
+      assert.equal(endpoint.pathname, "/api/v1/workflows/bbc-pipeline-v1/autonomous-jobs");
+      assert.equal(endpoint.searchParams.get("schedule_id"), "sched-bridge-1");
+      return Response.json({ jobs: endpoint.searchParams.get("status") === "BLOCKED"
+        ? jobs.filter(job => job.status === "BLOCKED") : jobs });
+    });
+    const env = {
+      BBC_WORKFLOW_COORDINATOR_URL: "http://127.0.0.1:1",
+      BBC_WORKFLOW_WORKER_ID: "handoff-worker",
+      BBC_WORKFLOW_WORKER_TOKEN: "fixture-token",
+    };
+    const previous = Object.fromEntries(Object.keys(env).map(key => [key, process.env[key]]));
+    Object.assign(process.env, env);
+    try {
+      const planArgs = { project_id: approved.project_id, task_id: plan.task_id };
+      const resume = () => agentCommand({ ...planArgs, action: "resume" });
+      const initial = await resume();
+      assert.equal(initial.reasoning_request?.request_id, reqId);
+      assert.equal(initial.reasoning_handoff?.coordinator_pending_jobs, 2);
+
+      await assert.rejects(agentCommand({ ...planArgs, action: "submit", revision: initial.revision,
+        request_id: reqId, text: "Fixture decision without Coordinator advancement." }),
+        /AGENT_AUTONOMOUS_STAGE_EVIDENCE_REQUIRED/);
+      jobs = [advanced, source(unreplayed), source(original, "TRANSCRIPTION", "RUNNING")];
+      await agentCommand({ ...planArgs, action: "submit", revision: initial.revision,
+        request_id: reqId, text: "Classification moved to TRANSCRIPTION, with receipt verified." });
+      const resumed = await resume();
+      assert.equal(resumed.reasoning_request?.request_id, unreplayed.request_id);
+      assert.equal(resumed.reasoning_handoff?.state, "READY_FOR_MODEL");
+      assert.equal((await resume()).revision, resumed.revision);
+
+      await assert.rejects(agentCommand({ ...planArgs, action: "submit", revision: resumed.revision,
+        request_id: unreplayed.request_id, text: "Fixture decision without Coordinator advancement." }),
+        /AGENT_AUTONOMOUS_STAGE_EVIDENCE_REQUIRED/);
+      const stillBlocked = await resume();
+      assert.equal(stillBlocked.revision, resumed.revision);
+      assert.equal(stillBlocked.reasoning_request?.request_id, unreplayed.request_id);
+      assert.equal(stillBlocked.reasoning_handoff?.coordinator_pending_jobs, 1);
+    } finally {
+      for (const [key, value] of Object.entries(previous)) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    }
   } finally {
     if (prevDataDir === undefined) delete process.env.CODEPILOT_DATA_DIR;
     else process.env.CODEPILOT_DATA_DIR = prevDataDir;

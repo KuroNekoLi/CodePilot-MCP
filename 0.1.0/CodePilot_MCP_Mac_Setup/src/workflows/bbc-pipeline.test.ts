@@ -5,6 +5,11 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import Database from "better-sqlite3";
+import { Client } from "@modelcontextprotocol/client";
+import { InMemoryTransport, McpServer } from "@modelcontextprotocol/server";
+import { approveProjectRegistration, requestProjectRegistration } from "../workspace/registry.js";
+import { hashCanonical as coordinatorDigest } from "../coordinator/store.js";
+import { registerBbcPipeline } from "./bbc-pipeline.js";
 import { after, before, test } from "node:test";
 import { coordinatorJobMatchesVideo, remoteConfig, videoJobKeyCandidates } from "../coordinator/bbc-client.js";
 import { claimBbcJob, checkpointBbcJob, coordinatorValidationHashes, heartbeatBbcJob, listBbcJobs, recoverExpiredBbcJobs, releaseBbcLease, recoverBbcFirebaseStage, recordFirebaseSync, upsertDiscoveredJob, bbcDrainStatus, setBbcMaintenance, reserveBbcDeployment, releaseBbcDeployment } from "./bbc-pipeline.js";
@@ -37,6 +42,58 @@ test("production coordinator requirement fails closed when VPS URL is missing", 
   assert.throws(() => remoteConfig({BBC_WORKFLOW_MODE:"legacy",BBC_WORKFLOW_REQUIRE_COORDINATOR:"1"}), /BBC_COORDINATOR_CONFIGURATION_REQUIRED/);
   assert.throws(() => remoteConfig({ BBC_WORKFLOW_REQUIRE_COORDINATOR: "1" }), /BBC_COORDINATOR_CONFIGURATION_REQUIRED/);
   assert.throws(() => remoteConfig({ BBC_WORKFLOW_COORDINATOR_URL: "http://127.0.0.1:18092", BBC_WORKFLOW_REQUIRE_COORDINATOR: "1" }), /BBC_COORDINATOR_WORKER_CREDENTIALS_REQUIRED/);
+});
+
+test("quality-receipt computes the canonical payload digest and preserves an explicit digest", async (t) => {
+  const project = await approveProjectRegistration((await requestProjectRegistration(scratch)).request_id);
+  const server = new McpServer({ name: "receipt-fixture", version: "1.0.0" });
+  registerBbcPipeline(server);
+  const client = new Client({ name: "receipt-client", version: "1.0.0" });
+  const [ct, st] = InMemoryTransport.createLinkedPair();
+  await server.connect(st);
+  await client.connect(ct);
+  const env = {
+    BBC_WORKFLOW_COORDINATOR_URL: "http://127.0.0.1:1",
+    BBC_WORKFLOW_WORKER_ID: "receipt-worker",
+    BBC_WORKFLOW_WORKER_TOKEN: "fixture-token",
+  };
+  const previous = Object.fromEntries(Object.keys(env).map(key => [key, process.env[key]]));
+  Object.assign(process.env, env);
+  const payload = { resolved: true, evidence: [{ source: "測試", artifact: "categorization", details: { z: 3, a: 1 } }] };
+  const expected = coordinatorDigest(payload);
+  const submittedDigests: string[] = [];
+  t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
+    assert.equal(url, "http://127.0.0.1:1/api/v1/jobs/classification-fixture/quality-receipts");
+    assert.equal(init.method, "POST");
+    const body = JSON.parse(String(init.body));
+    assert.equal(body.fencing_token, 8);
+    assert.deepEqual(body.payload, payload);
+    submittedDigests.push(body.receipt_sha256);
+    if (coordinatorDigest(body.payload) !== body.receipt_sha256) {
+      return Response.json({ error: { code: "COORDINATOR_QUALITY_RECEIPT_HASH_MISMATCH" } }, { status: 409 });
+    }
+    return Response.json({ receipt_id: "verified-fixture" }, { status: 201 });
+  });
+  const args = {
+    project_id: project.project_id, action: "quality-receipt", coordinator_job_id: "classification-fixture",
+    fencing_token: 8, receipt_type: "recovery_review", dependency_hash: "a".repeat(64),
+    validator_version: "fixture", receipt_payload: payload,
+  };
+  try {
+    assert.deepEqual((await client.callTool({name: "bbc_news_pipeline", arguments: args})).structuredContent, { receipt_id: "verified-fixture" });
+    assert.deepEqual((await client.callTool({name: "bbc_news_pipeline", arguments: {...args, receipt_sha256: expected}})).structuredContent, { receipt_id: "verified-fixture" });
+    const different = "b".repeat(64);
+    const rejected = await client.callTool({name: "bbc_news_pipeline", arguments: {...args, receipt_sha256: different}});
+    assert.equal(rejected.isError, true);
+    assert.deepEqual(submittedDigests, [expected, expected, different]);
+  } finally {
+    await client.close();
+    await server.close();
+    for (const [key, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
 });
 
 test("BBC jobs are idempotent by Video ID and atomically leased", () => {

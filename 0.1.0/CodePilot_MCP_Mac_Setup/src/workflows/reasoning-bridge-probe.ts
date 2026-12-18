@@ -8,6 +8,7 @@ const expected = "323";
 /** Diagnostic only. No external calls, user data, credentials or durable writes. */
 export function registerReasoningBridgeProbe(server: McpServer) {
   server.registerTool("reasoning_bridge_probe", {
+    title: "Inspect ChatGPT Reasoning Bridge Capability",
     description: "Test the connected MCP client's declared sampling capability and, only in sample mode, request one fixed harmless arithmetic completion through MCP input_required. This does not test background wake-up or authorize any action.",
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     inputSchema: { mode: z.enum(["capabilities", "sample"]).default("capabilities") },

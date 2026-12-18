@@ -2,6 +2,8 @@ import { createHash, randomUUID } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
+import { z } from "zod";
+import { BBC_COORDINATOR_WORKFLOW, coordinatorRequest, remoteConfig } from "../coordinator/bbc-client.js";
 import { openDatabase, scrub } from "../memory/tasks.js";
 
 export type ScheduleTaskBinding = {
@@ -100,10 +102,14 @@ export function deterministicReasoningRequestId(jobId: string, stage: string, fe
 
 export function postAutonomousReasoningRequest(
   input: AutonomousReasoningNotification,
+  expectedTask?: Pick<ScheduleTaskBinding, "project_id" | "task_id">,
 ): { posted: boolean; reason?: string; task_id?: string; project_id?: string; request_id: string } {
   const binding = getScheduleAgentTaskBinding(input.schedule_id);
   if (!binding) {
     return { posted: false, reason: "NO_TASK_BOUND", request_id: input.request_id };
+  }
+  if (expectedTask && (binding.project_id !== expectedTask.project_id || binding.task_id !== expectedTask.task_id)) {
+    return { posted: false, reason: "TASK_BINDING_CHANGED", request_id: input.request_id };
   }
 
   try {
@@ -128,8 +134,9 @@ export function postAutonomousReasoningRequest(
             FROM agent_continuations a
             JOIN task_plans p ON p.task_id = a.task_id
             JOIN tasks t ON t.id = p.task_id
-            WHERE a.task_id = ? AND t.project_id = ?`)
-          .get(binding.task_id, binding.project_id) as
+            JOIN autonomous_schedule_tasks b ON b.task_id = t.id AND b.project_id = t.project_id
+            WHERE a.task_id = ? AND t.project_id = ? AND b.schedule_id = ?`)
+          .get(binding.task_id, binding.project_id, input.schedule_id) as
           | { task_id: string; revision: number; pending: string | null; answers: string; state: string }
           | undefined;
         if (!row) return { posted: false, reason: "TASK_NOT_FOUND" };
@@ -190,6 +197,99 @@ export function postAutonomousReasoningRequest(
       project_id: binding.project_id,
       request_id: input.request_id,
     };
+  }
+}
+
+const pendingReasoning = z.object({
+  schema: z.literal("autonomous-reasoning-pending-v1"),
+  request_id: z.string().uuid(),
+  schedule_id: z.string(),
+  run_id: z.string(),
+  job_id: z.string(),
+  video_id: z.string(),
+  title: z.string(),
+  stage: z.string(),
+  summary: z.string(),
+  details: z.record(z.string(), z.unknown()).optional(),
+});
+
+async function coordinatorAutonomousJobs(scheduleId: string, status?: "BLOCKED") {
+  const remote = remoteConfig();
+  if (!remote) throw Error("BBC_COORDINATOR_CONFIGURATION_REQUIRED");
+  const query = new URLSearchParams({ schedule_id: scheduleId, limit: "200" });
+  if (status) query.set("status", status);
+  return (await coordinatorRequest<{ jobs: Array<Record<string, unknown>> }>(
+    remote, `/workflows/bbc-pipeline-v1/autonomous-jobs?${query}`,
+  )).jobs;
+}
+
+export async function assertAutonomousReasoningAdvanced(projectId: string, taskId: string, question: string) {
+  let payload: unknown;
+  try { payload = JSON.parse(question); } catch { throw Error("AGENT_AUTONOMOUS_REQUEST_INVALID"); }
+  const request = pendingReasoning.pick({ schedule_id: true, job_id: true, stage: true }).safeParse(payload);
+  if (!request.success) throw Error("AGENT_AUTONOMOUS_REQUEST_INVALID");
+  const { schedule_id, job_id, stage } = request.data;
+  const binding = getScheduleAgentTaskBinding(schedule_id);
+  if (binding?.project_id !== projectId || binding.task_id !== taskId) {
+    throw Error("AGENT_AUTONOMOUS_TASK_NOT_BOUND");
+  }
+  const jobs = await coordinatorAutonomousJobs(schedule_id).catch(() => {
+    throw Error("AGENT_AUTONOMOUS_COORDINATOR_UNAVAILABLE");
+  });
+  const job = jobs.find((row) => row.job_id === job_id && row.schedule_id === schedule_id);
+  const stages: string[] = BBC_COORDINATOR_WORKFLOW.stages.map((entry) => entry.id);
+  const originalStage = stages.indexOf(stage);
+  if (!job || originalStage < 0 || stages.indexOf(String(job.stage)) <= originalStage) {
+    throw Error("AGENT_AUTONOMOUS_STAGE_EVIDENCE_REQUIRED");
+  }
+}
+
+export async function reconcileAutonomousReasoning(projectId: string, taskId: string) {
+  const db = openDatabase();
+  let bindings: ScheduleTaskBinding[];
+  try {
+    const hasTable = db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='autonomous_schedule_tasks'").get();
+    if (!hasTable) return;
+    bindings = db.prepare(`SELECT schedule_id, project_id, task_id, updated_at
+      FROM autonomous_schedule_tasks WHERE project_id=? AND task_id=? ORDER BY updated_at, schedule_id`)
+      .all(projectId, taskId) as ScheduleTaskBinding[];
+  } finally {
+    db.close();
+  }
+  if (!bindings.length) return;
+  try {
+    const results = await Promise.all(bindings.map(async (binding) => {
+      const jobs = await coordinatorAutonomousJobs(binding.schedule_id, "BLOCKED");
+      return jobs.reverse().flatMap((job) => {
+        const pending = pendingReasoning.safeParse(job.reasoning_pending);
+        if (!pending.success || job.status !== "BLOCKED" || job.awaiting_reasoning !== true) return [];
+        const request = pending.data;
+        if (request.schedule_id !== binding.schedule_id || request.job_id !== job.job_id || request.stage !== job.stage) return [];
+        return [request];
+      });
+    }));
+    const pending = results.flat();
+    for (const request of pending) {
+      const { details, ...identity } = request;
+      const post = postAutonomousReasoningRequest({ ...identity, ...(details ? { details } : {}) }, {
+        project_id: projectId,
+        task_id: taskId,
+      });
+      if (post.reason === "ALREADY_DECIDED") continue;
+      return {
+        state: post.posted ? "READY_FOR_MODEL" : post.reason,
+        coordinator_pending_jobs: pending.length,
+      };
+    }
+    return {
+      state: pending.length ? "RECORDED_DECISION_AWAITING_STAGE_EVIDENCE" : "NO_PENDING_STAGE",
+      coordinator_pending_jobs: pending.length,
+      ...(pending.length ? { unadvanced_jobs: pending.map(({ schedule_id, job_id, video_id, stage }) => ({
+        schedule_id, job_id, video_id, stage,
+      })) } : {}),
+    };
+  } catch {
+    return { state: "COORDINATOR_UNAVAILABLE" };
   }
 }
 
