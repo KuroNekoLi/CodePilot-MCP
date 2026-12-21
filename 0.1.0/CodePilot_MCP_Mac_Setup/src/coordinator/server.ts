@@ -466,7 +466,7 @@ export function createCoordinatorServer(options:CoordinatorServerOptions):Server
             const work=publisherWorkPackage(db,row,options);
             if(!Object.values(work.artifacts).some(a=>a.sha256===sha))return fail(res,404,"COORDINATOR_PUBLICATION_ARTIFACT_NOT_FOUND",requestId);
           }
-          if(!db.prepare("SELECT 1 FROM coordinator_artifact_refs WHERE job_id=? AND sha256=? AND artifact_type IN ('media','bbc_media','media_audio','subtitle','bilingual_srt','bbc_bilingual_srt','learning_content','bbc_learning_content')").get(row.job_id,sha))return fail(res,404,"COORDINATOR_PUBLICATION_ARTIFACT_NOT_FOUND",requestId);
+          if(!db.prepare("SELECT 1 FROM coordinator_artifact_refs WHERE job_id=? AND sha256=? AND artifact_type IN ('media','bbc_media','media_audio','original_media','subtitle','bilingual_srt','bbc_bilingual_srt','learning_content','bbc_learning_content')").get(row.job_id,sha))return fail(res,404,"COORDINATOR_PUBLICATION_ARTIFACT_NOT_FOUND",requestId);
           const target=artifactPath(artifactRoot,sha).path,size=await verifyStoredArtifact(target,sha,maxArtifactBytes);
           res.writeHead(200,{"content-type":"application/octet-stream","content-length":String(size),"cache-control":"no-store","x-content-type-options":"nosniff"});
           createReadStream(target).on("error",()=>res.destroy()).pipe(res);return;

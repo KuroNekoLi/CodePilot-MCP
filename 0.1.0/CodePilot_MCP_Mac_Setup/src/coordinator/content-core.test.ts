@@ -130,6 +130,17 @@ test("private canary requires exact owner and keeps publication claims isolated"
   assert.equal(claimPublication(db,"canary",now,120000,undefined,a.ref.materialId),null);
  }finally{db.close();rmSync(dir,{recursive:true,force:true});}
 });
+test("claim with content publication enabled and unified canary configured does not mismatch parameters",()=>{
+ const dir=mkdtempSync(join(tmpdir(),"claim-params-")),db=openCoordinatorDatabase(join(dir,"db.sqlite"));
+ const now=1_800_000_000_000;
+ try{
+  registerWorkflow(db,contentWorkflowDefinition("original-content-v1"),now);
+  const a=contentIdentity(raw),j=createJobs(db,a.workflowId,[{job_key:a.jobKey,title:"Story",checkpoint:{content_identity:a.identity}}],now).jobs[0]!;
+  const target={project:"test",bucket:"test",uid:"owner-a",material_id:a.ref.materialId};
+  db.prepare("INSERT INTO coordinator_publications(publication_id,job_id,idempotency_key,manifest_hash,state,request_hash,target_key,target_json,publication_generation,created_at_ms,updated_at_ms) VALUES(?,?,?,?,'REQUESTED',?,?,?,?,?,?)").run("fixture-publication-2",j.job_id,"fixture-2","a".repeat(64),"b".repeat(64),"fixture-target-2",JSON.stringify(target),1,now,now);
+  assert.equal(claimPublication(db,"publisher",now,120000,undefined,a.ref.materialId,undefined,true)?.publication_id,"fixture-publication-2");
+ }finally{db.close();rmSync(dir,{recursive:true,force:true});}
+});
 test("unified private publication HTTP endpoint defaults to disabled and rejects conflicting configuration",async()=>{
  const dir=mkdtempSync(join(tmpdir(),"private-canary-http-")),admin="a".repeat(48);
  const opts={databasePath:join(dir,"db.sqlite"),artifactDirectory:join(dir,"artifacts"),adminToken:admin};
