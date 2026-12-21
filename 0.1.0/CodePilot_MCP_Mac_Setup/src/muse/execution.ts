@@ -68,8 +68,8 @@ export function executionRecovery(code:string){
     return {next_action:"REFRESH_REVIEW_TEMPLATE",retry_budget:2,automatic_full_asr:false,guidance:"Refresh the exact current candidate template, review the actual rows and repair the submission without inventing acceptance. Hold if material issues remain."};
   if(code==="CONTENT_ASR_OVERLAP_REVIEW_REQUIRED")
     return {next_action:"INSPECT_SEGMENTS_AND_SELECT",retry_budget:2,automatic_full_asr:false,guidance:"ASR seam overlap could not be auto-resolved. Read segments with authentic_segments, then rerun ALIGNMENT with segment_indices (and omission_reason) selecting a non-overlapping set."};
-  if(code==="CONTENT_JOB_NOT_CLAIMABLE_SLOT_OR_LEASE")
-    return {next_action:"RELEASE_OR_CHANGE_SLOT",retry_budget:2,automatic_full_asr:false,guidance:"Job not claimable: the agent_slot lease may be held by another job, or expected_stage mismatches. Release the other lease or use a different agent_slot, then retry."};
+  if(code==="CONTENT_JOB_NOT_CLAIMABLE_SLOT_OR_LEASE"||code.startsWith("CONTENT_JOB_NOT_CLAIMABLE:"))
+    return {next_action:"RELEASE_OR_CHANGE_SLOT",retry_budget:2,automatic_full_asr:false,guidance:"Job not claimable; the suffix after CONTENT_JOB_NOT_CLAIMABLE: is the coordinator reason (slot occupied, lease held, stage/status mismatch, or capability missing). Fix that cause, then retry with a fresh request_id."};
   if(code.startsWith("CONTENT_")||code.startsWith("ORIGINAL_"))
     return {next_action:"FIX_INPUT_AND_RETRY_STAGE",retry_budget:2,automatic_full_asr:false,guidance:"Content pipeline stage failed with the exposed error_code; fix the named input/review/selection and rerun the same stage with a fresh request_id. Do not bypass the gate."};
   if(code==="MUSE_COORDINATOR_UPGRADE_REQUIRED")
