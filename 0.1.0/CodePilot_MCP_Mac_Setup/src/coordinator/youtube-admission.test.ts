@@ -8,7 +8,7 @@ import {BBC_COORDINATOR_WORKFLOW,discoverRemote,type RemoteConfig} from "./bbc-c
 import {createCoordinatorServer} from "./server.js";
 import {randomBytes} from "node:crypto";
 import {readDiscoveryRegistry,updateDiscoveryRegistry} from "./discovery-registry.js";
-import {updateYoutubeAdmission,productionYoutubeChannels,youtubeJobAdmissionAllowed,youtubeCandidateAllowed} from "./youtube-admission.js";
+import {updateYoutubeAdmission,updateYoutubeAdmissionBatch,listYoutubeAdmission,productionYoutubeChannels,youtubeJobAdmissionAllowed,youtubeCandidateAllowed} from "./youtube-admission.js";
 import {YOUTUBE_CHANNELS} from "./bbc-retention.js";
 const NOW=Date.parse("2026-12-15T15:59:50Z"),NEXT=NOW+20000,flow=BBC_COORDINATOR_WORKFLOW.workflow_id;
 const channel="UC83jt4dlz1Gjl58fzQrrKZg",other="UCknLrEdhRCp1aegoMqRaCZg";
@@ -53,6 +53,28 @@ test("source approval alone does not admit media, explicit grant binds identity 
   assert.throws(()=>reportCheckpoint(f.db,job.job_id,lease,{stage:"DISCOVERY",status:"PENDING",patch:{v3_caption_hint:{status:"READY",video_id:job.job_key,channel_id:other}}},NOW+3),/SOURCE_PROBE_REQUIRED/);
   reportCheckpoint(f.db,job.job_id,lease,{stage:"DISCOVERY",status:"PENDING",patch:{v3_caption_hint:{status:"READY",video_id:job.job_key,channel_id:channel}}},NOW+3);
   assert.equal(getJob(f.db,job.job_id)?.stage,"DOWNLOAD");
+ }finally{f.close();}
+});
+test("one batch enables reviewed videos across sources and rolls back grants and audit on any error",()=>{
+ const f=setup();try{
+  const auditCount=()=> (f.db.prepare("SELECT COUNT(*) AS n FROM coordinator_youtube_admission_audit").get() as {n:number}).n;
+  const first=grant(1),second=grant(2,0,true,NEXT+86400000,other);
+  assert.throws(()=>updateYoutubeAdmissionBatch(f.db,{entries:[first,{...second,expectedRevision:1}]},NOW),/REVISION_CONFLICT/);
+  assert.deepEqual(listYoutubeAdmission(f.db),[]);
+  assert.equal(auditCount(),0);
+  assert.throws(()=>updateYoutubeAdmissionBatch(f.db,{entries:[first,{...second,videoId:first.videoId}]},NOW),/DUPLICATE/);
+  assert.throws(()=>updateYoutubeAdmissionBatch(f.db,{entries:[first,{...second,validUntil:new Date(NOW).toISOString()}]},NOW),/EVIDENCE_INVALID/);
+  assert.equal(auditCount(),0);
+  const result=updateYoutubeAdmissionBatch(f.db,{entries:[first,second]},NOW);
+  assert.deepEqual(result.entries.map(entry=>[entry.video_id,entry.channel_id]),[[first.videoId,channel],[second.videoId,other]]);
+  assert.equal(auditCount(),2);
+  const channels=productionYoutubeChannels(f.db,NOW);
+  assert.equal(channels.length,6);
+  const c=channels.find(c=>c.id===channel)!;
+  assert.equal(youtubeCandidateAllowed(c,item(3).checkpoint,item(3).job_key,NOW,3),false);
+  assert.throws(()=>updateYoutubeAdmissionBatch(f.db,{entries:[{...first,expectedRevision:1,enabled:false},second]},NOW),/REVISION_CONFLICT/);
+  assert.equal(auditCount(),2);
+  assert.equal(productionYoutubeChannels(f.db,NOW).length,6);
  }finally{f.close();}
 });
 test("cumulative quota across sweeps, workers, database connections and Taipei day boundary",()=>{
@@ -104,6 +126,13 @@ test("HTTP admin approval and discovery negotiation admit only the exact cleared
   assert.equal((await update(proof,{})).status,401);
   assert.equal((await update(proof,headers)).status,200);
   assert.equal((await update(proof,headers)).status,409);
+  const batch=(entries:unknown[],auth:Record<string,string>)=>fetch(url+"/batch",{method:"PUT",headers:{"content-type":"application/json",...auth},body:JSON.stringify({entries})});
+  const otherProof=grant(2,0,true,now+86400000,other);
+  assert.equal((await batch([otherProof],{})).status,401);
+  assert.equal((await batch([otherProof,{...proof,enabled:false}],headers)).status,409);
+  const unchanged=await (await fetch(url,{headers})).json() as {entries:{video_id:string}[]};
+  assert.deepEqual(unchanged.entries.map(e=>e.video_id),[proof.videoId]);
+  assert.equal((await batch([otherProof],headers)).status,200);
   const r=await fetch(baseUrl+"/api/v1/admin/workers",{method:"POST",headers:{...headers,"idempotency-key":randomBytes(16).toString("hex")},body:JSON.stringify({worker_id:"admission-http",device_id:"fixture",runtime_id:"fixture",session_id:"fixture",instance_id:"fixture",platform:"win32",capabilities:["bbc.pipeline"]})});
   assert.equal(r.status,201);const issued=await r.json() as any;
   const remote:RemoteConfig={baseUrl,workerId:"admission-http",token:issued.token,timeoutMs:30000};

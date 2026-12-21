@@ -13,6 +13,10 @@ Official policy references: https://www.youtube.com/t/terms ; https://developers
 - Lease renewal, active request admission, progress and Publisher admission/readback recheck active grant; revoked/expired/disabled sources cannot continue through these central gates. This does not retroactively delete material or cancel an already-running external request instantaneously.
 - New-source grant authorizes only private audio/subtitle/learning scope. Public platform publication requires separate rights/admission. Existing scheduled Publisher HOLD unchanged.
 
+## Batch approval
+
+An administrator can submit previously reviewed grants across multiple channels in a single `PUT /api/v1/admin/youtube-admission/batch` using `{ "entries": [...] }`, 1–25 distinct video IDs. Each entry has the same evidence, exact video/channel binding, revision, expiry and private scope as the single approval. A stale or invalid item rolls back the whole batch, including its audit entries. This endpoint does not add discovery jobs, download media, override quotas, waive platform or rights-holder permission, or allow public publication. Use the existing single-entry endpoint for an individual change.
+
 ## Verification and limitations
 - Four added automated tests: source identity and initial metadata sanitization, exact source-probe gate and old-client claim rejection; cumulative quota across workers and connections/Taipei midnight; expiration/revocation/stale revision/disable and lease renewal; authenticated admin HTTP approval and discovery sweep negotiation.
 - Test permission records are synthetic localhost fixtures, not valid media licenses. No new real video grants, media downloads, TTS calls or production Firebase writes.

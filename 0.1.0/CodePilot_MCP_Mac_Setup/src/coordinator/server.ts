@@ -3,7 +3,7 @@ import { ADMIN, MAINTENANCE_PROTOCOL, maintenanceStatus, scanStaleMaintenance } 
 import { maintenanceRoute, maintenanceHttpStatus } from "./maintenance-api.js";
 import { youtubeDiscoveryPolicy } from "./bbc-retention.js";
 import {readDiscoveryRegistry,updateDiscoveryRegistry,previewDiscovery,discoveryUpdateSchema,discoveryPreviewSchema} from "./discovery-registry.js";
-import {youtubeAdmissionSchema,updateYoutubeAdmission,listYoutubeAdmission,productionYoutubeChannels,youtubeJobAdmissionAllowed} from "./youtube-admission.js";
+import {youtubeAdmissionSchema,updateYoutubeAdmission,youtubeAdmissionBatchSchema,updateYoutubeAdmissionBatch,listYoutubeAdmission,productionYoutubeChannels,youtubeJobAdmissionAllowed} from "./youtube-admission.js";
 import { validateAgentSlot } from "./worker-pool.js";
 import { JOB_KEY_PATTERN, bbcVideoId } from "./job-key.js";
 import { isContentWorkflow, contentWorkflowDefinition, contentIdentity } from "./content-core.js";
@@ -529,6 +529,7 @@ export function createCoordinatorServer(options:CoordinatorServerOptions):Server
         }
         if(method==="GET"&&path===`${API}/admin/youtube-admission`)return send(res,200,{entries:listYoutubeAdmission(db)});
         if(method==="PUT"&&path===`${API}/admin/youtube-admission`)return send(res,200,updateYoutubeAdmission(db,parsed(youtubeAdmissionSchema,await jsonBody(req))));
+        if(method==="PUT"&&path===`${API}/admin/youtube-admission/batch`)return send(res,200,updateYoutubeAdmissionBatch(db,parsed(youtubeAdmissionBatchSchema,await jsonBody(req))));
         if(method==="GET"&&path===`${API}/admin/discovery-registry`)return send(res,200,readDiscoveryRegistry(db));
         if(method==="PUT"&&path===`${API}/admin/discovery-registry`)return send(res,200,updateDiscoveryRegistry(db,parsed(discoveryUpdateSchema,await jsonBody(req))));
         if(method==="POST"&&path===`${API}/admin/original-canary/plan`){

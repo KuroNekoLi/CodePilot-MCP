@@ -11,6 +11,7 @@ export const youtubeAdmissionSchema=z.object({
  evidenceUrl:z.url().max(2048),evidence:z.string().trim().min(30).max(4000),
  scope:z.literal("private_audio_subtitle_learning")
 }).strict();
+export const youtubeAdmissionBatchSchema=z.object({entries:z.array(youtubeAdmissionSchema).min(1).max(25)}).strict();
 type Grant={video_id:string;channel_id:string;source_id:string;revision:number;enabled:number;valid_until_ms:number;evidence_url:string;evidence:string;scope:string};
 export type ProductionYoutubeChannel=YoutubeChannel&{policy?:{discovery:"today"|"rolling"|"evergreen";retentionDays:number;approvedVideoIds:string[]}};
 const legacy=(id:unknown)=>YOUTUBE_CHANNELS.some(c=>c.enabled&&c.id===id);
@@ -48,6 +49,12 @@ export function updateYoutubeAdmission(db:Database.Database,input:unknown,now=Da
   db.prepare("INSERT INTO coordinator_youtube_admission_audit(video_id,revision,detail_json,created_at_ms) VALUES(?,?,?,?)").run(req.videoId,next.revision,JSON.stringify(next),now);
   return next;
  }).immediate();
+}
+/** Apply one reviewed batch atomically; reuse the exact single-video checks. */
+export function updateYoutubeAdmissionBatch(db:Database.Database,input:unknown,now=Date.now()){
+ const {entries}=youtubeAdmissionBatchSchema.parse(input);
+ if(new Set(entries.map(entry=>entry.videoId)).size!==entries.length)throw Error("YOUTUBE_ADMISSION_BATCH_DUPLICATE_INVALID");
+ return db.transaction(()=>({entries:entries.map(entry=>updateYoutubeAdmission(db,entry,now))})).immediate();
 }
 export function listYoutubeAdmission(db:Database.Database){return db.prepare("SELECT * FROM coordinator_youtube_admission ORDER BY video_id LIMIT 500").all();}
 export function productionYoutubeChannels(db:Database.Database,now=Date.now()):ProductionYoutubeChannel[]{
