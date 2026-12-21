@@ -1765,7 +1765,7 @@ function claimCoordinatorPublication(db:Database.Database,owner:string,now:numbe
     }
     const params = scheduled
       ? [scheduled.publicationId]
-      : [canaryMaterialId??null,canaryMaterialId??null,canaryMaterialId??null,...(unifiedMaterialId===undefined?[]:[unifiedMaterialId,productionWorkerId??null,productionWorkerId??null]),now];
+      : [canaryMaterialId??null,canaryMaterialId??null,canaryMaterialId??null,...(!contentPublicationEnabled&&unifiedMaterialId!==undefined?[unifiedMaterialId,productionWorkerId??null,productionWorkerId??null]:[]),now];
     const row=db.prepare(`SELECT * FROM coordinator_publications WHERE state IN (${states}) AND (publisher_lease_until_ms IS NULL OR publisher_lease_until_ms<=?)${filter} ORDER BY created_at_ms LIMIT 1`).get(now,...params) as PublicationRow|undefined;
     if(!row)return null;
     const changed=db.prepare("UPDATE coordinator_publications SET state='PUBLISHING',publisher_owner=?,publisher_lease_until_ms=?,execution_attempt=execution_attempt+1,updated_at_ms=? WHERE publication_id=? AND (publisher_lease_until_ms IS NULL OR publisher_lease_until_ms<=?)").run(owner,now+leaseMs,now,row.publication_id,now).changes;
