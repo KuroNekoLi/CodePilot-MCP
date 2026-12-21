@@ -167,18 +167,18 @@ export async function validateBbcLearningSidecar(srtPath: string, documentPath: 
 
 export const BBC_QUALITY_POLICY_V2 = "bbc-quality-policy-v2";
 export const BBC_AGENT_CONTRACT_VERSION = "bbc-agent-contract-v1";
-export function subtitleCoverageFields(publisher:boolean){
-  return [publisher?"complete_source_caption_with_sampled_audio":"full_audio_comparison","boundaries_and_gaps_reviewed","english_context_reviewed","traditional_chinese_context_reviewed"] as const;
+export function subtitleCoverageFields(publisher:boolean,original=false){
+  return [original?"complete_original_script_comparison":publisher?"complete_source_caption_with_sampled_audio":"full_audio_comparison","boundaries_and_gaps_reviewed","english_context_reviewed","traditional_chinese_context_reviewed"] as const;
 }
 /** A draft only. Evidence identities are supplied by the verified comparison path;
  * semantic coverage and issues still require actual review. */
-export function subtitleDecisionTemplate(input:{publisher:boolean;media:string;subtitle:string;comparison:string;publisherReview?:string}){
+export function subtitleDecisionTemplate(input:{publisher:boolean;original?:boolean;media:string;subtitle:string;comparison:string;publisherReview?:string}){
   const ids=[input.media,input.subtitle,input.comparison,...(input.publisher?[input.publisherReview]:[])];
   if(ids.some(x=>typeof x!=="string"||!/^[a-f0-9]{64}$/.test(x)))throw Error("BBC_V3_DECISION_TEMPLATE_DEPENDENCY_INVALID");
   return {
     policy_version:BBC_QUALITY_POLICY_V2,
     hashes:{media:input.media,subtitle:input.subtitle},
-    coverage:{...Object.fromEntries(subtitleCoverageFields(input.publisher).map(key=>[key,false])),evidence:[input.comparison,...(input.publisher?[input.publisherReview!]:[])]},
+    coverage:{...Object.fromEntries(subtitleCoverageFields(input.publisher,input.original).map(key=>[key,false])),evidence:[input.comparison,...(input.publisher?[input.publisherReview!]:[])]},
     issues:[] as unknown[]
   };
 }
@@ -217,7 +217,7 @@ function qualityEvidence(value: unknown): boolean {
 const SHA256_PATTERN = /^[a-f0-9]{64}$/;
 
 /** Consistency check of the agent's evidence-backed decision, NOT a semantic oracle or publication gate. */
-export function assessBbcQualityPolicyV2(input: unknown, verifiedPublisherPath=false): {
+export function assessBbcQualityPolicyV2(input: unknown, verifiedPublisherPath=false, originalPath=false): {
   policy_version: string; decision: "SEMANTIC_ACCEPTED" | "REVIEW_REQUIRED";
   blockers: string[]; accepted_non_material: string[];
 } {
@@ -228,7 +228,7 @@ export function assessBbcQualityPolicyV2(input: unknown, verifiedPublisherPath=f
     if (typeof hashes[key] !== "string" || !SHA256_PATTERN.test(hashes[key] as string)) blockers.push("REVIEW_HASH_REQUIRED:" + key);
   }
   const coverage = qualityObject(r.coverage);
-  for (const key of subtitleCoverageFields(verifiedPublisherPath)) {
+  for (const key of subtitleCoverageFields(verifiedPublisherPath,originalPath)) {
     if (coverage[key] !== true) blockers.push("COVERAGE_INCOMPLETE:" + key);
   }
   if (!qualityEvidence(coverage.evidence)) blockers.push("COVERAGE_EVIDENCE_REQUIRED");

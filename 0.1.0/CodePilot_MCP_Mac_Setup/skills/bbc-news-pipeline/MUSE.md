@@ -209,36 +209,55 @@ item:<itemId> row IDs and exact SHA values; it never assigns acceptance.
 ASR correction artifact_type is transcript_correction; correction row ID field
 is segment_id (e.g. "segment:35"), not id. Never mutate the original candidate.
 
-## Original-material ingest (yt_original_create)
+## Material sources overview (all agent-commandable flows)
 
-Two production flows exist. Flow 1 picks a video from the admitted discovery
-sources and runs the full pipeline above. Flow 2 publishes original material:
-an original script plus TTS or self-recorded audio, with no YouTube video.
+Call yt_source_list first: it returns every configured source with adapter,
+discovery mode and agent_usable/admitted flags. Do not guess channel admission.
 
-For flow 2, call yt_original_create with a unique request_id, agent_slot,
-title (at most 80 characters), level, category_hint, script_sha256,
-media_sha256, media_size_bytes (at most 256 MiB), media_duration_ms (at most
-600000), and rights {script:"original", voice:"tts"|"recorded", tts_provider
-(required for tts), voice_license (confirmed license/terms reference),
-source_inspiration_url (optional https)}. Rights are fail-closed: a
-non-original script or an unconfirmed voice license is rejected with
-ORIGINAL_RIGHTS_UNDECLARED and no job is created. Never invent a license.
-The same script_sha256 dedupes to the existing job; reuse request_id after an
-uncertain result. The job lands at CLASSIFICATION with your lease; DISCOVERY,
-DOWNLOAD and TRANSCRIPTION are skipped and recorded in checkpoint.original.
+| Source | Entry command (Muse gateway) | Entry command (local CodePilot MCP) | Downstream | Limits |
+|---|---|---|---|---|
+| YouTube admitted channels (legacy BBC News/Bloomberg/WSJ/CNN plus admin-admitted Reuters/AP/DW/Al Jazeera/CNA/BBC Learning/VOA Learning/ABC Australia/Africanews/TeleSUR) | yt_discovery_start/status, yt_task_list, yt_task_claim(video_id, expected_stage), then quality/completion/native/publication tools | bbc_news_pipeline actions | DISCOVERY→DOWNLOAD→CLASSIFICATION→TRANSCRIPTION→SUBTITLE_GENERATION→SUBTITLE_REVIEW→LEARNING→CONTENT→NATIVE→LOCAL→FIREBASE | Gateway claim is Asia/Taipei today-only; rolling/evergreen channels (BBC Learning, VOA Learning) only yield same-day videos on this surface. Channel admission is owner/admin only. |
+| Agent-authored original material (script + TTS/recorded audio) | yt_original_create, yt_original_claim | original_material_create, original_material_claim | CLASSIFICATION→SUBTITLE_GENERATION (TRANSCRIPTION skipped)→SUBTITLE_REVIEW→LEARNING→CONTENT→NATIVE→LOCAL→FIREBASE | Rights fail-closed; title ≤80 chars; media ≤256 MiB, ≤10 min; business-date window 7 days for claim/list. |
+| Gemini original lesson (server-generated text+TTS, A1/A2) | yt_gemini_original_request/status | original_content_request/status | original-content-v1 server worker generates and publishes through its own gates | Requires server generation enabled, budget reserve and production worker; requester capability enforced server-side. Poll status; only COMPLETED readback counts. |
+| Autonomous scheduled YouTube | yt_schedule_status (read-only) | autonomous_schedule_status/create/edit/control | Scheduler admits today candidates; supervisor worker executes; auto-publish only when server enables it | Create/edit/control is owner/admin (local MCP or admin API), not the Muse gateway. |
+| RSS / direct audio / direct video (authentic-content-v1, e.g. VOA RSS catalog entry) | none | none | Not enabled: no default source, no downstream worker, generic publish rejects it | Do not attempt; yt_source_list marks it agent_usable:false. Enabling requires owner source config, rights review and a publish path. |
+
+## Original-material ingest (yt_original_create / original_material_create)
+
+For agent-authored original material, call yt_original_create with a unique
+request_id, agent_slot, title (at most 80 characters), level, category_hint,
+script_sha256, media_sha256, media_size_bytes (at most 256 MiB),
+media_duration_ms (at most 600000), and rights {script:"original",
+voice:"tts"|"recorded", tts_provider (required for tts), voice_license
+(confirmed license/terms reference), source_inspiration_url (optional https)}.
+Rights are fail-closed: a non-original script or an unconfirmed voice license
+is rejected with ORIGINAL_RIGHTS_UNDECLARED and no job is created. Never invent
+a license. The same script_sha256 dedupes to the existing job (and backfills
+downstream checkpoint fields for jobs created before this repair); reuse
+request_id after an uncertain result. The job lands at CLASSIFICATION with your
+lease; DISCOVERY, DOWNLOAD and TRANSCRIPTION are skipped. After any lease
+release or stage advance, re-claim with yt_original_claim(script_sha256,
+expected_stage). yt_task_list shows original jobs within the 7-day
+business-date window.
+
 Register the script JSON as artifact_type original_script and the audio as
-original_media via yt_artifact_transfer + yt_artifact_register under the
-lease, with exact SHA-256. Derive the candidate transcript from the script
-turns (register as original_transcript); translation-review hashes.transcript
-binds that candidate SHA on this path, hashes.media binds media_sha256.
-From CLASSIFICATION onward every existing gate applies unchanged: taxonomy
-classification with reason, bilingual subtitle generation and review, freeze,
-learning content and review, content validation, native validation, local
-publication final-preflight, central Publisher and readback. Only central
-COMPLETED with readback counts as published. Material identity is
-orig_<first 16 hex of script_sha256>; metadata must keep source_type original
-and the inspiration URL when present; never present original material as a
-news recording.
+original_media (or media) via yt_artifact_transfer + yt_artifact_register
+under the lease, with exact SHA-256, at CLASSIFICATION or SUBTITLE_GENERATION.
+Run yt_quality_start(operation=preflight) at CLASSIFICATION with the registered
+media SHA so v3_preflight becomes READY. Complete classification with
+yt_completion_start (category, taxonomy_hash, reason); the job advances
+directly to SUBTITLE_GENERATION. Author the bilingual SRT from the script
+segments; translation-review hashes.transcript binds script_sha256 and
+hashes.media binds media_sha256. At SUBTITLE_REVIEW run
+yt_quality_start(operation=compare): the server compares every SRT English cue
+against the script segments in order (artifact v3_original_comparison,
+coverage complete_original_script_comparison; TTS pronunciation is not
+verified by this compare and must be reviewed by listening). Freeze with the
+returned decision template (transcript_path ORIGINAL). Learning content,
+content validation, native validation, local publication and central Publisher
+then apply unchanged. Material identity is orig_<first 16 hex of
+script_sha256>; never present original material as a news recording. Only
+central COMPLETED with readback counts as published.
 
 <!-- BEGIN GENERATED AGENT CONTRACT -->
 ## Generated Agent Contract

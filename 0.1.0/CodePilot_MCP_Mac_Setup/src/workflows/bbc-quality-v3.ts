@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { assertBbcLibraryPath, assessBbcQualityPolicyV2, validateBbcSrt, subtitleDecisionTemplate, SUBTITLE_DECISION_GUIDANCE, subtitleRecoveryPlan } from "./bbc-quality.js";
-import { bbcVideoId } from "../coordinator/job-key.js";
+import { bbcVideoId, isOriginalJob, originalMaterialId } from "../coordinator/job-key.js";
 import { getRemoteJob, listArtifactsRemote, downloadArtifactRemote, uploadArtifactRemote, startLeaseHeartbeat, checkpointRemote, submitReceiptRemote, listQualityReceiptsRemote, hashCanonical, resolveBbcArtifactRoot, type RemoteConfig } from "../coordinator/bbc-client.js";
 
 const exec = promisify(execFile);
@@ -36,7 +36,7 @@ export function v3FinalSizeCheck(limits:Record<string,any>,sizes:{media:number;s
 export function findMediaValidationReceipt(receipts:Record<string,unknown>[],mediaHash:string){
   return receipts.find(r=>{
     const p=obj(r.payload);
-    return r.stage==="DOWNLOAD"&&r.receipt_type==="media_validation"&&r.dependency_hash===mediaHash&&
+    return ["DOWNLOAD","CLASSIFICATION"].includes(String(r.stage))&&r.receipt_type==="media_validation"&&r.dependency_hash===mediaHash&&
       p.full_decode===true&&p.media_sha256===mediaHash&&p.ok!==false&&r.receipt_sha256===hashCanonical(p);
   });
 }
@@ -85,11 +85,13 @@ async function runV3WithJournal(config:RemoteConfig,input:V3Input&{requestId:str
 const ID_SAFE=(value:string)=>/^[A-Za-z0-9][A-Za-z0-9._:-]{0,159}$/.test(value);
 async function runV3Operation(config:RemoteConfig,input:V3Input){
   const {jobId,fence,op}=input, remote=await getRemoteJob(config,jobId,fence), job=remote.job, cp=obj(job.checkpoint), hashes=obj(cp.hashes);
-  const stage=String(job.stage),video=bbcVideoId(String(job.job_key));
+  const stage=String(job.stage),original=isOriginalJob(String(job.job_key),cp);
+  const video=bbcVideoId(String(job.job_key))??(original?originalMaterialId(String(job.job_key)):undefined);
   if(job.status!=="RUNNING"||job.lease_owner!==config.workerId||!video||job.workflow_id!=="bbc-pipeline-v1")throw Error("BBC_V3_ACTIVE_JOB_REQUIRED");
+  if(original&&!["preflight","compare","freeze","final-preflight"].includes(op))throw Error("BBC_V3_ORIGINAL_OPERATION_NOT_ALLOWED");
   const allowed:Record<V3Operation,string[]>={
     "source-probe":["DISCOVERY","DOWNLOAD"],"publisher-plan":["TRANSCRIPTION"],"publisher-sample":["TRANSCRIPTION"],"publisher-accept":["TRANSCRIPTION"],"publisher-fallback":["TRANSCRIPTION","SUBTITLE_GENERATION","SUBTITLE_REVIEW"],
-    preflight:["DOWNLOAD"],captions:["DOWNLOAD","TRANSCRIPTION"],"full-window":["TRANSCRIPTION"],"full-summary":["TRANSCRIPTION"],targeted:["TRANSCRIPTION","SUBTITLE_REVIEW"],correct:["TRANSCRIPTION"],revalidate:["TRANSCRIPTION"],
+    preflight:["DOWNLOAD","CLASSIFICATION"],captions:["DOWNLOAD","TRANSCRIPTION"],"full-window":["TRANSCRIPTION"],"full-summary":["TRANSCRIPTION"],targeted:["TRANSCRIPTION","SUBTITLE_REVIEW"],correct:["TRANSCRIPTION"],revalidate:["TRANSCRIPTION"],
     compare:["SUBTITLE_REVIEW"],freeze:["SUBTITLE_REVIEW"],"final-preflight":["CONTENT_VALIDATION","LOCAL_PUBLICATION","FIREBASE_SYNCHRONIZATION"],
     rewind:["LEARNING_CONTENT_GENERATION","CONTENT_VALIDATION","NATIVE_VALIDATION","LOCAL_PUBLICATION","FIREBASE_SYNCHRONIZATION"]};
   if(!allowed[op].includes(stage))throw Error("BBC_V3_STAGE_REQUIRED");
@@ -132,7 +134,7 @@ async function runV3Operation(config:RemoteConfig,input:V3Input){
       if(expected&&sha!==expected)throw Error("BBC_V3_FILE_HASH_MISMATCH");return {p,sha};
     };
     const mediaHash=op==="preflight"&&input.mediaPath? (await checked(input.mediaPath,typeof hashes.media==="string"?hashes.media:undefined)).sha:requireHash(hashes.media);
-    if(!registered(mediaHash,"media"))throw Error("BBC_V3_REGISTER_MEDIA_FIRST");
+    if(!registered(mediaHash,"media")&&!registered(mediaHash,"original_media"))throw Error("BBC_V3_REGISTER_MEDIA_FIRST");
     const media=input.mediaPath?(await checked(input.mediaPath,mediaHash)).p:await getPath(mediaHash);
     const record=async(type:string,path:string,dep:string,schema:string)=>{
       const sha=await digest(path);
@@ -331,7 +333,29 @@ async function runV3Operation(config:RemoteConfig,input:V3Input){
     }
     const sub=await checked(input.subtitlePath);
     const publisher=cp.v3_transcript_path==="PUBLISHER",gate=obj(cp.v3_publisher_gate);
-    const comparisonType=publisher?"v3_publisher_comparison":"v3_full_comparison";
+    const comparisonType=publisher?"v3_publisher_comparison":original?"v3_original_comparison":"v3_full_comparison";
+    if(op==="compare"&&original){
+      const scriptSha=requireHash(obj(cp.original).script_sha256);
+      if(!registered(scriptSha,"original_script"))throw Error("BBC_V3_ORIGINAL_SCRIPT_REQUIRED");
+      const script=readJson(await getPath(scriptSha));
+      const segments=Array.isArray(script.segments)?script.segments.map(obj):[];
+      if(!segments.length||segments.some(s=>typeof s.en!=="string"||!s.en.trim()))throw Error("BBC_V3_ORIGINAL_SCRIPT_INVALID");
+      const duration=Number(obj(cp.v3_preflight).duration_ms);
+      const valid=validateBbcSrt(readFileSync(sub.p,"utf8"),Number.isSafeInteger(duration)&&duration>=1000?duration:undefined,Array.isArray(cp.non_english_cue_indexes)?cp.non_english_cue_indexes.filter(Number.isSafeInteger):[]);
+      if(!valid.ok)throw Error("BBC_V3_SRT_INVALID:"+valid.errors.slice(0,5).join(","));
+      const norm=(s:string)=>s.toLowerCase().replace(/[^a-z0-9]+/g," ").trim();
+      const cues=valid.cues.map((cue,i)=>{
+        const en=String(cue.text).split("\n")[0]??"";
+        const expected=segments[i]?.en;
+        const match=typeof expected==="string"&&norm(en)===norm(expected);
+        return {index:cue.index,start_ms:cue.start_ms,end_ms:cue.end_ms,script_segment:i+1,needs_review:!match,...(match?{}:{subtitle_en:en,script_en:expected??null})};
+      });
+      const payload={schema:"bbc-original-comparison-v1",media_sha256:mediaHash,subtitle_sha256:sub.sha,script_sha256:scriptSha,duration_ms:Number.isSafeInteger(duration)?duration:null,coverage:"complete_original_script",cue_count:cues.length,segment_count:segments.length,cues,gaps:[],limitations:"Original script is the transcript source; comparison verifies every subtitle cue against the script in order. It does not verify TTS pronunciation."};
+      const path=join(scratch,"original-comparison.json");writeFileSync(path,JSON.stringify(payload));
+      const sha=await record(comparisonType,path,hashCanonical({media:mediaHash,subtitle:sub.sha}),payload.schema);
+      await checkpoint({v3_comparison:{sha256:sha,media_sha256:mediaHash,subtitle_sha256:sub.sha}});
+      return {status:"REVIEW_REQUIRED",artifact_sha256:sha,cues:cues.length,review_candidates:cues.filter(c=>c.needs_review).length,gaps:0,decision_template:subtitleDecisionTemplate({publisher:false,original:true,media:mediaHash,subtitle:sub.sha,comparison:sha}),decision_guidance:SUBTITLE_DECISION_GUIDANCE};
+    }
     if(op==="compare"){
       const windows=await evidence("v3_full_asr_window");
       const nonEnglish=Array.isArray(cp.non_english_cue_indexes)?cp.non_english_cue_indexes.filter(Number.isSafeInteger):[];
@@ -347,19 +371,19 @@ async function runV3Operation(config:RemoteConfig,input:V3Input){
     }
     if(op==="freeze"){
       const comparison=(await evidence(comparisonType,hashCanonical({media:mediaHash,subtitle:sub.sha}))).find(r=>r.data.subtitle_sha256===sub.sha);
-      if(!comparison||(publisher?(comparison.data.schema!=="bbc-publisher-caption-comparison-v1"||comparison.data.gate_sha256!==hashCanonical(gate)||comparison.data.caption_sha256!==gate.caption_sha256||comparison.data.coverage!=="complete_source_caption_with_sampled_audio"):(comparison.data.schema!=="bbc-full-comparison-v3"||comparison.data.decoded_coverage!=="full")))throw Error("BBC_V3_CURRENT_COMPARISON_REQUIRED");
+      if(!comparison||(publisher?(comparison.data.schema!=="bbc-publisher-caption-comparison-v1"||comparison.data.gate_sha256!==hashCanonical(gate)||comparison.data.caption_sha256!==gate.caption_sha256||comparison.data.coverage!=="complete_source_caption_with_sampled_audio"):original?(comparison.data.schema!=="bbc-original-comparison-v1"||comparison.data.coverage!=="complete_original_script"||comparison.data.script_sha256!==obj(cp.original).script_sha256):(comparison.data.schema!=="bbc-full-comparison-v3"||comparison.data.decoded_coverage!=="full")))throw Error("BBC_V3_CURRENT_COMPARISON_REQUIRED");
       if(!validateBbcSrt(readFileSync(sub.p,"utf8"),comparison.data.duration_ms,Array.isArray(cp.non_english_cue_indexes)?cp.non_english_cue_indexes.filter(Number.isSafeInteger):[]).ok)throw Error("BBC_V3_SRT_INVALID");
       const decision=await checked(input.decisionPath),data=readJson(decision.p);
       const dependencyMismatch=data.hashes?.media!==mediaHash||data.hashes?.subtitle!==sub.sha||!Array.isArray(data.coverage?.evidence)||!data.coverage.evidence.includes(comparison.sha)||(publisher&&!data.coverage.evidence.includes(gate.review_sha256));
-      const result=assessBbcQualityPolicyV2(data,publisher);
+      const result=assessBbcQualityPolicyV2(data,publisher,original);
       if(dependencyMismatch||result.decision!=="SEMANTIC_ACCEPTED"){
         const blockers=[...(dependencyMismatch?["DECISION_DEPENDENCY_MISMATCH"]:[]),...result.blockers];
-        return {...result,status:"REVIEW_REQUIRED",decision:"REVIEW_REQUIRED",blockers,recovery:subtitleRecoveryPlan(blockers),decision_template:subtitleDecisionTemplate({publisher,media:mediaHash,subtitle:sub.sha,comparison:comparison.sha,...(publisher?{publisherReview:requireHash(gate.review_sha256)}:{})}),decision_guidance:SUBTITLE_DECISION_GUIDANCE};
+        return {...result,status:"REVIEW_REQUIRED",decision:"REVIEW_REQUIRED",blockers,recovery:subtitleRecoveryPlan(blockers),decision_template:subtitleDecisionTemplate({publisher,original,media:mediaHash,subtitle:sub.sha,comparison:comparison.sha,...(publisher?{publisherReview:requireHash(gate.review_sha256)}:{})}),decision_guidance:SUBTITLE_DECISION_GUIDANCE};
       }
       await checkLease();
       await record("bilingual_srt",sub.p,mediaHash,"bilingual-srt-v1");
       const sha=await record("v3_subtitle_decision",decision.p,sub.sha,"bbc-quality-policy-v2");
-      const payload={quality_pipeline_version:3,decision:"SEMANTIC_ACCEPTED",media_sha256:mediaHash,subtitle_sha256:sub.sha,comparison_sha256:comparison.sha,decision_sha256:sha,...(publisher?{transcript_path:"PUBLISHER",publisher_gate_sha256:hashCanonical(gate)}:{})};
+      const payload={quality_pipeline_version:3,decision:"SEMANTIC_ACCEPTED",media_sha256:mediaHash,subtitle_sha256:sub.sha,comparison_sha256:comparison.sha,decision_sha256:sha,...(publisher?{transcript_path:"PUBLISHER",publisher_gate_sha256:hashCanonical(gate)}:original?{transcript_path:"ORIGINAL",script_sha256:obj(cp.original).script_sha256}:{})};
       await checkLease();
       const receipt=await submitReceiptRemote(config,jobId,fence,{receiptType:"subtitle_review",receiptSha256:hashCanonical(payload),dependencyHash:sub.sha,validatorVersion:"bbc-quality-v3",payload});
       await checkpoint({hashes:{media:mediaHash,subtitle:sub.sha,learning_content:null},v3_freeze:payload,v3_final_preflight:null});

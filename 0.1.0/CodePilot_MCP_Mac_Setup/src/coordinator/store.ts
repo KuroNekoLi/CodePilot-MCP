@@ -4,7 +4,7 @@ import { ADMIN, activeSession, assertAdmission, beginMaintenance, drainCounts, e
 import { isYoutubeDiscoveryInRange, resolveYoutubeDateRange, youtubeDateBounds, type YoutubeDateRange, isRecentBbcDiscovery, youtubeDiscoveryPolicy, YOUTUBE_CHANNELS } from "./bbc-retention.js";
 import { BBC_PUBLICATION_MAX_TITLE_LENGTH } from "../workflows/bbc-publication-limits.js";
 import { BBC_WORKER_POOL, poolSlotAvailable, saturatedPoolStages, validateAgentSlot, type LiveAgentLease, type WorkerPoolSnapshot } from "./worker-pool.js";
-import { JOB_KEY_PATTERN, bbcVideoId } from "./job-key.js";
+import { JOB_KEY_PATTERN, bbcVideoId, isOriginalJob, originalBusinessDateInWindow, originalMaterialId, taipeiDateString } from "./job-key.js";
 import { CONTENT_WORKFLOWS, contentIdentity, contentWorkflowDefinition, isContentWorkflow } from "./content-core.js";
 import { validateAuthenticCandidate, type AuthenticSource } from "./content-source.js";
 import { generationRequestSchema, generationResultSchema,generationCaptureSchema } from "./original-content-contract.js";
@@ -863,7 +863,7 @@ export function claimNextJob(db: Database.Database, workerId: string, workflowId
           !(caption.source_state==="PROVIDED_EN"&&caption.status==="AVAILABLE"||!checkpoint.v3_source_caption&&hint.source_state==="PROVIDED_EN"&&hint.status==="READY"))return false;
       }
       if(isBbcWorkflow&&!youtubeJobAdmissionAllowed(db,String(row.job_id),bbcVideoId(String(row.job_key))??String(row.job_key),checkpoint.source_channel_id,now))return false;
-      if(todayOnly&&!isYoutubeDiscoveryInRange(checkpoint,now,resolveYoutubeDateRange("today",undefined,undefined,now),productionYoutubeChannels(db,now)))return false;
+      if(todayOnly&&!(isOriginalJob(String(row.job_key),checkpoint)?originalBusinessDateInWindow(checkpoint,now):isYoutubeDiscoveryInRange(checkpoint,now,resolveYoutubeDateRange("today",undefined,undefined,now),productionYoutubeChannels(db,now))))return false;
       const migration=checkpoint.migration_provenance as Record<string,unknown>|undefined;
       if(checkpoint.reconciliation_required===true||migration?.reconciliation_required===true)return false;
       if(isBbcWorkflow&&toolCapabilities.some(capability=>BBC_GRANULAR_CAPABILITIES.has(capability))){
@@ -939,6 +939,7 @@ function hasFullAsrEvidence(db:Database.Database,jobId:string,checkpoint:Record<
 function assertV3Early(db:Database.Database,jobId:string,checkpoint:Record<string,unknown>){
   const h=v3Object(checkpoint.hashes),p=v3Object(checkpoint.v3_preflight),c=v3Object(checkpoint.v3_source_caption);
   if(p.status!=="READY"||p.media_sha256!==h.media||!v3Ref(db,jobId,"v3_publication_preflight",p.sha256,h.media))throw Error("COORDINATOR_V3_PREFLIGHT_REQUIRED");
+  if(checkpoint.v3_transcript_path==="ORIGINAL")return;
   if(!["AVAILABLE","UNAVAILABLE","RETRYABLE"].includes(c.status)||!v3Ref(db,jobId,"v3_source_caption",c.sha256,h.media))throw Error("COORDINATOR_V3_CAPTION_ATTEMPT_REQUIRED");
 }
 // A publisher transcript is an alternative source, never a full ASR artifact.
@@ -967,11 +968,11 @@ function assertPublisherGate(db:Database.Database,jobId:string,checkpoint:Record
 function assertV3Freeze(db:Database.Database,jobId:string,checkpoint:Record<string,unknown>){
   if(checkpoint.quality_pipeline_version!==3)return;
   const h=v3Object(checkpoint.hashes),f=v3Object(checkpoint.v3_freeze);
-  const publisher=checkpoint.v3_transcript_path==="PUBLISHER";
+  const publisher=checkpoint.v3_transcript_path==="PUBLISHER",original=checkpoint.v3_transcript_path==="ORIGINAL";
   const g=publisher?assertPublisherGate(db,jobId,checkpoint):null;
-  if(publisher?(f.transcript_path!=="PUBLISHER"||f.publisher_gate_sha256!==hashCanonical(g)):f.transcript_path==="PUBLISHER")throw Error("COORDINATOR_V3_SUBTITLE_PATH_MISMATCH");
+  if(publisher?(f.transcript_path!=="PUBLISHER"||f.publisher_gate_sha256!==hashCanonical(g)):original?(f.transcript_path!=="ORIGINAL"||f.script_sha256!==v3Object(checkpoint.original).script_sha256):["PUBLISHER","ORIGINAL"].includes(String(f.transcript_path)))throw Error("COORDINATOR_V3_SUBTITLE_PATH_MISMATCH");
   if(f.quality_pipeline_version!==3||f.decision!=="SEMANTIC_ACCEPTED"||f.media_sha256!==h.media||f.subtitle_sha256!==h.subtitle||
-     !v3Ref(db,jobId,publisher?"v3_publisher_comparison":"v3_full_comparison",f.comparison_sha256,hashCanonical({media:h.media,subtitle:h.subtitle}))||!v3Ref(db,jobId,"v3_subtitle_decision",f.decision_sha256,h.subtitle)||
+     !v3Ref(db,jobId,publisher?"v3_publisher_comparison":original?"v3_original_comparison":"v3_full_comparison",f.comparison_sha256,hashCanonical({media:h.media,subtitle:h.subtitle}))||!v3Ref(db,jobId,"v3_subtitle_decision",f.decision_sha256,h.subtitle)||
      !v3Ref(db,jobId,"bilingual_srt",h.subtitle,h.media))throw Error("COORDINATOR_V3_SUBTITLE_FREEZE_REQUIRED");
   const receipt=db.prepare("SELECT 1 FROM coordinator_quality_receipts WHERE job_id=? AND stage='SUBTITLE_REVIEW' AND receipt_type='subtitle_review' AND validator_version='bbc-quality-v3' AND dependency_hash=? AND receipt_sha256=? LIMIT 1").get(jobId,h.subtitle,hashCanonical(f));
   if(!receipt)throw Error("COORDINATOR_V3_SUBTITLE_FREEZE_RECEIPT_REQUIRED");
@@ -1234,7 +1235,8 @@ function applyCoordinatorCheckpoint(db: Database.Database, jobId: string, lease:
       (stage.completion_receipts??[]).some(type=>{const receipt=db.prepare("SELECT dependency_hash FROM coordinator_quality_receipts WHERE job_id=? AND stage=? AND receipt_type=? LIMIT 1").get(jobId,row.stage,type) as {dependency_hash:string}|undefined;return !receipt||(expected[type]!==undefined&&receipt.dependency_hash!==expected[type]);}))) throw new Error("COORDINATOR_STAGE_GATES_INCOMPLETE");
   const currentAttempt=db.prepare("SELECT attempt,max_attempts FROM coordinator_jobs WHERE job_id=?").get(jobId) as {attempt:number;max_attempts:number};
   const nextStatus:CoordinatorStatus=input.status==="RETRYABLE"?(originalRecoveryStatus??(currentAttempt.attempt>=currentAttempt.max_attempts?"FAILED":"RETRYABLE")):input.status;
-  const nextStage = nextStatus === "PENDING" ? definition.stages[stageIndex+1]!.id : row.stage;
+  const originalJob=isOriginalJob(getJob(db,jobId)!.job_key,previous);
+  const nextStage = nextStatus === "PENDING" ? (originalJob&&row.stage==="CLASSIFICATION"?"SUBTITLE_GENERATION":definition.stages[stageIndex+1]!.id) : row.stage;
   const nextRequiredCapabilities = definition.stages.find(candidate=>candidate.id===nextStage)!.required_capabilities??[];
   const release = nextStatus !== "RUNNING";
   db.prepare(`UPDATE coordinator_jobs SET stage=?,status=?,attempt=CASE WHEN ?='PENDING' THEN 0 ELSE attempt END,required_capabilities_json=?,checkpoint_json=?,lease_owner=?,lease_until_ms=?,available_at_ms=?,updated_at_ms=? WHERE job_id=? AND fencing_token=?`)
@@ -1370,7 +1372,7 @@ export function deriveV3PublicationQualityReceipt(db:Database.Database,jobId:str
   };
   const passed=(p:Record<string,unknown>)=>p.ok===true||p.status==="PASS"||p.status==="PASSED";
   const matches=(p:Record<string,unknown>)=>Object.entries({media_sha256:h.media,subtitle_sha256:h.subtitle,learning_content_sha256:h.learning_content}).every(([key,sha])=>p[key]===undefined||p[key]===sha);
-  const media=evidence("DOWNLOAD","media_validation",String(h.media),p=>
+  const media=evidence(checkpoint.v3_transcript_path==="ORIGINAL"?"CLASSIFICATION":"DOWNLOAD","media_validation",String(h.media),p=>
     (p.full_decode===true||passed(p))&&p.full_decode!==false&&p.ok!==false&&
     (p.status===undefined||p.status==="PASS"||p.status==="PASSED")&&matches(p));
   const subtitle=evidence("SUBTITLE_REVIEW","subtitle_review",String(h.subtitle),p=>hashCanonical(p)===hashCanonical(checkpoint.v3_freeze));
@@ -1525,7 +1527,7 @@ function prepareCoordinatorPublication(db: Database.Database, jobId: string, lea
     if (isScheduledJob(db,jobId) !== scheduled) throw Error("COORDINATOR_JOB_LANE_CONFLICT");
     if(isContentWorkflow(job.workflow_id))throw Error("CONTENT_PUBLICATION_NOT_ENABLED");
     if(job.workflow_id===BBC_WORKFLOW_ID&&!youtubeJobAdmissionAllowed(db,jobId,bbcVideoId(job.job_key)??job.job_key,getJob(db,jobId)?.checkpoint.source_channel_id,now))throw Error("YOUTUBE_ADMISSION_REQUIRED");
-    const target={...input.target,material_id:input.target.material_id||`bbc_${bbcVideoId(job.job_key)??job.job_key}`},targetKey=hashCanonical({project:target.project,bucket:target.bucket,uid:target.uid,material_id:target.material_id});
+    const target={...input.target,material_id:input.target.material_id||originalMaterialId(job.job_key)||`bbc_${bbcVideoId(job.job_key)??job.job_key}`},targetKey=hashCanonical({project:target.project,bucket:target.bucket,uid:target.uid,material_id:target.material_id});
     const requestHash = hashCanonical({job_id:jobId,manifest_hash:input.manifest_hash,target,quality_receipt_id:input.quality_receipt_id});
     const existing=db.prepare("SELECT publication_id,manifest_hash,state,request_hash,receipt_json,idempotency_key,publication_generation,target_key,target_json,request_worker_id FROM coordinator_publications WHERE job_id=? AND idempotency_key=?").get(jobId,input.idempotency_key) as any;
     if(existing){if(existing.request_worker_id!==lease.worker_id||existing.request_hash!==requestHash||existing.manifest_hash!==input.manifest_hash)throw new Error("COORDINATOR_PUBLICATION_IDEMPOTENCY_CONFLICT");return existing;}
@@ -2038,11 +2040,10 @@ function jobListFilter(input:JobListInput,now=Date.now(),includeStatus=true,chan
   if(input.today_only){
     if(input.workflow_id!==BBC_WORKFLOW_ID)throw new Error("COORDINATOR_TODAY_FILTER_WORKFLOW_INVALID");
     const {from,until}=youtubeDateBounds(resolveYoutubeDateRange("today",undefined,undefined,now),now);
-    clauses.push(`json_extract(checkpoint_json,'$.source_channel_id') IN (${channels.filter(c=>c.enabled).map(()=>"?").join(",")})`);
-    params.push(...channels.filter(c=>c.enabled).map(c=>c.id));
-    clauses.push("(json_extract(checkpoint_json,'$.live_status') IS NULL OR json_extract(checkpoint_json,'$.live_status') NOT IN ('is_live','is_upcoming','post_live'))");
-    clauses.push("CAST(strftime('%s',json_extract(checkpoint_json,'$.published_at')) AS INTEGER)*1000>=? AND CAST(strftime('%s',json_extract(checkpoint_json,'$.published_at')) AS INTEGER)*1000<?");
-    params.push(from,until);
+    const channelIds=channels.filter(c=>c.enabled).map(c=>c.id);
+    const originalFrom=taipeiDateString(now-7*86400_000),originalUntil=taipeiDateString(now);
+    clauses.push(`((json_extract(checkpoint_json,'$.source_channel_id') IN (${channelIds.map(()=>"?").join(",")}) AND (json_extract(checkpoint_json,'$.live_status') IS NULL OR json_extract(checkpoint_json,'$.live_status') NOT IN ('is_live','is_upcoming','post_live')) AND CAST(strftime('%s',json_extract(checkpoint_json,'$.published_at')) AS INTEGER)*1000>=? AND CAST(strftime('%s',json_extract(checkpoint_json,'$.published_at')) AS INTEGER)*1000<?) OR (json_extract(checkpoint_json,'$.source_type')='original' AND json_extract(checkpoint_json,'$.original.business_date')>=? AND json_extract(checkpoint_json,'$.original.business_date')<=?))`);
+    params.push(...channelIds,from,until,originalFrom,originalUntil);
   }
   return {where:clauses.length?`WHERE ${clauses.join(" AND ")}`:"",params};
 }

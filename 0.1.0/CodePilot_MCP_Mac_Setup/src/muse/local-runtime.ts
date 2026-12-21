@@ -3,7 +3,7 @@ import {promisify} from "node:util";
 import {readFile, mkdir, mkdtemp, lstat, realpath} from "node:fs/promises";
 import {join, relative, isAbsolute, sep} from "node:path";
 import {fileURLToPath} from "node:url";
-import {bbcVideoId} from "../coordinator/job-key.js";
+import {bbcVideoId,isOriginalJob,originalBusinessDateInWindow} from "../coordinator/job-key.js";
 import {isYoutubeDiscoveryInRange,resolveYoutubeDateRange} from "../coordinator/bbc-retention.js";
 import {getRemoteJob,listArtifactsRemote,downloadArtifactRemote,uploadArtifactRemote,resolveBbcArtifactRoot,startLeaseHeartbeat,checkpointRemote,submitReceiptRemote,listQualityReceiptsRemote,hashCanonical,preparePublicationRemote,type RemoteConfig} from "../coordinator/bbc-client.js";
 import {runBbcQualityV3} from "../workflows/bbc-quality-v3.js";
@@ -22,8 +22,16 @@ export function localChildEnvironment(env:NodeJS.ProcessEnv=process.env){
 }
 export function assertLocalJob(job:Data,workerId:string,stage:string,now=Date.now()){
   const cp=obj(job.checkpoint);
-  if(job.workflow_id!=="bbc-pipeline-v1"||job.status!=="RUNNING"||job.lease_owner!==workerId||job.stage!==stage||
-     !isYoutubeDiscoveryInRange(cp,now,resolveYoutubeDateRange("today",undefined,undefined,now)))throw Error("MUSE_LOCAL_ACTIVE_TODAY_JOB_REQUIRED");
+  if(job.workflow_id!=="bbc-pipeline-v1"||job.status!=="RUNNING"||job.lease_owner!==workerId||job.stage!==stage)
+    throw Error("MUSE_LOCAL_ACTIVE_TODAY_JOB_REQUIRED");
+  if(isOriginalJob(String(job.job_key),cp)){
+    // Original material: provenance + rights + recent Taipei business date
+    // replace the YouTube discovery/video identity checks.
+    if(!originalBusinessDateInWindow(cp,now))throw Error("MUSE_LOCAL_ACTIVE_TODAY_JOB_REQUIRED");
+    if(cp.quality_pipeline_version!==3)throw Error("MUSE_LOCAL_V3_REQUIRED");
+    return cp;
+  }
+  if(!isYoutubeDiscoveryInRange(cp,now,resolveYoutubeDateRange("today",undefined,undefined,now)))throw Error("MUSE_LOCAL_ACTIVE_TODAY_JOB_REQUIRED");
   if(!["DISCOVERY","DOWNLOAD"].includes(stage)&&cp.quality_pipeline_version!==3)throw Error("MUSE_LOCAL_V3_REQUIRED");
   if(!bbcVideoId(String(job.job_key)))throw Error("MUSE_VIDEO_ID_INVALID");
   return cp;
