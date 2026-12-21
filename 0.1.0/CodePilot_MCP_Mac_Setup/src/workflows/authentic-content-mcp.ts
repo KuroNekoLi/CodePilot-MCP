@@ -3,7 +3,7 @@ import type { McpServer } from "@modelcontextprotocol/server";
 import { remoteConfig } from "../coordinator/bbc-client.js";
 import {
   listAuthenticSources, discoverAuthentic, requestAuthentic,
-  claimAuthentic, authenticStatus, runAuthenticStage,
+  claimAuthentic, authenticStatus, runAuthenticStage, readAuthenticSegments,
 } from "./authentic-agent.js";
 
 const requestId = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,159}$/);
@@ -83,6 +83,17 @@ export function registerAuthenticContent(server: McpServer) {
     inputSchema: z.strictObject({ job_id: requestId, fencing_token: z.number().int().positive() }),
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   }, async input => guard(() => authenticStatus(config(), input.job_id, input.fencing_token)));
+
+  server.registerTool("authentic_segments", {
+    title: "Read authentic transcript/aligned segments",
+    description: "Read transcript segments (before ALIGNMENT, overlaps_previous flags) or aligned segments (after ALIGNMENT) for a leased authentic job. Use to review ASR text, choose segment_indices, and prepare translations. Claim first with authentic_claim; paginate offset/limit.",
+    inputSchema: z.strictObject({
+      job_id: requestId, fencing_token: z.number().int().positive(),
+      offset: z.number().int().min(0).max(20000).default(0),
+      limit: z.number().int().min(1).max(1000).default(200),
+    }),
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  }, async input => guard(() => readAuthenticSegments(config(), input)));
 
   server.registerTool("authentic_stage_run", {
     title: "Run one authentic pipeline stage",

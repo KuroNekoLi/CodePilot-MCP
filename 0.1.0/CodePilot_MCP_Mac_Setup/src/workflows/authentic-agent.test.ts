@@ -1,11 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync, mkdirSync } from "node:fs";
+import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createCoordinatorServer } from "../coordinator/server.js";
 import { DEFAULT_AUTHENTIC_SOURCES, authenticRegistry, authenticAgentUsable } from "../coordinator/content-source.js";
-import { listAuthenticSources, runAuthenticStage } from "./authentic-agent.js";
+import { listAuthenticSources, runAuthenticStage, claimAuthentic, readAuthenticSegments } from "./authentic-agent.js";
+import { uploadArtifactRemote, checkpointRemote } from "../coordinator/bbc-client.js";
 
 const fixtureSource = {
   sourceId: "fixture-rss", name: "Fixture RSS", adapter: "rss", enabled: true,
@@ -104,6 +106,31 @@ test("agent flow: source list filter, rights rejection, request, discovery and s
       review: { approved: true, reviewer: "agent", notes: "VOA-produced episode; no AP/Reuters/music segments; attribution recorded." },
     });
     assert.equal(reviewed.stage, "SOURCE_VALIDATION");
+
+    // Segment visibility: register a transcript artifact with a seam overlap
+    // and read it back through authentic_segments under a fresh lease.
+    const claimed = await claimAuthentic(remote, { request_id: "claim-segments", job_key: jobKey, expected_stage: "MEDIA_ACQUISITION" }) as any;
+    const fence = claimed.job.fencing_token;
+    const transcriptBody = Buffer.from(JSON.stringify({
+      schema: "bbc-full-asr-summary-v3", media_sha256: "a".repeat(64), duration_ms: 300000,
+      decoded_coverage: "full", windows: [{ sha256: "c".repeat(64) }],
+      segments: [
+        { start_ms: 115000, end_ms: 119500, text: "The ocean is warming faster than before" },
+        { start_ms: 118000, end_ms: 121000, text: "ocean is warming faster than before" },
+      ],
+    }));
+    const transcriptSha = createHash("sha256").update(transcriptBody).digest("hex");
+    mkdirSync(join(dir, "worker-cache"), { recursive: true });
+    const transcriptPath = join(dir, "worker-cache", "transcript.json");
+    writeFileSync(transcriptPath, transcriptBody);
+    await uploadArtifactRemote(remote, { jobId: created.body.job.job_id, fencingToken: fence, filePath: transcriptPath, artifactType: "transcript", expectedSha256: transcriptSha });
+    await checkpointRemote(remote, created.body.job.job_id, fence,
+      { stage: "MEDIA_ACQUISITION", status: "RUNNING", patch: { transcript_sha256: transcriptSha } });
+    const visible = await readAuthenticSegments(remote, { job_id: created.body.job.job_id, fencing_token: fence });
+    assert.equal(visible.kind, "transcript");
+    assert.equal(visible.total, 2);
+    assert.equal(visible.segments[1]!.overlaps_previous, true);
+    assert.match(String(visible.segments[0]!.text), /ocean is warming/);
   } finally {
     if (previousRoot === undefined) delete process.env.BBC_WORKFLOW_ARTIFACT_DIRECTORY;
     else process.env.BBC_WORKFLOW_ARTIFACT_DIRECTORY = previousRoot;

@@ -66,24 +66,30 @@ export function executionRecovery(code:string){
     return {next_action:"RECONCILE_BEFORE_RETRY",retry_budget:2,automatic_full_asr:false,guidance:"Read central checkpoint, lease and original request/publication status first. If still incomplete and eligible, use bounded backoff and a fresh claim/request only as appropriate; never repeat a completed publication."};
   if(code.startsWith("MUSE_SEMANTIC_REVIEW_INCOMPLETE_")||code.startsWith("MUSE_SEMANTIC_REVIEW_DEPENDENCY_MISMATCH_")||code==="MUSE_SEMANTIC_REVIEW_BLOCKED")
     return {next_action:"REFRESH_REVIEW_TEMPLATE",retry_budget:2,automatic_full_asr:false,guidance:"Refresh the exact current candidate template, review the actual rows and repair the submission without inventing acceptance. Hold if material issues remain."};
+  if(code==="CONTENT_ASR_OVERLAP_REVIEW_REQUIRED")
+    return {next_action:"INSPECT_SEGMENTS_AND_SELECT",retry_budget:2,automatic_full_asr:false,guidance:"ASR seam overlap could not be auto-resolved. Read segments with authentic_segments, then rerun ALIGNMENT with segment_indices (and omission_reason) selecting a non-overlapping set."};
+  if(code==="CONTENT_JOB_NOT_CLAIMABLE_SLOT_OR_LEASE")
+    return {next_action:"RELEASE_OR_CHANGE_SLOT",retry_budget:2,automatic_full_asr:false,guidance:"Job not claimable: the agent_slot lease may be held by another job, or expected_stage mismatches. Release the other lease or use a different agent_slot, then retry."};
+  if(code.startsWith("CONTENT_")||code.startsWith("ORIGINAL_"))
+    return {next_action:"FIX_INPUT_AND_RETRY_STAGE",retry_budget:2,automatic_full_asr:false,guidance:"Content pipeline stage failed with the exposed error_code; fix the named input/review/selection and rerun the same stage with a fresh request_id. Do not bypass the gate."};
   if(code==="MUSE_COORDINATOR_UPGRADE_REQUIRED")
     return {next_action:"CHECK_APPROVED_RUNTIME",retry_budget:0,automatic_full_asr:false,guidance:"Check actual service compatibility and use the approved update path; do not retry writes until compatible."};
   return {next_action:"HOLD_AND_RECONCILE",retry_budget:0,automatic_full_asr:false,guidance:"Unknown or non-transient failure: preserve evidence and reconcile state before further writes."};
 }
-type Run={fingerprint:string;state:"RUNNING"|"FINISHED"|"FAILED";result?:unknown;error_code?:string;finishedAt?:number};
+type Run={fingerprint:string;state:"RUNNING"|"FINISHED"|"FAILED";result?:unknown;error_code?:string;finishedAt?:number;meta?:Record<string,unknown>};
 export class ExecutionRegistry{
   private runs=new Map<string,Run>();
   private busy=new Set<string>();
-  start(key:string,scope:string,input:unknown,task:()=>Promise<unknown>){
+  start(key:string,scope:string,input:unknown,task:()=>Promise<unknown>,meta?:Record<string,unknown>){
     const fingerprint=createHash("sha256").update(JSON.stringify(input)).digest("hex");
     for(const [k,r] of this.runs)if(r.finishedAt!==undefined&&Date.now()-r.finishedAt>15*60_000)this.runs.delete(k);
     const old=this.runs.get(key);
     if(old){if(old.fingerprint!==fingerprint)throw Error("MUSE_EXECUTION_REQUEST_CONFLICT");return this.view(old);}
     if(this.runs.size>=64||this.busy.has(scope)||this.busy.size>=2)throw Error("MUSE_EXECUTION_BUSY");
-    const run:Run={fingerprint,state:"RUNNING"};this.runs.set(key,run);this.busy.add(scope);
-    void Promise.resolve().then(task).then(result=>{const data=obj(result);run.result=Buffer.byteLength(JSON.stringify(result)??"null")<=256*1024?result:{status:data.status??null,artifact_sha256:data.artifact_sha256??null,result_truncated:true,reason:"READ_REGISTERED_ARTIFACT"};run.state="FINISHED";},err=>{run.state="FAILED";const code=err instanceof Error?err.message:"";run.error_code=/^(BBC|MUSE|COORDINATOR|YOUTUBE)_[A-Z0-9_]{1,150}$/.test(code)?code:"MUSE_EXECUTION_FAILED_RECONCILE";}).finally(()=>{run.finishedAt=Date.now();this.busy.delete(scope);});
+    const run:Run={fingerprint,state:"RUNNING",...(meta?{meta}:{})};this.runs.set(key,run);this.busy.add(scope);
+    void Promise.resolve().then(task).then(result=>{const data=obj(result);run.result=Buffer.byteLength(JSON.stringify(result)??"null")<=256*1024?result:{status:data.status??null,artifact_sha256:data.artifact_sha256??null,result_truncated:true,reason:"READ_REGISTERED_ARTIFACT"};run.state="FINISHED";},err=>{run.state="FAILED";const code=err instanceof Error?err.message:"";run.error_code=/^(BBC|MUSE|COORDINATOR|YOUTUBE|CONTENT|ORIGINAL|AUTHENTIC|TITLE)_[A-Z0-9_]{1,150}$/.test(code)?code:"MUSE_EXECUTION_FAILED_RECONCILE";}).finally(()=>{run.finishedAt=Date.now();this.busy.delete(scope);});
     return this.view(run);
   }
   status(key:string){const run=this.runs.get(key);if(!run)throw Error("MUSE_EXECUTION_NOT_FOUND_RECONCILE");return this.view(run);}
-  private view(r:Run){return {state:r.state,...(r.result!==undefined?{result:r.result}:{}),...(r.error_code?{error_code:r.error_code,recovery:executionRecovery(r.error_code)}:{})};}
+  private view(r:Run){return {state:r.state,...(r.meta??{}),...(r.result!==undefined?{result:r.result}:{}),...(r.error_code?{error_code:r.error_code,recovery:executionRecovery(r.error_code)}:{})};}
 }
