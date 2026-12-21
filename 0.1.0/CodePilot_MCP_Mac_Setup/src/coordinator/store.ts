@@ -825,7 +825,13 @@ export function claimNextJob(db: Database.Database, workerId: string, workflowId
     if(usesPool&&!poolSlotAvailable(active,agentSlot))return null;
     const saturated=usesPool?saturatedPoolStages(active):[];
     const stageFilter=saturated.length?` AND stage NOT IN (${saturated.map(()=>"?").join(",")})`:"";
-    const contentStageFilter=isContentWorkflow(workflowId)?" AND stage NOT IN ('PUBLICATION','FINAL_VERIFICATION')":"";
+    // Authentic PUBLICATION is claimable only by exact job_key: the agent lease
+    // is required by the server-owned authentic-publication/prepare endpoint,
+    // which re-checks rights, manifest and native evidence before publishing.
+    // Generic (untargeted) claims and original-content PUBLICATION stay blocked;
+    // FINAL_VERIFICATION is completed server-side after readback.
+    const authenticPublicationClaim=workflowId==="authentic-content-v1"&&(!!jobKey||!!recovery);
+    const contentStageFilter=isContentWorkflow(workflowId)?(authenticPublicationClaim?" AND stage<>'FINAL_VERIFICATION'":" AND stage NOT IN ('PUBLICATION','FINAL_VERIFICATION')"):"";
     const paidAdmissionFilter=workflowId==="original-content-v1"&&!recovery?
       " AND (stage<>'AUDIO_GENERATION' OR EXISTS (SELECT 1 FROM coordinator_original_generation g LEFT JOIN coordinator_original_budget_ledger b USING(job_id) WHERE g.job_id=coordinator_jobs.job_id AND (g.state='COMPLETED' OR b.capture_json IS NOT NULL))"+(originalBudgetStatus(db,now).canGenerate?" OR NOT EXISTS (SELECT 1 FROM coordinator_original_generation g WHERE g.job_id=coordinator_jobs.job_id)":"")+")":"";
     const batchState=isBbcWorkflow?fixedStatement(db,"SELECT phase FROM coordinator_bbc_batch_state WHERE id=1").get() as {phase:string}:undefined;
@@ -855,7 +861,7 @@ export function claimNextJob(db: Database.Database, workerId: string, workflowId
         if(generation?.state==="STARTED"&&!generation.capture_json&&!recovery)return false;
         if(!generation&&!originalBudgetStatus(db,now).canGenerate)return false;
       }
-      if(isContentWorkflow(workflowId)&&["PUBLICATION","FINAL_VERIFICATION"].includes(String(row.stage)))return false;
+      if(isContentWorkflow(workflowId)&&["PUBLICATION","FINAL_VERIFICATION"].includes(String(row.stage))&&!(authenticPublicationClaim&&row.stage==="PUBLICATION"))return false;
       if(allowedStages&&!allowedStages.includes(String(row.stage)))return false;
       const checkpoint=JSON.parse(String(row.checkpoint_json)) as Record<string,unknown>;
       if(v3Only&&checkpoint.quality_pipeline_version!==3)return false;
@@ -894,6 +900,29 @@ export function claimNextJob(db: Database.Database, workerId: string, workflowId
     return usesPool?{...claimed,agent_slot:agentSlot}:claimed;
   });
   return tx.immediate();
+}
+
+/** Diagnose why a targeted claim returned null, so agents do not guess.
+ * Returns a stable reason code; never grants anything by itself. */
+export function claimFailureReason(db:Database.Database,workerId:string,workflowId:string,jobKey?:string,allowedStages?:readonly string[],agentSlot=1,now=Date.now()):string{
+  const worker=db.prepare("SELECT capabilities_json FROM coordinator_workers WHERE worker_id=? AND revoked_at_ms IS NULL").get(workerId) as {capabilities_json:string}|undefined;
+  if(!worker)return "COORDINATOR_WORKER_NOT_FOUND_OR_REVOKED";
+  const capabilities=JSON.parse(worker.capabilities_json) as string[];
+  if(!workerCanAccessWorkflow(db,capabilities,workflowId))return "COORDINATOR_WORKFLOW_FORBIDDEN";
+  if(pooledWorkflow(workflowId)&&!poolSlotAvailable(getBbcWorkerPool(db,workerId,now).active,agentSlot))return "COORDINATOR_AGENT_SLOT_OCCUPIED";
+  if(!jobKey)return "COORDINATOR_NO_CLAIMABLE_JOB";
+  const row=db.prepare("SELECT stage,status,lease_owner,lease_until_ms,available_at_ms,required_capabilities_json FROM coordinator_jobs WHERE workflow_id=? AND job_key=?").get(workflowId,jobKey) as {stage:string;status:string;lease_owner:string|null;lease_until_ms:number|null;available_at_ms:number;required_capabilities_json:string}|undefined;
+  if(!row)return "COORDINATOR_JOB_NOT_FOUND";
+  if(allowedStages&&!allowedStages.includes(row.stage))return "COORDINATOR_STAGE_MISMATCH:"+row.stage;
+  if(isContentWorkflow(workflowId)&&(row.stage==="FINAL_VERIFICATION"||(row.stage==="PUBLICATION"&&workflowId!=="authentic-content-v1")))return "CONTENT_PUBLICATION_NOT_CLAIMABLE:"+row.stage;
+  if(row.lease_owner&&row.lease_until_ms!==null&&row.lease_until_ms>now)return "COORDINATOR_LEASE_HELD";
+  if(!["PENDING","RETRYABLE"].includes(row.status))return "COORDINATOR_STATUS_NOT_CLAIMABLE:"+row.status;
+  if(row.available_at_ms>now)return "COORDINATOR_JOB_NOT_YET_AVAILABLE";
+  const required=JSON.parse(row.required_capabilities_json) as string[];
+  const authenticAgent=workflowId==="authentic-content-v1"&&hasBbcWorkflowAccess(capabilities);
+  if(!authenticAgent&&workflowId!==BBC_WORKFLOW_ID&&!required.every(c=>capabilities.includes(c)))
+    return "COORDINATOR_CAPABILITY_MISSING:"+required.filter(c=>!capabilities.includes(c)).join(",");
+  return "COORDINATOR_NO_CLAIMABLE_JOB";
 }
 
 export function renewLease(db: Database.Database, jobId: string, lease: Lease, leaseMs?: number, now = Date.now()) {

@@ -108,8 +108,8 @@ export async function runAuthenticStage(config: RemoteConfig, input: {
   if (input.job_id && input.fencing_token) {
     job = (await getRemoteJob(config, input.job_id, input.fencing_token)).job as Record<string, unknown>;
   } else {
-    const claimed = await claimAuthentic(config, input) as { job: Record<string, unknown> | null };
-    if (!claimed.job) throw Error("CONTENT_JOB_NOT_CLAIMABLE_SLOT_OR_LEASE"); // slot lease occupied, stage mismatch, or job not yet claimable: release the other lease, use another agent_slot, or check expected_stage
+    const claimed = await claimAuthentic(config, input) as { job: Record<string, unknown> | null; reason?: string };
+    if (!claimed.job) throw Error("CONTENT_JOB_NOT_CLAIMABLE:" + (claimed.reason ?? "COORDINATOR_NO_CLAIMABLE_JOB"));
     job = claimed.job;
   }
   const checkpoint = job.checkpoint as Record<string, unknown>;

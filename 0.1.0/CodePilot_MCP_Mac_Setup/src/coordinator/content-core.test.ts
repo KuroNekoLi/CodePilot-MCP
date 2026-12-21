@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { contentIdentity, contentWorkflowDefinition, validateSourceRegistry, assertSourceAdmission, contentPublicationCandidate } from "./content-core.js";
 import { BBC_COORDINATOR_WORKFLOW } from "./bbc-client.js";
-import { openCoordinatorDatabase, registerWorkflow, createJobs, issueWorker, claimNextJob, getBbcWorkerPool, reportCheckpoint, releaseLease, assertBbcAgentSlot, getJob, preparePublication } from "./store.js";
+import { openCoordinatorDatabase, registerWorkflow, createJobs, issueWorker, claimNextJob, claimFailureReason, getBbcWorkerPool, reportCheckpoint, releaseLease, assertBbcAgentSlot, getJob, preparePublication } from "./store.js";
 import { createCoordinatorServer } from "./server.js";
 import { claimPublication,inspectPrivateContentPublication,revalidatePrivateContentCanary } from "./store.js";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -156,4 +156,46 @@ test("unified private publication HTTP endpoint defaults to disabled and rejects
    assert.equal((await req({"x-coordinator-admin-token":admin})).status,409);
   }
  }finally{await new Promise<void>(r=>server.close(()=>r()));rmSync(dir,{recursive:true,force:true});}
+});
+
+test("authentic PUBLICATION is claimable by exact job_key for bbc.pipeline agent; generic/original/unauthorized stay blocked with reason",()=>{
+  const dir=mkdtempSync(join(tmpdir(),"content-pub-claim-")),db=openCoordinatorDatabase(join(dir,"db.sqlite"));
+  const now=1_800_000_000_000;
+  try{
+    registerWorkflow(db,BBC_COORDINATOR_WORKFLOW,now);
+    registerWorkflow(db,contentWorkflowDefinition("authentic-content-v1"),now);
+    registerWorkflow(db,contentWorkflowDefinition("original-content-v1"),now);
+    // Production muse worker shape: only bbc.pipeline, no content.publish.
+    issueWorker(db,{worker_id:"muse",device_id:"d",runtime_id:"r",session_id:"s",instance_id:"i",platform:"win32",capabilities:["bbc.pipeline"]},now);
+    issueWorker(db,{worker_id:"stranger",device_id:"d2",runtime_id:"r",session_id:"s",instance_id:"i2",platform:"win32",capabilities:["content.discover"]},now);
+    const episode={schemaVersion:1,sourceId:"voa-learning-science-rss",productionType:"authentic",acquisitionType:"rss",externalId:"episode-pub",languageLevel:"B1",revision:"v1",access:raw.access};
+    const a=contentIdentity(episode);
+    const job=createJobs(db,"authentic-content-v1",[{job_key:a.jobKey,title:"Science episode",checkpoint:{content_identity:episode}}],now).jobs[0]!;
+    // Synthetic advance to PUBLICATION (quality gates are covered elsewhere).
+    db.prepare("UPDATE coordinator_jobs SET stage='PUBLICATION',status='PENDING',required_capabilities_json=? WHERE job_id=?")
+      .run(JSON.stringify(["artifact.read","artifact.write","content.publish"]),job.job_id);
+    // Generic untargeted claim must not pick up PUBLICATION.
+    assert.equal(claimNextJob(db,"muse","authentic-content-v1",30000,now,undefined,1),null);
+    // Unauthorized worker is forbidden outright.
+    assert.throws(()=>claimNextJob(db,"stranger","authentic-content-v1",30000,now,a.jobKey,1),/COORDINATOR_WORKFLOW_FORBIDDEN/);
+    assert.equal(claimFailureReason(db,"stranger","authentic-content-v1",a.jobKey,["PUBLICATION"],1,now),"COORDINATOR_WORKFLOW_FORBIDDEN");
+    // Stage mismatch reports a reason instead of bare null.
+    assert.equal(claimNextJob(db,"muse","authentic-content-v1",30000,now,a.jobKey,1,undefined,undefined,false,["ALIGNMENT"]),null);
+    assert.equal(claimFailureReason(db,"muse","authentic-content-v1",a.jobKey,["ALIGNMENT"],1,now),"COORDINATOR_STAGE_MISMATCH:PUBLICATION");
+    // Targeted claim succeeds for the bbc.pipeline agent (publish itself stays server-owned).
+    const claimed=claimNextJob(db,"muse","authentic-content-v1",30000,now,a.jobKey,1,undefined,undefined,false,["PUBLICATION"])!;
+    assert.equal(claimed.job_id,job.job_id);assert.equal(claimed.stage,"PUBLICATION");
+    releaseLease(db,job.job_id,{worker_id:"muse",fencing_token:claimed.fencing_token},now+1);
+    // FINAL_VERIFICATION remains server-completed, not agent-claimable.
+    db.prepare("UPDATE coordinator_jobs SET stage='FINAL_VERIFICATION',status='PENDING' WHERE job_id=?").run(job.job_id);
+    assert.equal(claimNextJob(db,"muse","authentic-content-v1",30000,now+2,a.jobKey,1),null);
+    assert.equal(claimFailureReason(db,"muse","authentic-content-v1",a.jobKey,undefined,1,now+2),"CONTENT_PUBLICATION_NOT_CLAIMABLE:FINAL_VERIFICATION");
+    // Original-content PUBLICATION keeps its production-worker-only path.
+    const orig=contentIdentity(raw);
+    const ojob=createJobs(db,"original-content-v1",[{job_key:orig.jobKey,title:"Original",checkpoint:{content_identity:raw}}],now).jobs[0]!;
+    db.prepare("UPDATE coordinator_jobs SET stage='PUBLICATION',status='PENDING' WHERE job_id=?").run(ojob.job_id);
+    issueWorker(db,{worker_id:"origw",device_id:"d3",runtime_id:"r",session_id:"s",instance_id:"i3",platform:"linux",capabilities:["workflow.original-content-v1","content.publish","artifact.read","artifact.write"]},now);
+    assert.equal(claimNextJob(db,"origw","original-content-v1",30000,now,orig.jobKey,1),null);
+    assert.equal(claimFailureReason(db,"origw","original-content-v1",orig.jobKey,undefined,1,now),"CONTENT_PUBLICATION_NOT_CLAIMABLE:PUBLICATION");
+  }finally{db.close();rmSync(dir,{recursive:true,force:true});}
 });
