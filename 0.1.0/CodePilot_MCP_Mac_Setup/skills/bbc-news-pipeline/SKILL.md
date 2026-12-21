@@ -28,9 +28,13 @@ bbc_news_pipeline / yt_* gateway tools); agent-authored original material
 gateway); Gemini original lessons (original_content_request/status here,
 yt_gemini_original_request/status on the gateway); autonomous scheduled
 YouTube (autonomous_schedule_* here, yt_schedule_status read-only on the
-gateway). RSS/direct-media authentic sources are catalogued but NOT enabled
-for agent publish. On the gateway, call yt_source_list to see configured
-sources, admission and agent_usable flags before claiming.
+gateway); authentic non-YouTube sources (VOA Learning English zones, NOAA
+Ocean Podcast; catalog-only NASA/LibriVox/Federal Reserve/LOC) via
+authentic_source_list/discover/request/stage_run/claim/status here and
+authentic_stage_start/status on the Muse gateway — see MUSE.md "Authentic
+sources" for the natural-language mapping, per-episode source screening and
+stage inputs. On the gateway, call yt_source_list to see configured sources,
+admission and agent_usable flags before claiming.
 
 For V3 transcription, prefer publisher-plan, publisher-sample and publisher-accept
 when the exact source is AVAILABLE / PROVIDED_EN. Review all source cues and samples;

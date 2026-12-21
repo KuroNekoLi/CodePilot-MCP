@@ -11,8 +11,10 @@ RUN npm ci --ignore-scripts
 COPY tsconfig.json tsconfig.muse.json ./
 COPY src/muse/gateway.ts src/muse/main.ts src/muse/transfer.ts src/muse/execution.ts src/muse/completion.ts src/muse/local-runtime.ts ./src/muse/
 COPY src/error-attribution.ts ./src/
-COPY src/coordinator/bbc-retention.ts src/coordinator/bbc-client.ts src/coordinator/job-key.ts src/coordinator/worker-pool.ts ./src/coordinator/
-COPY src/workflows/bbc-quality-v3.ts src/workflows/bbc-quality.ts src/workflows/bbc-transcript-correction.ts ./src/workflows/
+COPY src/coordinator/bbc-retention.ts src/coordinator/bbc-client.ts src/coordinator/job-key.ts src/coordinator/worker-pool.ts src/coordinator/content-core.ts src/coordinator/content-source.ts src/coordinator/original-content-contract.ts ./src/coordinator/
+COPY src/publisher/content-identity.ts src/publisher/content-candidate.ts src/publisher/contract.ts ./src/publisher/
+COPY src/storage.ts ./src/
+COPY src/workflows/bbc-quality-v3.ts src/workflows/bbc-quality.ts src/workflows/bbc-transcript-correction.ts src/workflows/authentic-agent.ts src/workflows/authentic-content.ts src/workflows/common-content.ts src/workflows/bbc-firebase-sync.ts src/workflows/bbc-publication-limits.ts src/workflows/original-forced-alignment.ts ./src/workflows/
 COPY scripts/muse-build-metadata.mjs ./scripts/
 ARG VCS_REF=unknown
 RUN ./node_modules/.bin/tsc -p tsconfig.muse.json && node scripts/muse-build-metadata.mjs --revision "$VCS_REF" && npm prune --omit=dev --ignore-scripts
@@ -28,6 +30,7 @@ COPY --from=whisper-build /whisper/build/bin/whisper-cli /usr/local/bin/whisper-
 ENV YT_DLP_PATH=/opt/yt-dlp/bin/yt-dlp
 ENV BBC_WHISPER_PATH=/usr/local/bin/whisper-cli
 COPY scripts/bbc-quality-v3.py ./scripts/
+COPY skills/authentic-content/source_adapter.py ./skills/authentic-content/
 COPY package.json ./
 COPY skills/bbc-news-pipeline/SKILL.md skills/bbc-news-pipeline/MUSE.md ./skills/bbc-news-pipeline/
 COPY skills/youtube-download/SKILL.md ./skills/youtube-download/

@@ -705,9 +705,9 @@ test("original material: gateway create, source list, artifact register, classif
     const tool=async(name:string,args:unknown={})=>(await rpc("tools/call",{name,arguments:args})).body.result;
     const value=async(name:string,args:unknown={})=>{const r=await tool(name,args);assert.equal(r.isError??false,false,JSON.stringify(r));return r.structuredContent;};
     const tools=(await rpc("tools/list",{})).body.result.tools.map((t:any)=>t.name);
-    for(const name of ["yt_original_create","yt_original_claim","yt_source_list","yt_schedule_status","yt_gemini_original_request","yt_gemini_original_status"])assert.ok(tools.includes(name),name);
+    for(const name of ["yt_original_create","yt_original_claim","yt_source_list","yt_schedule_status","yt_gemini_original_request","yt_gemini_original_status","authentic_source_list","authentic_claim","authentic_status"])assert.ok(tools.includes(name),name);
     const sources=await value("yt_source_list");
-    assert.ok(sources.sources.length>=16);assert.ok(sources.sources.some((s:any)=>s.sourceId==="voa-rss-1689"&&s.agent_usable===false));
+    assert.ok(sources.sources.length>=16);assert.ok(sources.sources.some((s:any)=>s.sourceId==="voa-rss-1689"&&s.agent_usable===true&&s.authentic_sources?.some((a:any)=>a.agent_usable)));
     assert.ok(Array.isArray((await value("yt_schedule_status")).schedules??[]));
     const script=Buffer.from(JSON.stringify({segments:[{en:"Hello from an original lesson.",zh:"原創教材你好。"},{en:"Let us practice together.",zh:"一起練習。"}]}));
     const media=Buffer.from("fixture-media-bytes");
