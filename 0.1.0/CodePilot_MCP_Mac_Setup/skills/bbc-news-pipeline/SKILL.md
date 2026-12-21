@@ -6,7 +6,12 @@ description: Run or resume the multi-source YouTube to ELP workflow. Trigger on 
 
 ## Phase 7.6 unified source and quality policy
 For YouTube 教材同步, use the existing bbc_news_pipeline action=run with all enabled
-channels. The initial registry is BBC News, Bloomberg Television, WSJ and CNN.
+channels. The four legacy production channels (BBC News, Bloomberg Television, WSJ, CNN)
+are enabled by default; additional catalogued channels are managed at the **channel level**
+via `/api/v1/admin/youtube-admission` (no mandatory per-video authorization evidence and no
+repetitive per-video manual review). Once a channel is confirmed to have usage rights, its
+eligible videos enter the formal learning-material pipeline directly while preserving quality
+acceptance, deduplication, daily quota, Worker safety/source-probe checks, and auto-publish.
 Use the Coordinator discovery_policy.retention_days (default 3, configurable 1..30),
 never a worker-local fixed window. Seven days is an administrator configuration
 change; do not silently alter the policy or delete existing materials. A missing policy

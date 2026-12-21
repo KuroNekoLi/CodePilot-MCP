@@ -585,7 +585,7 @@ export function createScheduledJob(db: Database.Database, work: SchedulerJob, it
 }
 const BBC_DISCOVERY_SWEEP_LEASE_MS=5*60_000;
 
-export function createJobs(db: Database.Database, workflowId: string, items: Array<{job_key:string;title:string;stage?:string;priority?:number;max_attempts?:number;checkpoint?:Record<string,unknown>}>, now = Date.now(), discoverySweep?:BbcDiscoverySweep,requireSweepForNewDuringDrain=false,dateRange?:YoutubeDateRange,requestWorkerId?:string,contentSources?:ReadonlyMap<string,AuthenticSource>):CreateJobsResult {
+export function createJobs(db: Database.Database, workflowId: string, items: Array<{job_key:string;title:string;stage?:string;priority?:number;max_attempts?:number;checkpoint?:Record<string,unknown>}>, now = Date.now(), discoverySweep?:BbcDiscoverySweep,requireSweepForNewDuringDrain=false,dateRange?:YoutubeDateRange,requestWorkerId?:string,contentSources?:ReadonlyMap<string,AuthenticSource>,trustedChannelAdmission=false):CreateJobsResult {
   if(dateRange){if(workflowId!==BBC_WORKFLOW_ID||!discoverySweep||!requireSweepForNewDuringDrain)throw Error("COORDINATOR_DATE_RANGE_INVALID");youtubeDateBounds(dateRange,now);}
   const eligible=(checkpoint:Record<string,unknown>|undefined,jobKey:string)=>{
     const channel=productionYoutubeChannels(db,now).find(c=>c.id===checkpoint?.source_channel_id);
@@ -661,8 +661,9 @@ export function createJobs(db: Database.Database, workflowId: string, items: Arr
       const stageDefinition = definition.stages.find(x=>x.id===stage)!;
       const jobId = randomUUID();
       const extended=workflowId===BBC_WORKFLOW_ID&&item.checkpoint?.source_channel_id!==undefined&&!YOUTUBE_CHANNELS.some(c=>c.id===item.checkpoint?.source_channel_id);
-      if(extended&&(!requireSweepForNewDuringDrain||!discoverySweep||!videoId||stage!=="DISCOVERY"||!reserveYoutubeAdmission(db,jobId,videoId,item.checkpoint?.source_channel_id,now)))continue;
-      const initialCheckpoint=extended?{source_url:"https://www.youtube.com/watch?v="+videoId,source_channel_id:item.checkpoint!.source_channel_id,source_channel_name:productionYoutubeChannels(db,now).find(c=>c.id===item.checkpoint!.source_channel_id)?.name,published_at:item.checkpoint!.published_at,published_at_precision:"estimated",live_status:item.checkpoint!.live_status}:item.checkpoint;
+      if(extended&&(!(trustedChannelAdmission||(requireSweepForNewDuringDrain&&discoverySweep))||!videoId||stage!=="DISCOVERY"||!reserveYoutubeAdmission(db,jobId,videoId,item.checkpoint?.source_channel_id,now)))continue;
+      const autonomousMetadata=trustedChannelAdmission?Object.fromEntries(["autonomous_schedule_id","autonomous_run_id","auto_publish_requested","discovery_mode","admitted_by"].filter(k=>item.checkpoint?.[k]!==undefined).map(k=>[k,item.checkpoint![k]])):{};
+      const initialCheckpoint=extended?{source_url:"https://www.youtube.com/watch?v="+videoId,source_channel_id:item.checkpoint!.source_channel_id,source_channel_name:productionYoutubeChannels(db,now).find(c=>c.id===item.checkpoint!.source_channel_id)?.name,published_at:item.checkpoint!.published_at,published_at_precision:"estimated",live_status:item.checkpoint!.live_status,...autonomousMetadata}:item.checkpoint;
       const result = insert.run(jobId,workflowId,jobKey,item.title,stage,item.priority??0,item.max_attempts??4,
         JSON.stringify(stageDefinition.required_capabilities),now,JSON.stringify({...initialCheckpoint,...(dateRange?{requested_date_range:dateRange}:{})}),now,now);
       const row = db.prepare("SELECT * FROM coordinator_jobs WHERE workflow_id=? AND job_key=?").get(workflowId,jobKey) as Record<string,unknown>;
@@ -1746,7 +1747,7 @@ function claimCoordinatorPublication(db:Database.Database,owner:string,now:numbe
       : (root ? " AND NOT EXISTS (SELECT 1 FROM scheduler_run_jobs WHERE job_id=coordinator_publications.job_id)" : "") +
         " AND (? IS NULL OR (json_extract(target_json,'$.material_id')=? AND NOT EXISTS (SELECT 1 FROM coordinator_publications prior WHERE prior.state='COMPLETED' AND json_extract(prior.target_json,'$.material_id')=?)))" +
         unifiedFilter +
-        " AND NOT EXISTS (SELECT 1 FROM coordinator_youtube_daily_admission a WHERE a.job_id=coordinator_publications.job_id AND NOT EXISTS (SELECT 1 FROM coordinator_youtube_admission g JOIN coordinator_discovery_registry r ON r.id=1 JOIN json_each(r.sources_json) s WHERE g.video_id=a.video_id AND g.channel_id=a.channel_id AND g.source_id=a.source_id AND g.enabled=1 AND g.valid_until_ms>? AND json_extract(s.value,'$.sourceId')=g.source_id AND json_extract(s.value,'$.channelId')=g.channel_id AND json_extract(s.value,'$.enabled')=1))";
+        " AND NOT EXISTS (SELECT 1 FROM coordinator_youtube_daily_admission a WHERE a.job_id=coordinator_publications.job_id AND NOT EXISTS (SELECT 1 FROM coordinator_youtube_channel_admission g JOIN coordinator_discovery_registry r ON r.id=1 JOIN json_each(r.sources_json) s WHERE g.channel_id=a.channel_id AND g.source_id=a.source_id AND g.enabled=1 AND (g.valid_until_ms IS NULL OR g.valid_until_ms>?) AND json_extract(s.value,'$.sourceId')=g.source_id AND json_extract(s.value,'$.channelId')=g.channel_id AND json_extract(s.value,'$.enabled')=1))";
     if (scheduled && root && !db.prepare("SELECT 1 FROM scheduler_effects WHERE publication_id=?").get(scheduled.publicationId)) {
       const run = db.prepare("SELECT run_id FROM scheduler_reservations WHERE publication_id=?")
         .get(scheduled.publicationId) as {run_id:string}|undefined;
@@ -2151,7 +2152,7 @@ export function admitAutonomousRun(
     runId,
     workerId,
     candidates,
-    (targetDb, wfId, items, ts) => createJobs(targetDb, wfId, items, ts),
+    (targetDb, wfId, items, ts) => createJobs(targetDb, wfId, items, ts, undefined, false, undefined, undefined, undefined, true),
     now,
   );
 }

@@ -35,6 +35,7 @@ import {
 import {
   hydrateAutonomousWorkerEnvironment,
   loadAutonomousWorkerConfigFromEnv,
+  resolveAllowedChannels,
   resolveDownloadedM4aPath,
   runAutonomousWorkerCycle,
   runLearningKitPrepare,
@@ -741,4 +742,15 @@ test("runLearningKitPrepare stages extensionless cached SRT blobs and recovers f
   } finally {
     await rm(scratch, { recursive: true, force: true });
   }
+});
+
+test("resolveAllowedChannels retains confirmed extended channels alongside legacy channels", () => {
+  const cnaId = "UC83jt4dlz1Gjl58fzQrrKZg";
+  const resolved = resolveAllowedChannels({
+    allowedChannelIds: [BBC_CHANNEL_ID, cnaId],
+  } as Parameters<typeof resolveAllowedChannels>[0]);
+  assert.deepEqual(resolved.map((c) => c.id), [BBC_CHANNEL_ID, cnaId]);
+  assert.equal(resolved[0]?.name, "BBC News");
+  assert.equal(resolved[1]?.id, cnaId);
+  assert.equal(resolved[1]?.enabled, true);
 });

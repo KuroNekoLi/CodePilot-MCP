@@ -33,4 +33,4 @@
 
 ## 授權證據補充
 
-2026-12-02 的 metadata discovery 在頻道最新 50 則找到 ID `2vyUdJoee8A`（「The contraception conspiracy | BBC News」），逐片 metadata 回報 `license=null`、`availability=public`、duration 1028 秒；當時沒有下載。使用者後續確認既有 `youtube-download` Skill 執行不需要額外權利依據網址，因此 BBC Stage 改為調用該 Skill，而非自行重寫下載器或要求 URL。這不改變該 Skill 自己的限制：僅下載使用者有權下載的媒體，且不得繞過 DRM/存取控制。流程指令提供本次工作流程操作授權，不作為第三方作品權利的法律判定。參考 [YouTube Terms](https://www.youtube.com/t/terms) 與 [YouTube license types](https://support.google.com/youtube/answer/2797468?hl=en)。
+2026-12-02 的 metadata discovery 在頻道最新 50 則找到 ID `2vyUdJoee8A`（「The contraception conspiracy | BBC News」），逐片 metadata 回報 `license=null`、`availability=public`、duration 1028 秒；當時沒有下載。使用者後續確認既有 `youtube-download` Skill 執行不需要額外權利依據網址，並於 2026-12-21 進一步確認改為**頻道層級管理**：移除逐影片授權證據的強制要求與重複的人工授權審查，已確認具備使用權的頻道直接進入正式教材流程（同步保留教材品質驗收、去重、Worker 安全機制及自動發布流程）。詳見 `0.1.0/CodePilot_MCP_Mac_Setup/docs/MULTI_SOURCE_PRODUCTION_ADMISSION_V1.md`。參考 [YouTube Terms](https://www.youtube.com/t/terms) 與 [YouTube license types](https://support.google.com/youtube/answer/2797468?hl=en)。

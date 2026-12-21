@@ -283,16 +283,14 @@ export async function discoverChannelCandidates(
   return candidates;
 }
 
-function resolveAllowedChannels(schedule: DynamicScheduleView): YoutubeChannel[] {
-  const allowed = new Set(schedule.allowedChannelIds);
-  const matched = YOUTUBE_CHANNELS.filter((channel) => channel.enabled && allowed.has(channel.id));
-  if (matched.length > 0) return matched;
-  return schedule.allowedChannelIds.map((id) => ({
+export function resolveAllowedChannels(schedule: DynamicScheduleView): YoutubeChannel[] {
+  const byId = new Map(YOUTUBE_CHANNELS.filter((channel) => channel.enabled).map((channel) => [channel.id, channel]));
+  return schedule.allowedChannelIds.map((id) => byId.get(id) ?? {
     id,
     handle: id,
     name: id,
     enabled: true,
-  }));
+  });
 }
 
 function toRemoteConfig(config: Pick<AutonomousWorkerConfig, "coordinatorUrl" | "workerId" | "workerToken" | "agentSlot">): RemoteConfig {

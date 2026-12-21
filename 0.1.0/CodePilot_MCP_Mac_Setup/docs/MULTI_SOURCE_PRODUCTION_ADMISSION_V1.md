@@ -1,20 +1,29 @@
-# Phase 7C.1 — Multi-source Production Admission
-Date: 2026-12-15 Asia/Taipei. Candidate: feat/unified-content-core-v1.
+# Multi-source Production Admission (Channel-level Policy)
+Updated: 2026-12-21 Asia/Taipei. Supersedes Phase 7C.1 per-video grant policy.
 
 ## Product decision
-Owner explicitly approves all 14 catalogued YouTube channels for ELP discovery and editorial source selection. This is not permission from YouTube or a rights holder to download, transform, store or redistribute media. Do not ask the owner to reconfirm the source preference on each discovery. Keep the existing four-source execution policy unchanged; new channels are discovery-only until a valid video-specific private production grant exists. Review the existing four sources' rights separately before public rollout.
+YouTube source admission is managed at the **channel level**, not per video.
+- Remove the mandatory requirement for per-video authorization evidence (`videoId`, `evidenceUrl`, minimum-length `evidence`, mandatory `validUntil`).
+- Remove repetitive manual authorization review for individual videos from already-confirmed channels.
+- Channels confirmed to have usage rights enter the formal learning-material production pipeline directly (including discovery sweeps, autonomous scheduling, quality gates, and auto-publish flows).
+- Existing four legacy channels (BBC News, Bloomberg Television, WSJ, CNN) remain enabled by default unless explicitly disabled in `coordinator_discovery_registry` or `coordinator_youtube_channel_admission`.
+- Legacy historical tables (`coordinator_youtube_admission`, `coordinator_youtube_admission_audit`) are preserved for audit history if present, but are no longer enforced at runtime and are never silently promoted to channel-level grants.
+
 Official policy references: https://www.youtube.com/t/terms ; https://developers.google.com/youtube/terms/developer-policies .
 
 ## Admission contract
-- SQLite coordinator_youtube_admission, coordinator_youtube_admission_audit, coordinator_youtube_daily_admission. Admin GET/PUT /api/v1/admin/youtube-admission. PUT accepts exact videoId, channelId, expectedRevision, enabled, validUntil, evidenceUrl, evidence and scope=private_audio_subtitle_learning. Only nonlegacy catalogued YouTube sources. Evidence is an administrator's reviewed attestation; system validates shape and binding, not the actual legal validity of a URL or license. Do not invent or auto-approve evidence.
-- Existing four channels retain legacy behavior. Production sweep includes additional enabled sources only when an active, unexpired video-specific grant exists; lists only approved video IDs. Date eligibility uses configured source policy or explicit Taipei date range; unknown dates rejected. Canonical video URL and initial metadata reconstructed centrally, not arbitrary initial quality checkpoints.
-- New extended-source job must enter DISCOVERY through a valid sweep and approved video/channel pair. Admission ledger reservation and job insertion share the same immediate transaction. Default daily quota 2 per new channel; configurable in registry. Count is cumulative across sweeps/workers/connections, by Taipei date; duplicate jobs/retries do not consume more quota. Ledger survives deletion and prevents silently recreating an admitted video.
-- Worker claim/recovery for new sources requires source_admission_protocol=1, including old clients being excluded. DISCOVERY must submit a READY source-probe result matching exact video/channel before advancing. The probe is trusted worker metadata, not a cryptographic attestation. No proof of third-party rights is inferred from a source-probe or caption hint.
-- Lease renewal, active request admission, progress and Publisher admission/readback recheck active grant; revoked/expired/disabled sources cannot continue through these central gates. This does not retroactively delete material or cancel an already-running external request instantaneously.
-- New-source grant authorizes only private audio/subtitle/learning scope. Public platform publication requires separate rights/admission. Existing scheduled Publisher HOLD unchanged.
+- SQLite `coordinator_youtube_channel_admission`, `coordinator_youtube_channel_admission_audit`, `coordinator_youtube_daily_admission`.
+- Admin `GET/PUT /api/v1/admin/youtube-admission` manages **channel-level** grants.
+  - Required `PUT` fields: `channelId`, `expectedRevision`, `enabled`.
+  - Optional fields: `validUntil` (ISO datetime with offset or `null` = no forced expiry), `note`, `evidenceUrl` (validated as HTTPS without credentials/fragment only when provided), `evidence`, `scope` (`"production_learning"` default or `"private_audio_subtitle_learning"`).
+  - Applies uniformly to catalogued YouTube sources in `coordinator_discovery_registry`.
+- `productionYoutubeChannels` includes the four legacy channels (unless disabled) plus every non-legacy enabled YouTube channel with an active channel-level admission (`enabled = 1` and unexpired or no expiry). No `approvedVideoIds` allowlist is required.
+- Any eligible video (non-live, valid `published_at`, matching configured `discovery` mode or explicit Taipei date range, within `dailyQuota`) from a confirmed channel enters `DISCOVERY` directly via either a discovery sweep or trusted `admitAutonomousRun` scheduling.
+- Deduplication and cumulative daily quota remain enforced via `coordinator_youtube_daily_admission` inside the job-creation immediate transaction (`video_id UNIQUE`, survives job deletion, Taipei day boundary).
+- Worker safety checks remain enforced: canonical `source_url` reconstruction, initial metadata sanitization, `source_admission_protocol=1` for new-source claims/recovery, immutable `source_url`, `SOURCE_PROBE_REQUIRED` matching exact video/channel before leaving `DISCOVERY`, lease fencing, and central quality/native/readback verification.
+- Lease renewal, active request admission, checkpoint progression, and Publisher claim/readback recheck active channel-level admission; disabling or revoking a channel stops subsequent processing and publication.
+- Learning-material quality acceptance, deduplication, Worker safety mechanisms, and autonomous auto-publish flows remain intact.
 
-## Verification and limitations
-- Four added automated tests: source identity and initial metadata sanitization, exact source-probe gate and old-client claim rejection; cumulative quota across workers and connections/Taipei midnight; expiration/revocation/stale revision/disable and lease renewal; authenticated admin HTTP approval and discovery sweep negotiation.
-- Test permission records are synthetic localhost fixtures, not valid media licenses. No new real video grants, media downloads, TTS calls or production Firebase writes.
-- Full regression 153/153, image fingerprint 3/3, TypeScript full/coordinator/publisher/test builds and git diff --check pass. First HTTP fixture failed because BBC workflow was not registered; explicitly registered workflow in fixture and reran successfully. CI includes youtube-admission.test.ts.
-- Candidate remains uncommitted and undeployed. Actual rights review, owner-bound real private canary, deployed Worker/Publisher compatibility and live ELP acceptance remain prerequisites for new-source production. Legacy four-source quotas unchanged, other adapters retain separate admission/budget policies. No public redistribution authorization.
+## Verification
+- Automated tests in `src/coordinator/youtube-admission.test.ts` cover: channel-level admission without per-video evidence or expiry; direct admission of multiple eligible videos from a confirmed channel; optional field validation; canonical URL sanitization and source-probe gate; cumulative daily quota and deduplication across sweeps/workers/connections/Taipei midnight; revocation/expiry/registry-disable blocking claims, leases, checkpoints, and publications; autonomous run admission preserving `auto_publish_requested`; legacy channel default enablement and channel-level disable/re-enable; and authenticated HTTP admin and discovery sweep negotiation.
+- `src/workflows/autonomous-youtube-worker.test.ts` covers mixed legacy + extended `allowedChannelIds` resolution so extended channels are not dropped.
