@@ -7,13 +7,13 @@ import { join, resolve } from "node:path";
 import { Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { createFirebaseServiceAccountTokenProvider } from "../coordinator/firebase-service-account.js";
-import { listBbcCategoryTaxonomy, publishBbcArtifacts, publishContentArtifacts, type BbcPublicationJob, type ContentPublicationJob } from "../workflows/bbc-firebase-sync.js";
+import { listBbcCategoryTaxonomy, publishBbcArtifacts, publishContentArtifacts, publishOriginalArtifacts, type BbcPublicationJob, type ContentPublicationJob, type OriginalPublicationJob } from "../workflows/bbc-firebase-sync.js";
 import type { BbcFirebaseTarget } from "./contract.js";
 import { contentIdentity, type ContentIdentity } from "./content-identity.js";
 
 type WorkPackage={
  publication:{publication_id:string;job_id:string;manifest_hash:string;publication_generation:number;execution_attempt:number;state:string;reconciliation_required:boolean};
- job:{job_id:string;job_key:string;video_id?:string;content_identity?:ContentIdentity;original_production?:boolean;title:string;category:string|null;checkpoint:Record<string,unknown>};
+ job:{job_id:string;job_key:string;video_id?:string;source_type?:string;material_id?:string;content_identity?:ContentIdentity;original_production?:boolean;title:string;category:string|null;checkpoint:Record<string,unknown>};
  target:BbcFirebaseTarget&{material_id:string};
  quality_receipt:{receipt_id:string;receipt_sha256:string;payload:Record<string,unknown>};
  artifacts:{media:{sha256:string;size_bytes:number};subtitle:{sha256:string;size_bytes:number};learning_content:{sha256:string;size_bytes:number}};
@@ -74,8 +74,12 @@ async function execute(work:WorkPackage){
   if(unified){
    const n=work.quality_receipt.payload;
    if(!coordinatorUnifiedCanary||job.video_id!==undefined||unified.ref.scope!=="private"||unified.ref.ownerId!==target.uid||unified.ref.materialId!==work.target.material_id||unified.jobKey!==job.job_key||job.checkpoint.content_publication_manifest_sha256!==publication.manifest_hash||contentIdentity(job.checkpoint.content_identity).jobKey!==job.job_key||n.source!=="coordinator-native-dart-v1"||n.status!=="PASSED"||n.media_sha256!==work.artifacts.media.sha256||n.subtitle_sha256!==work.artifacts.subtitle.sha256||n.learning_content_sha256!==work.artifacts.learning_content.sha256)throw Error("CONTENT_PUBLICATION_WORK_PACKAGE_INVALID");
-  }else if((coordinatorUnifiedCanary&&projectionMode!=="enabled")||typeof job.video_id!=="string"||! /^[A-Za-z0-9_-]{6,20}$/.test(job.video_id)||work.target.material_id!=="bbc_"+job.video_id)throw Error("FIREBASE_PUBLISHER_LEGACY_IDENTITY_INVALID");
-  const stem=unified?"content":`[${job.video_id}]`;
+  }
+  const original=!unified&&job.source_type==="original";
+  if(original){
+   if(job.video_id!==undefined||typeof job.material_id!=="string"||!/^orig_[a-f0-9]{16}$/.test(job.material_id)||work.target.material_id!==job.material_id)throw Error("FIREBASE_PUBLISHER_ORIGINAL_IDENTITY_INVALID");
+  }else if(!unified&&((coordinatorUnifiedCanary&&projectionMode!=="enabled")||typeof job.video_id!=="string"||! /^[A-Za-z0-9_-]{6,20}$/.test(job.video_id)||work.target.material_id!=="bbc_"+job.video_id))throw Error("FIREBASE_PUBLISHER_LEGACY_IDENTITY_INVALID");
+  const stem=unified?"content":original?"original":`[${job.video_id}]`;
   const paths={media:join(temp,stem+".m4a"),subtitle:join(temp,stem+".srt"),learning_content:join(temp,stem+".learning.json")};
   await Promise.all([
    downloadArtifact(publication.publication_id,work.artifacts.media.sha256,work.artifacts.media.size_bytes,paths.media),
@@ -87,7 +91,7 @@ async function execute(work:WorkPackage){
    media_hash:work.artifacts.media.sha256,subtitle_hash:work.artifacts.subtitle.sha256,learning_content_hash:work.artifacts.learning_content.sha256,quality_review_status:"PASSED",checkpoint_json:JSON.stringify(job.checkpoint)};
   const context={target,requireCategory:true,requireReadOnlyAtomicCategorySnapshot:true,catalogProtocol,publisherIdentity:{service:"firebase-publisher",publication_id:publication.publication_id,generation:publication.publication_generation},credentialProvider,
    artifactProvider:{root:temp,resolve:async()=>({media_path:paths.media,subtitle_path:paths.subtitle,learning_content_path:paths.learning_content})}};
-  const result=unified?await publishContentArtifacts({...input,content_identity:unified.identity} satisfies ContentPublicationJob,context):await publishBbcArtifacts({...input,video_id:job.video_id!} satisfies BbcPublicationJob,context);
+  const result=unified?await publishContentArtifacts({...input,content_identity:unified.identity} satisfies ContentPublicationJob,context):original?await publishOriginalArtifacts({...input,material_id:job.material_id!,source_key:job.job_key} satisfies OriginalPublicationJob,context):await publishBbcArtifacts({...input,video_id:job.video_id!} satisfies BbcPublicationJob,context);
   if(lost)throw Error("COORDINATOR_PUBLISHER_OWNERSHIP_LOST");
   let projected:ProjectionReceipt|undefined;
   if(catalogScope!=="platform"&&work.job.original_production&&(!unified||!projectContent))throw Error("CONTENT_PROJECTION_REQUIRED");

@@ -28,7 +28,7 @@ export async function runQuality(config:RemoteConfig,a:Input){
     if(!hash.test(sha)||!refs.some(r=>r.sha256===sha&&types.includes(String(r.artifact_type))))throw Error("MUSE_QUALITY_ARTIFACT_NOT_REGISTERED");
     return (await downloadArtifactRemote(config,a.job_id,a.fencing_token,sha)).local_cache_path;
   }
-  const mediaPath=await path(a.media_sha256,["media"]);
+  const mediaPath=await path(a.media_sha256,["media","original_media"]);
   const subtitlePath=await path(a.subtitle_sha256,["bilingual_srt_candidate","bilingual_srt"]);
   const learningPath=await path(a.learning_sha256,["learning_content_candidate","learning_content"]);
   const decisionPath=await path(a.decision_sha256,["muse_publisher_decision","muse_subtitle_decision","muse_asr_review"]),correctionPath=await path(a.correction_sha256,["transcript_correction"]);

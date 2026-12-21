@@ -53,6 +53,7 @@ type AudioPublicationFields = {
   media_hash:string|null;subtitle_hash:string|null;learning_content_hash:string|null;quality_review_status:string|null;checkpoint_json:string;
 };
 export type BbcPublicationJob=AudioPublicationFields&{video_id:string};
+export type OriginalPublicationJob=AudioPublicationFields&{material_id:string;source_key:string};
 export type ContentPublicationJob=AudioPublicationFields&{content_identity:ContentIdentity};
 type AudioPublicationContext<J extends AudioPublicationFields> = {
   target:BbcFirebaseTarget;
@@ -72,6 +73,7 @@ type AudioPublicationContext<J extends AudioPublicationFields> = {
 };
 
 export type BbcPublicationContext=AudioPublicationContext<BbcPublicationJob>;
+export type OriginalPublicationContext=AudioPublicationContext<OriginalPublicationJob>;
 export type ContentPublicationContext=AudioPublicationContext<ContentPublicationJob>;
 
 function config(): Config {
@@ -675,6 +677,15 @@ export async function prepareAudioContentCandidate(job:ContentPublicationJob,roo
 export async function publishBbcArtifacts(job:BbcPublicationJob,context:BbcPublicationContext):Promise<BbcFirebaseSyncResult>{
   const result=await publishAudioArtifactsCore(job,context,{materialId:"bbc_"+job.video_id,sourceKey:job.video_id,legacyVideoId:job.video_id});
   return {video_id:job.video_id,...result};
+}
+/** Original-material publication: same quality/catalog core, orig_ identity,
+ * no YouTube video identity or filename requirement. */
+export async function publishOriginalArtifacts(job:OriginalPublicationJob,context:OriginalPublicationContext):Promise<AudioFirebaseSyncResult>{
+  if(!/^orig_[a-f0-9]{16}$/.test(job.material_id))throw Error("ORIGINAL_MATERIAL_ID_INVALID");
+  const checkpoint=JSON.parse(job.checkpoint_json) as Record<string,unknown>;
+  const original=checkpoint.original&&typeof checkpoint.original==="object"?checkpoint.original as Record<string,unknown>:{};
+  if(checkpoint.source_type!=="original"||original.material_id!==job.material_id)throw Error("ORIGINAL_PUBLICATION_IDENTITY_MISMATCH");
+  return publishAudioArtifactsCore(job,context,{materialId:job.material_id,sourceKey:job.source_key});
 }
 /** Private source-neutral core; not registered with the production dispatcher.
  * Coordinator admission and trusted native receipt are separate release gates. */

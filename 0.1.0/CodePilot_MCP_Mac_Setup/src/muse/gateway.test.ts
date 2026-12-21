@@ -686,3 +686,67 @@ test("runtime identity binds revision metadata to actual compiled bytes and repo
   assert.equal(runtimeCompatibility({muse_today_claim_policy:2},{localRuntime:true}).status,"INCOMPATIBLE");
   assert.equal(runtimeCompatibility({muse_today_claim_policy:2,muse_semantic_claim_policy:1},{localRuntime:true}).status,"COMPATIBLE");
 });
+
+test("original material: gateway create, source list, artifact register, classification skips transcription, reclaim",async()=>{
+  const root=mkdtempSync(join(tmpdir(),"muse-original-")),dbPath=join(root,"state.sqlite3"),artifacts=join(root,"artifacts");
+  const credential=random(),key=random(),now=Date.now(),workerId="muse-original-fixture";
+  const db=openCoordinatorDatabase(dbPath);registerWorkflow(db,BBC_COORDINATOR_WORKFLOW,now);
+  issueWorker(db,{worker_id:workerId,device_id:"muse-vm",runtime_id:"muse",session_id:"session",instance_id:"instance",platform:"win32",capabilities:["bbc.pipeline"]},now,credential);
+  db.close();
+  const taxonomyHash=hash("taxonomy");
+  const publisher=createServer((req,res)=>{if(req.url==="/api/v1/categories"){res.writeHead(200,{"content-type":"application/json"}).end(JSON.stringify({root:"英文學習",categories:["生活與文化"],taxonomy_hash:taxonomyHash,aliases:{}}));return;}res.writeHead(404).end();});
+  const publisherBase=await listen(publisher);
+  const coordinator=createCoordinatorServer({databasePath:dbPath,artifactDirectory:artifacts,adminToken:random(),publisherBaseUrl:publisherBase,publisherToken:"p".repeat(48)});
+  const upstream=await listen(coordinator);
+  const gateway=createMuseGateway({coordinatorBase:upstream,workerId,workerCredential:credential,clientKeySha256:hash(key),allowedHost:host,enableLeaseWrites:true,enablePipelineTools:true,enableExecution:true,enableCompletion:true,localRuntime:true});
+  const base=await listen(gateway);
+  try{
+    const rpc=client(base,key);
+    const tool=async(name:string,args:unknown={})=>(await rpc("tools/call",{name,arguments:args})).body.result;
+    const value=async(name:string,args:unknown={})=>{const r=await tool(name,args);assert.equal(r.isError??false,false,JSON.stringify(r));return r.structuredContent;};
+    const tools=(await rpc("tools/list",{})).body.result.tools.map((t:any)=>t.name);
+    for(const name of ["yt_original_create","yt_original_claim","yt_source_list","yt_schedule_status","yt_gemini_original_request","yt_gemini_original_status"])assert.ok(tools.includes(name),name);
+    const sources=await value("yt_source_list");
+    assert.ok(sources.sources.length>=16);assert.ok(sources.sources.some((s:any)=>s.sourceId==="voa-rss-1689"&&s.agent_usable===false));
+    assert.ok(Array.isArray((await value("yt_schedule_status")).schedules??[]));
+    const script=Buffer.from(JSON.stringify({segments:[{en:"Hello from an original lesson.",zh:"原創教材你好。"},{en:"Let us practice together.",zh:"一起練習。"}]}));
+    const media=Buffer.from("fixture-media-bytes");
+    const scriptSha=createHash("sha256").update(script).digest("hex"),mediaSha=createHash("sha256").update(media).digest("hex");
+    const created=await value("yt_original_create",{request_id:"orig-e2e-1",agent_slot:1,title:"Original fixture lesson",level:"A2",script_sha256:scriptSha,media_sha256:mediaSha,media_size_bytes:media.length,media_duration_ms:8000,rights:{script:"original",voice:"tts",tts_provider:"fixture",voice_license:"authorized_by_owner_for_test"}});
+    const job=created.job;assert.equal(job.stage,"CLASSIFICATION");assert.equal(job.lease_owner,workerId);
+    const access={job_id:job.job_id,agent_slot:1,fencing_token:job.fencing_token};
+    const list=await value("yt_task_list",{limit:20});
+    assert.ok(list.jobs.some((j:any)=>j.job_id===job.job_id&&j.source_type==="original"),JSON.stringify(list));
+    // Seed artifact bytes in coordinator storage, then register through gateway tools.
+    for(const bytes of [script,media]){const sha=createHash("sha256").update(bytes).digest("hex");mkdirSync(join(artifacts,sha.slice(0,2)),{recursive:true});writeFileSync(join(artifacts,sha.slice(0,2),sha),bytes);}
+    const ticket=await value("yt_artifact_transfer",{...access,method:"PUT",sha256:scriptSha,size_bytes:script.length,artifact_type:"original_script"});
+    assert.ok(ticket.url);
+    await value("yt_artifact_register",{...access,sha256:scriptSha,size_bytes:script.length,artifact_type:"original_script"});
+    await value("yt_artifact_register",{...access,sha256:mediaSha,size_bytes:media.length,artifact_type:"original_media",dependency_hash:scriptSha});
+    const listed=await value("yt_artifact_list",access);
+    assert.equal(listed.artifacts.length,2);
+    // Classification completion must skip TRANSCRIPTION for original jobs.
+    let state=await value("yt_completion_start",{...access,request_id:"orig-class",category:"生活與文化",taxonomy_hash:taxonomyHash,reason:"Original fixture classification"});
+    for(let i=0;i<100&&state.state==="RUNNING";i++){await delay(100);state=await value("yt_completion_status",{...access,request_id:"orig-class"});}
+    assert.equal(state.state,"FINISHED",JSON.stringify(state));
+    assert.equal(state.result.job.stage,"SUBTITLE_GENERATION",JSON.stringify(state.result));
+    // Reclaim after advance/release through the dedicated original claim tool.
+    const claimed=await value("yt_original_claim",{request_id:"orig-claim-1",script_sha256:scriptSha,agent_slot:1,expected_stage:"SUBTITLE_GENERATION"});
+    assert.equal(claimed.job.job_id,job.job_id);assert.equal(claimed.job.stage,"SUBTITLE_GENERATION");
+    const access2={job_id:job.job_id,agent_slot:1,fencing_token:claimed.job.fencing_token};
+    assert.equal((await value("yt_task_get",access2)).job.stage,"SUBTITLE_GENERATION");
+    // Rights fail-closed still enforced at gateway/coordinator boundary.
+    const bad=await tool("yt_original_create",{request_id:"orig-e2e-bad",agent_slot:1,title:"Bad rights",level:"A2",script_sha256:hash("other-script"),media_sha256:mediaSha,media_size_bytes:media.length,media_duration_ms:8000,rights:{script:"copied",voice:"tts"}});
+    assert.equal(bad.isError,true);
+  }finally{await close(gateway);await close(coordinator);await close(publisher);rmSync(root,{recursive:true,force:true});}
+});
+
+test("original subtitle decision contract requires complete script comparison coverage",()=>{
+  const media="a".repeat(64),subtitle="b".repeat(64),comparison="c".repeat(64),script="d".repeat(64);
+  const job={job_key:"orig-"+script,stage:"SUBTITLE_REVIEW",checkpoint:{source_type:"original",v3_transcript_path:"ORIGINAL",original:{script_sha256:script,media_sha256:media,material_id:"orig_"+script.slice(0,16),business_date:"2026-12-21",rights:{script:"original",voice_license:"authorized"}},hashes:{media,subtitle},v3_comparison:{sha256:comparison,coverage:"complete_original_script"}}};
+  const contract=subtitleDecisionContract(job as never);
+  assert.ok(contract);
+  assert.equal(contract.transcript_path,"ORIGINAL");
+  assert.equal(contract.required_coverage_fields[0],"complete_original_script_comparison");
+  assert.equal(contract.comparison_artifact_type,"v3_original_comparison");
+});

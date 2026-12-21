@@ -1,9 +1,9 @@
 import { readFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import { rm } from "node:fs/promises";
-import { bbcVideoId } from "../coordinator/job-key.js";
+import { bbcVideoId, isOriginalJob } from "../coordinator/job-key.js";
 import { checkpointRemote, getRemoteJob, listCategoriesRemote, listArtifactsRemote, downloadArtifactRemote, uploadArtifactRemote, listQualityReceiptsRemote, submitReceiptRemote, resolveBbcArtifactRoot, hashCanonical, startLeaseHeartbeat, type RemoteConfig } from "../coordinator/bbc-client.js";
-import { canonicalBbcValidationPaths, validateBbcSrt, validateBbcArtifacts, validateBbcLearningSidecar } from "../workflows/bbc-quality.js";
+import { canonicalBbcValidationPaths, validateBbcSrt, validateBbcArtifacts, validateAudioLearningArtifacts, validateBbcLearningSidecar } from "../workflows/bbc-quality.js";
 import { runBbcQualityV3 } from "../workflows/bbc-quality-v3.js";
 import { mkdtemp, copyFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -46,7 +46,7 @@ export function translationReviewContract(cp:Data,subtitle:string,srt:string){
   const nonEnglish=Array.isArray(cp.non_english_cue_indexes)?cp.non_english_cue_indexes.filter((x):x is number=>Number.isSafeInteger(x)):[];
   const checked=validateBbcSrt(srt,duration,nonEnglish);
   if(!checked.ok)throw Error("MUSE_COMPLETION_SRT_INVALID");
-  const transcript=cp.v3_transcript_path==="PUBLISHER"?sha(obj(cp.v3_publisher_gate).review_sha256):sha(obj(cp.v3_full_asr).sha256);
+  const transcript=cp.v3_transcript_path==="PUBLISHER"?sha(obj(cp.v3_publisher_gate).review_sha256):cp.v3_transcript_path==="ORIGINAL"?sha(obj(cp.original).script_sha256):sha(obj(cp.v3_full_asr).sha256);
   return {kind:"translation" as const,hashes:{media,subtitle,transcript},rows:checked.cues.map(c=>({id:String(c.index),sha256:hashCanonical(c)}))};
 }
 export function learningReviewContract(cp:Data,learning:string,value:unknown){
@@ -85,9 +85,9 @@ async function completeStageInner(config:RemoteConfig,a:CompletionInput,signal:A
     return checkpointRemote(config,a.job_id,a.fencing_token,{stage,status:"PENDING",checkpoint:{category,category_resolution:{mode:exists?"existing":"create",category,taxonomy_hash:taxonomy.taxonomy_hash,reason:a.reason}}});
   }
   const media=sha(h.media), refs=(await listArtifactsRemote(config,a.job_id,a.fencing_token)).artifacts;
-  async function path(value:unknown,type:string,dependency?:string,max=256*1024*1024,currentStage=false){
-    const hash=sha(value);
-    if(!refs.some(r=>r.sha256===hash&&r.artifact_type===type&&(!dependency||r.dependency_hash===dependency)&&Number(r.size_bytes)>0&&Number(r.size_bytes)<=max&&(!currentStage||r.stage===stage)))throw Error("MUSE_COMPLETION_ARTIFACT_REQUIRED");
+  async function path(value:unknown,type:string|string[],dependency?:string,max=256*1024*1024,currentStage=false){
+    const hash=sha(value),types=Array.isArray(type)?type:[type];
+    if(!refs.some(r=>r.sha256===hash&&types.includes(String(r.artifact_type))&&(!dependency||r.dependency_hash===dependency)&&Number(r.size_bytes)>0&&Number(r.size_bytes)<=max&&(!currentStage||r.stage===stage)))throw Error("MUSE_COMPLETION_ARTIFACT_REQUIRED");
     return (await downloadArtifactRemote(config,a.job_id,a.fencing_token,hash)).local_cache_path;
   }
   async function receipt(type:string,dep:string,payload:Data){
@@ -104,6 +104,11 @@ async function completeStageInner(config:RemoteConfig,a:CompletionInput,signal:A
   const checked=validateBbcSrt(srtBytes.toString("utf8"),duration,nonEnglish);
   if(!checked.ok)throw Error("MUSE_COMPLETION_SRT_INVALID");
   if(stage==="SUBTITLE_GENERATION"){
+    if(isOriginalJob(String(job.job_key),cp)){
+      const original=obj(cp.original);
+      if(!refs.some(r=>r.sha256===original.script_sha256&&r.artifact_type==="original_script"))throw Error("MUSE_COMPLETION_ARTIFACT_REQUIRED");
+      if(!refs.some(r=>r.sha256===media&&["media","original_media"].includes(String(r.artifact_type))))throw Error("MUSE_COMPLETION_ARTIFACT_REQUIRED");
+    }
     const review=sha(a.review_sha256);
     const reviewPath=await path(review,"muse_translation_review",subtitle,2*1024*1024,true);
     const contract=translationReviewContract(cp,subtitle,srtBytes.toString("utf8"));
@@ -129,8 +134,21 @@ async function completeStageInner(config:RemoteConfig,a:CompletionInput,signal:A
       return advance({hashes:{...h,learning_content:learning}});
     }finally{await rm(dir,{recursive:true,force:true});}
   }
-  const mediaPath=await path(media,"media");
+  const mediaPath=await path(media,["media","original_media"]);
   const hashes={media,subtitle,learning_content:learning}, combined=hashCanonical(hashes);
+  if(stage==="CONTENT_VALIDATION"&&isOriginalJob(String(job.job_key),cp)){
+    const dir=await mkdtemp(join(root,"muse-original-validation-"));
+    try{
+      const stem=join(dir,"original"),sub=stem+".srt",docPath=stem+".learning.json";
+      await copyFile(srt,sub);await copyFile(learningPath,docPath);
+      const result=await validateAudioLearningArtifacts({media_path:mediaPath,subtitle_path:sub,learning_content_path:docPath,media_hash:media,subtitle_hash:subtitle,learning_content_hash:learning,non_english_cues:nonEnglish,library_root:root,signal});
+      if(!result.ok||result.stale||hashCanonical(result.hashes)!==combined)throw Error("MUSE_CONTENT_VALIDATION_FAILED");
+      await checkLease();
+      await uploadArtifactRemote(config,{jobId:a.job_id,fencingToken:a.fencing_token,filePath:learningPath,artifactType:"learning_content",dependencyHash:subtitle,expectedSha256:learning});
+      await receipt("content_validation",combined,{ok:true,stale:false,hashes,media_sha256:media,subtitle_sha256:subtitle,learning_content_sha256:learning,media_decoded:true,kit_validation:"valid",source_type:"original"});
+      return await advance();
+    }finally{await rm(dir,{recursive:true,force:true});}
+  }
   if(stage==="CONTENT_VALIDATION"){
     const video=bbcVideoId(String(job.job_key));if(!video)throw Error("MUSE_VIDEO_ID_INVALID");
     const paths=await canonicalBbcValidationPaths({video_id:video,library_root:root,media_path:mediaPath,subtitle_path:srt,learning_content_path:learningPath,media_hash:media,subtitle_hash:subtitle,learning_content_hash:learning});

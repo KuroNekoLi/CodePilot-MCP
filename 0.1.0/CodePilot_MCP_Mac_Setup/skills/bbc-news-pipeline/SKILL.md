@@ -19,6 +19,19 @@ on a new Runtime requires a compatible Coordinator update. Source failures are i
 and incomplete sweeps must not unlock the deferred baseline. Historical cleanup remains
 a separate explicitly authorized maintenance operation.
 
+## Material sources overview
+
+All material sources an MCP agent can command (full table in MUSE.md
+"Material sources overview"): admitted YouTube channels (this skill,
+bbc_news_pipeline / yt_* gateway tools); agent-authored original material
+(original_material_create/claim here, yt_original_create/claim on the Muse
+gateway); Gemini original lessons (original_content_request/status here,
+yt_gemini_original_request/status on the gateway); autonomous scheduled
+YouTube (autonomous_schedule_* here, yt_schedule_status read-only on the
+gateway). RSS/direct-media authentic sources are catalogued but NOT enabled
+for agent publish. On the gateway, call yt_source_list to see configured
+sources, admission and agent_usable flags before claiming.
+
 For V3 transcription, prefer publisher-plan, publisher-sample and publisher-accept
 when the exact source is AVAILABLE / PROVIDED_EN. Review all source cues and samples;
 use publisher-fallback when material uncertainty remains. Native en-US and en-GB

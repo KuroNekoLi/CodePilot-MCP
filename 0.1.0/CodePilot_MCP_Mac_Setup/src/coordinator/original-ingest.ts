@@ -91,6 +91,11 @@ export function createOriginalJob(
   const checkpoint: Record<string, unknown> = {
     source_type: "original",
     quality_pipeline_version: 3,
+    // Downstream V3 gates bind these exact fields; the transcript source is
+    // the original script (translation-review hashes.transcript = script SHA).
+    v3_transcript_path: "ORIGINAL",
+    hashes: { media: input.media_sha256, subtitle: null, learning_content: null },
+    v3_preflight: { status: "DECLARED", media_sha256: input.media_sha256, duration_ms: input.media_duration_ms },
     original: {
       material_id: materialId,
       level: input.level,
@@ -112,6 +117,23 @@ export function createOriginalJob(
   ], now, undefined, false, undefined, worker.worker_id);
   const created = newly_created_job_keys.includes(jobKey);
   let job = jobs[0]!;
+  if (!created) {
+    // Backfill downstream V3 fields for jobs created before they existed, so
+    // a deduped create can resume the same job instead of stranding it.
+    const cp = job.checkpoint as Record<string, unknown>;
+    const hashes = (cp.hashes ?? {}) as Record<string, unknown>;
+    if (cp.v3_transcript_path !== "ORIGINAL" || hashes.media !== input.media_sha256 || !cp.v3_preflight) {
+      const merged = {
+        ...cp,
+        v3_transcript_path: "ORIGINAL",
+        hashes: { subtitle: null, learning_content: null, ...hashes, media: input.media_sha256 },
+        v3_preflight: cp.v3_preflight ?? { status: "DECLARED", media_sha256: input.media_sha256, duration_ms: input.media_duration_ms },
+      };
+      db.prepare("UPDATE coordinator_jobs SET checkpoint_json=?,updated_at_ms=? WHERE job_id=? AND status<>'RUNNING'")
+        .run(JSON.stringify(merged), now, job.job_id);
+      job = getJob(db, job.job_id) ?? job;
+    }
+  }
   // Claim a lease for the creator when the job is claimable; a deduped job
   // already running under another worker is returned as-is (no lease theft).
   if (job.status === "PENDING" || job.status === "RETRYABLE") {

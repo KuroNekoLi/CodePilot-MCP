@@ -6,7 +6,7 @@ import { createOriginalJob, originalCreateSchema } from "./original-ingest.js";
 import {readDiscoveryRegistry,updateDiscoveryRegistry,previewDiscovery,discoveryUpdateSchema,discoveryPreviewSchema} from "./discovery-registry.js";
 import {youtubeAdmissionSchema,updateYoutubeAdmission,listYoutubeAdmission,productionYoutubeChannels,youtubeJobAdmissionAllowed} from "./youtube-admission.js";
 import { validateAgentSlot } from "./worker-pool.js";
-import { JOB_KEY_PATTERN, bbcVideoId } from "./job-key.js";
+import { JOB_KEY_PATTERN, bbcVideoId, isOriginalJob, originalMaterialId } from "./job-key.js";
 import { isContentWorkflow, contentWorkflowDefinition, contentIdentity } from "./content-core.js";
 import { authenticRegistry, validateAuthenticCandidate } from "./content-source.js";
 import { generationRequestSchema,generationResultSchema,generationCaptureSchema,topicSchema,verifyScript,ttsPayload,canonicalHash,TTS_MODEL } from "./original-content-contract.js";
@@ -216,7 +216,7 @@ export function coordinatorPublicationManifestHash(job:{job_id:string;job_key:st
     artifacts:artifacts.map(a=>({artifact_type:a.artifact_type,sha256:a.sha256,size_bytes:a.size_bytes,stage:a.stage,dependency_hash:a.dependency_hash??null})).sort((a,b)=>legacyOrder?(a.artifact_type.localeCompare(b.artifact_type)||a.sha256.localeCompare(b.sha256)):(compare(a.artifact_type,b.artifact_type)||compare(a.sha256,b.sha256)||compare(String(a.stage),String(b.stage))||compare(String(a.dependency_hash??""),String(b.dependency_hash??""))||Number(a.size_bytes)-Number(b.size_bytes)))});
 }
 export function selectPublicationArtifactByRole(rows:Array<Record<string,any>>,role:"media"|"subtitle"|"learning_content",expectedSha?:unknown){
-  const aliases=role==="media"?["media","bbc_media","media_audio"]:role==="subtitle"?["subtitle","bilingual_srt","bbc_bilingual_srt"]:["learning_content","bbc_learning_content"];
+  const aliases=role==="media"?["media","bbc_media","media_audio","original_media"]:role==="subtitle"?["subtitle","bilingual_srt","bbc_bilingual_srt"]:["learning_content","bbc_learning_content"];
   const candidates=rows.filter(row=>aliases.includes(String(row.artifact_type)));
   const found=typeof expectedSha==="string"?candidates.filter(row=>row.sha256===expectedSha):candidates;
   if(typeof expectedSha==="string"&&!found.length)throw new Error("COORDINATOR_PUBLICATION_CHECKPOINT_ARTIFACT_MISSING");
@@ -246,12 +246,14 @@ function publisherWorkPackage(db:ReturnType<typeof openCoordinatorDatabase>,row:
   const qualityPayload=JSON.parse(quality.payload_json) as Record<string,any>;
   if(hashCanonical(qualityPayload)!==quality.receipt_sha256)throw new Error("COORDINATOR_PUBLICATION_QUALITY_RECEIPT_INVALID");
   assertPublicationQualityPayload(qualityPayload);
-  const videoId=bbcVideoId(job.job_key)??job.job_key;
-  if(!/^[A-Za-z0-9_-]{6,20}$/.test(videoId))throw new Error("COORDINATOR_VIDEO_ID_INVALID");
+  const original=isOriginalJob(job.job_key,job.checkpoint);
+  const videoId=original?undefined:(bbcVideoId(job.job_key)??job.job_key);
+  if(!original&&!/^[A-Za-z0-9_-]{6,20}$/.test(videoId!))throw new Error("COORDINATOR_VIDEO_ID_INVALID");
   if(job.title.trim().length>BBC_PUBLICATION_MAX_TITLE_LENGTH)throw new Error("COORDINATOR_PUBLICATION_TITLE_TOO_LONG_FOR_ELP_LIBRARY_INDEX");
   const target=JSON.parse(row.target_json) as BbcFirebaseTarget&{material_id:string};
-  if(target.material_id!==`bbc_${videoId}`)throw new Error("COORDINATOR_PUBLICATION_TARGET_IDENTITY_MISMATCH");
-  return {publication:{publication_id:row.publication_id,job_id:row.job_id,manifest_hash:row.manifest_hash,publication_generation:row.publication_generation,execution_attempt:row.execution_attempt,state:row.state,reconciliation_required:row.state==="RECONCILE_REQUIRED"},job:{job_id:job.job_id,job_key:job.job_key,video_id:videoId,title:job.title,category:typeof job.checkpoint.category==="string"?job.checkpoint.category:null,checkpoint:{...job.checkpoint,quality_gate:qualityPayload.quality_gate}},target,quality_receipt:{receipt_id:quality.receipt_id,receipt_sha256:quality.receipt_sha256,payload:qualityPayload},artifacts:{media:{sha256:media.sha256,size_bytes:Number(media.size_bytes)},subtitle:{sha256:subtitle.sha256,size_bytes:Number(subtitle.size_bytes)},learning_content:{sha256:learning.sha256,size_bytes:Number(learning.size_bytes)}}};
+  const expectedMaterial=original?originalMaterialId(job.job_key):`bbc_${videoId}`;
+  if(target.material_id!==expectedMaterial)throw new Error("COORDINATOR_PUBLICATION_TARGET_IDENTITY_MISMATCH");
+  return {publication:{publication_id:row.publication_id,job_id:row.job_id,manifest_hash:row.manifest_hash,publication_generation:row.publication_generation,execution_attempt:row.execution_attempt,state:row.state,reconciliation_required:row.state==="RECONCILE_REQUIRED"},job:{job_id:job.job_id,job_key:job.job_key,...(original?{source_type:"original",material_id:expectedMaterial}:{video_id:videoId}),title:job.title,category:typeof job.checkpoint.category==="string"?job.checkpoint.category:null,checkpoint:{...job.checkpoint,quality_gate:qualityPayload.quality_gate}},target,quality_receipt:{receipt_id:quality.receipt_id,receipt_sha256:quality.receipt_sha256,payload:qualityPayload},artifacts:{media:{sha256:media.sha256,size_bytes:Number(media.size_bytes)},subtitle:{sha256:subtitle.sha256,size_bytes:Number(subtitle.size_bytes)},learning_content:{sha256:learning.sha256,size_bytes:Number(learning.size_bytes)}}};
 }
 export function createCoordinatorServer(options:CoordinatorServerOptions):Server {
   const contentSources=authenticRegistry(options.authenticSources??[]);
@@ -767,7 +769,7 @@ export function createCoordinatorServer(options:CoordinatorServerOptions):Server
         return send(res,200,{jobs:listAutonomousJobs(db,{...(scheduleId?{scheduleId}:{}),...(rawStatus?{status:rawStatus}:{}),limit}),autonomous_publish_authorized:autonomousPublishAuthorized});
       }
       const workflowJobs=path.match(new RegExp(`^${API}/workflows/([^/]+)/jobs$`));
-      if(method==="GET"&&workflowJobs){const workflowId=decodeURIComponent(workflowJobs[1]!);if(scopedOriginal&&workflowId==="original-content-v1")return fail(res,403,"ORIGINAL_CANARY_EXACT_JOB_REQUIRED",requestId);if(!workerCanAccessWorkflow(db,worker.capabilities,workflowId))return fail(res,403,"COORDINATOR_WORKFLOW_FORBIDDEN",requestId);const rawStatus=url.searchParams.get("status"),status=rawStatus as CoordinatorStatus|null,rawToday=url.searchParams.get("today_only");if(rawToday!==null&&!['true','false'].includes(rawToday))throw Error("COORDINATOR_QUERY_FILTER_INVALID");const todayOnly=rawToday==="true";const page=listWorkflowJobPage(db,{workflow_id:workflowId,...(status?{status}:{}),limit:Number(url.searchParams.get("limit")??50),offset:Number(url.searchParams.get("offset")??0),...(todayOnly?{today_only:true}:{})});const maintenance=getCoordinatorMaintenance(db);return send(res,200,{...page,jobs:page.jobs.map(({checkpoint,...job})=>({...job,source_channel_id:checkpoint.source_channel_id??null,published_at:checkpoint.published_at??null,quality_pipeline_version:checkpoint.quality_pipeline_version??null,live_status:checkpoint.live_status??null,caption_source_state:(checkpoint.v3_source_caption as Record<string,unknown>|undefined)?.source_state??(checkpoint.v3_caption_hint as Record<string,unknown>|undefined)?.source_state??"UNKNOWN",transcript_path:checkpoint.v3_transcript_path??null})),applied_filters:{today_only:todayOnly},coordinator_maintenance:{enabled:maintenance.enabled,generation:maintenance.generation},maintenance_control:maintenanceStatus(db,{type:"WORKER",id:worker.worker_id}),...(workflowId==="bbc-pipeline-v1"?{worker_pool:getBbcWorkerPool(db,worker.worker_id),bbc_batch:getBbcBatchState(db),discovery_policy:youtubeDiscoveryPolicy(),production_channels:productionYoutubeChannels(db),youtube_pipeline_version:1}:{})});}
+      if(method==="GET"&&workflowJobs){const workflowId=decodeURIComponent(workflowJobs[1]!);if(scopedOriginal&&workflowId==="original-content-v1")return fail(res,403,"ORIGINAL_CANARY_EXACT_JOB_REQUIRED",requestId);if(!workerCanAccessWorkflow(db,worker.capabilities,workflowId))return fail(res,403,"COORDINATOR_WORKFLOW_FORBIDDEN",requestId);const rawStatus=url.searchParams.get("status"),status=rawStatus as CoordinatorStatus|null,rawToday=url.searchParams.get("today_only");if(rawToday!==null&&!['true','false'].includes(rawToday))throw Error("COORDINATOR_QUERY_FILTER_INVALID");const todayOnly=rawToday==="true";const page=listWorkflowJobPage(db,{workflow_id:workflowId,...(status?{status}:{}),limit:Number(url.searchParams.get("limit")??50),offset:Number(url.searchParams.get("offset")??0),...(todayOnly?{today_only:true}:{})});const maintenance=getCoordinatorMaintenance(db);return send(res,200,{...page,jobs:page.jobs.map(({checkpoint,...job})=>({...job,source_channel_id:checkpoint.source_channel_id??null,published_at:checkpoint.published_at??null,quality_pipeline_version:checkpoint.quality_pipeline_version??null,live_status:checkpoint.live_status??null,caption_source_state:(checkpoint.v3_source_caption as Record<string,unknown>|undefined)?.source_state??(checkpoint.v3_caption_hint as Record<string,unknown>|undefined)?.source_state??"UNKNOWN",transcript_path:checkpoint.v3_transcript_path??null,source_type:checkpoint.source_type??null,original_business_date:(checkpoint.original as Record<string,unknown>|undefined)?.business_date??null,material_id:(checkpoint.original as Record<string,unknown>|undefined)?.material_id??null})),applied_filters:{today_only:todayOnly},coordinator_maintenance:{enabled:maintenance.enabled,generation:maintenance.generation},maintenance_control:maintenanceStatus(db,{type:"WORKER",id:worker.worker_id}),...(workflowId==="bbc-pipeline-v1"?{worker_pool:getBbcWorkerPool(db,worker.worker_id),bbc_batch:getBbcBatchState(db),discovery_policy:youtubeDiscoveryPolicy(),production_channels:productionYoutubeChannels(db),youtube_pipeline_version:1}:{})});}
       if(method==="POST"&&workflowJobs){
         const workflowId=decodeURIComponent(workflowJobs[1]!);const input=parsed(jobsSchema,await jsonBody(req));
         if(scopedOriginal&&workflowId==="original-content-v1")return fail(res,403,"ORIGINAL_CANARY_ADMIN_ADMISSION_REQUIRED",requestId);
@@ -784,6 +786,14 @@ export function createCoordinatorServer(options:CoordinatorServerOptions):Server
         const result=scheduled&&workflowId==="bbc-pipeline-v1"?
           await scheduled.admitManual(worker.worker_id,key,input,recordJobs):recordJobs();
         return send(res,200,result);
+      }
+      if(method==="GET"&&path===`${API}/workflows/bbc-pipeline-v1/sources`){
+        const registry=readDiscoveryRegistry(db),production=productionYoutubeChannels(db);
+        const admitted=new Set(production.filter(c=>c.enabled).map(c=>c.id));
+        return send(res,200,{revision:registry.revision,sources:registry.sources.map(s=>({...s,agent_usable:s.adapter==="youtube"?admitted.has(s.channelId):s.adapter==="tts",...(s.adapter==="youtube"?{admitted:admitted.has(s.channelId)}:{}),...(s.adapter==="rss"?{agent_usable:false,blocked_reason:"authentic pipeline not enabled for agent publish"}:{})})),production_channels:production});
+      }
+      if(method==="GET"&&path===`${API}/workflows/bbc-pipeline-v1/schedules`){
+        return send(res,200,{autonomous_publish_enabled:options.autonomousAutoPublishEnabled===true&&!!options.publisherTarget,...listDynamicSchedules(db),autonomous_jobs:listAutonomousJobs(db,{limit:50})});
       }
       if(method==="POST"&&path===`${API}/workflows/bbc-pipeline-v1/original-jobs`){
         const input=parsed(originalCreateSchema,await jsonBody(req));
@@ -973,7 +983,7 @@ export function createCoordinatorServer(options:CoordinatorServerOptions):Server
           if(manifestHash!==input.manifest_hash)throw new Error("COORDINATOR_PUBLICATION_MANIFEST_MISMATCH");
           let quality=db.prepare("SELECT receipt_id FROM coordinator_quality_receipts WHERE job_id=? AND stage=? AND producer_worker_id=? AND fencing_token=? AND receipt_type='firebase_publication_quality' AND dependency_hash=? ORDER BY created_at_ms DESC LIMIT 1").get(jobId,savedJob.stage,worker.worker_id,input.fencing_token,manifestHash) as {receipt_id:string}|undefined;
           if(!quality)quality=deriveV3PublicationQualityReceipt(db,jobId,{worker_id:worker.worker_id,fencing_token:input.fencing_token},manifestHash);
-          const target={...publicationTarget,material_id:`bbc_${bbcVideoId(savedJob.job_key)??savedJob.job_key}`};
+          const target={...publicationTarget,material_id:originalMaterialId(savedJob.job_key)??`bbc_${bbcVideoId(savedJob.job_key)??savedJob.job_key}`};
           const result=preparePublication(db,jobId,{worker_id:worker.worker_id,fencing_token:input.fencing_token},{idempotency_key:input.idempotency_key,manifest_hash:manifestHash,target,quality_receipt_id:quality.receipt_id});
           return send(res,202,{...result,server_owned:true});
         }
