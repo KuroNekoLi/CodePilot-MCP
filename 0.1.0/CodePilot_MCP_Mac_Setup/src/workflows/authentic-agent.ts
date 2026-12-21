@@ -1,4 +1,6 @@
-import { coordinatorRequest, getRemoteJob, type RemoteConfig } from "../coordinator/bbc-client.js";
+import { coordinatorRequest, getRemoteJob, downloadArtifactRemote, type RemoteConfig } from "../coordinator/bbc-client.js";
+import { readFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
 import { authenticSourceSchema, assertAuthenticRights, type AuthenticSource } from "../coordinator/content-source.js";
 import { discoverOfficialRss, processAuthenticStage, type AuthenticStageInput } from "./authentic-content.js";
 
@@ -107,7 +109,7 @@ export async function runAuthenticStage(config: RemoteConfig, input: {
     job = (await getRemoteJob(config, input.job_id, input.fencing_token)).job as Record<string, unknown>;
   } else {
     const claimed = await claimAuthentic(config, input) as { job: Record<string, unknown> | null };
-    if (!claimed.job) throw Error("CONTENT_JOB_NOT_CLAIMABLE");
+    if (!claimed.job) throw Error("CONTENT_JOB_NOT_CLAIMABLE_SLOT_OR_LEASE"); // slot lease occupied, stage mismatch, or job not yet claimable: release the other lease, use another agent_slot, or check expected_stage
     job = claimed.job;
   }
   const checkpoint = job.checkpoint as Record<string, unknown>;
@@ -122,4 +124,39 @@ export async function runAuthenticStage(config: RemoteConfig, input: {
       { method: "POST", body: JSON.stringify({ fencing_token: Number(job.fencing_token) }) }).catch(() => {});
     throw error;
   }
+}
+
+/** Segment visibility for agents: aligned segments once ALIGNMENT finished,
+ * otherwise raw ASR transcript segments (with overlap flags) so the agent can
+ * review text,裁選 via segment_indices, and prepare translations. Requires a
+ * live lease (authentic_claim first). */
+export async function readAuthenticSegments(config: RemoteConfig, input: {
+  job_id: string; fencing_token: number; offset?: number | undefined; limit?: number | undefined;
+}) {
+  const { job } = await getRemoteJob(config, input.job_id, input.fencing_token);
+  if (job.workflow_id !== "authentic-content-v1") throw Error("CONTENT_JOB_WORKFLOW_INVALID");
+  const cp = job.checkpoint as Record<string, unknown>;
+  const aligned = typeof cp.alignment_sha256 === "string" ? cp.alignment_sha256 : undefined;
+  const transcript = typeof cp.transcript_sha256 === "string" ? cp.transcript_sha256 : undefined;
+  const digest = aligned ?? transcript;
+  if (!digest) throw Error("CONTENT_SEGMENTS_NOT_AVAILABLE");
+  const file = await downloadArtifactRemote(config, input.job_id, input.fencing_token, digest);
+  const body = await readFile(file.local_cache_path);
+  if (createHash("sha256").update(body).digest("hex") !== digest) throw Error("CONTENT_ARTIFACT_HASH_MISMATCH");
+  const parsed = JSON.parse(body.toString("utf8")) as { segments?: Array<Record<string, unknown>>; durationMs?: number; duration_ms?: number; seamAdjustments?: unknown[] };
+  const all = Array.isArray(parsed.segments) ? parsed.segments : [];
+  const offset = Math.max(0, input.offset ?? 0);
+  const limit = Math.min(Math.max(input.limit ?? 200, 1), 1000);
+  return {
+    job_id: input.job_id, stage: job.stage, kind: aligned ? "aligned" : "transcript",
+    artifact_sha256: digest, duration_ms: parsed.durationMs ?? parsed.duration_ms ?? null,
+    total: all.length, offset, limit,
+    ...(parsed.seamAdjustments?.length ? { seam_adjustments: parsed.seamAdjustments } : {}),
+    segments: all.slice(offset, offset + limit).map((s, i) => ({
+      index: offset + i,
+      ...(typeof s.sourceIndex === "number" ? { source_index: s.sourceIndex } : {}),
+      start_ms: s.start_ms, end_ms: s.end_ms, text: s.text,
+      overlaps_previous: offset + i > 0 && Number(s.start_ms) < Number(all[offset + i - 1]!.end_ms),
+    })),
+  };
 }

@@ -15,7 +15,8 @@ const exec=promisify(execFile),hash=z.string().regex(/^[a-f0-9]{64}$/);
 const reviewSchema=z.object({approved:z.literal(true),reviewer:z.string().trim().min(1).max(120),notes:z.string().trim().min(1).max(2000)}).strict();
 const segment=z.object({start_ms:z.number().int().nonnegative(),end_ms:z.number().int().positive(),text:z.string().trim().min(1).max(4000)});
 const summarySchema=z.object({schema:z.literal("bbc-full-asr-summary-v3"),media_sha256:hash,duration_ms:z.number().int().positive().max(21600000),decoded_coverage:z.literal("full"),windows:z.array(z.object({sha256:hash})).min(1).max(180),segments:z.array(segment).min(1).max(20000)});
-const alignmentSchema=z.object({schema:z.literal("content-alignment-v1"),mediaSha256:hash,summarySha256:hash,durationMs:z.number().int().positive(),segments:z.array(segment.extend({sourceIndex:z.number().int().nonnegative()})).min(1).max(20000)});
+const seamAdjustment=z.object({sourceIndex:z.number().int().nonnegative(),action:z.enum(["dropped_seam_duplicate","trimmed_start","clamped_end"]),from_ms:z.number().int().nonnegative(),to_ms:z.number().int().nonnegative()});
+const alignmentSchema=z.object({schema:z.literal("content-alignment-v1"),mediaSha256:hash,summarySha256:hash,durationMs:z.number().int().positive(),segments:z.array(segment.extend({sourceIndex:z.number().int().nonnegative()})).min(1).max(20000),seamAdjustments:z.array(seamAdjustment).max(20000).optional()});
 type Alignment=z.infer<typeof alignmentSchema>;
 async function workspace<T>(fn:(dir:string)=>Promise<T>){
  const root=resolveBbcArtifactRoot();await mkdir(root,{recursive:true,mode:0o700});
@@ -75,14 +76,49 @@ export async function recordCommonTranscript(config:RemoteConfig,id:string,fence
   return checkpointRemote(config,id,fence,{stage:"TRANSCRIPT_ACQUISITION",status:"PENDING",patch:{transcript_sha256:transcript}});
  });
 }
+const normWords=(text:string)=>text.toLowerCase().replace(/[^a-z0-9' ]+/g," ").split(/\s+/).filter(Boolean);
+function seamDuplicate(a:string,b:string){
+ const x=normWords(a),y=normWords(b);if(!x.length||!y.length)return false;
+ const [short,long]=x.length<=y.length?[x,y]:[y,x];
+ if(short.length<3)return x.join(" ")===y.join(" ");
+ // Seam re-hearing: the shorter segment's words appear contiguously in the longer.
+ const hay=" "+long.join(" ")+" ";
+ if(hay.includes(" "+short.join(" ")+" "))return true;
+ const shared=short.filter(w=>long.includes(w)).length;
+ return shared/short.length>=0.85&&Math.abs(x.length-y.length)<=Math.max(2,Math.ceil(short.length*0.25));
+}
+/** ASR windows overlap by design (each window starts 2s before its boundary),
+ * so raw summary segments deterministically overlap at seams. Resolve seams
+ * deterministically: drop re-heard duplicates, trim a later segment's start to
+ * the previous end. Anything ambiguous still fails closed with
+ * CONTENT_ASR_OVERLAP_REVIEW_REQUIRED for agent裁選 via segment_indices. */
 export function selectAlignment(raw:unknown,mediaSha256:string,summarySha256:string,indices?:number[],omissionReason?:string):Alignment{
  const summary=summarySchema.parse(raw);
  if(summary.media_sha256!==mediaSha256)throw Error("CONTENT_ASR_MEDIA_MISMATCH");
  const selected=indices??summary.segments.map((_,i)=>i);
  if(!selected.length||selected.some((v,i)=>!Number.isSafeInteger(v)||v<0||v>=summary.segments.length||i>0&&v<=selected[i-1]!)||selected.length!==summary.segments.length&&!omissionReason?.trim())throw Error("CONTENT_ASR_SELECTION_REVIEW_REQUIRED");
- const segments=selected.map(sourceIndex=>({...summary.segments[sourceIndex]!,sourceIndex}));
- if(segments.some((v,i)=>v.end_ms<=v.start_ms||v.end_ms>summary.duration_ms+100||i>0&&v.start_ms<segments[i-1]!.end_ms))throw Error("CONTENT_ASR_OVERLAP_REVIEW_REQUIRED");
- return {schema:"content-alignment-v1",mediaSha256,summarySha256,durationMs:summary.duration_ms,segments};
+ const explicit=indices!==undefined;
+ const segments:Alignment["segments"]=[],seamAdjustments:NonNullable<Alignment["seamAdjustments"]>=[];
+ for(const sourceIndex of selected){
+  let seg={...summary.segments[sourceIndex]!,sourceIndex};
+  if(seg.end_ms<=seg.start_ms||seg.end_ms>summary.duration_ms+100)throw Error("CONTENT_ASR_OVERLAP_REVIEW_REQUIRED");
+  if(seg.end_ms>summary.duration_ms){seamAdjustments.push({sourceIndex,action:"clamped_end",from_ms:seg.end_ms,to_ms:summary.duration_ms});seg={...seg,end_ms:summary.duration_ms};}
+  const prev=segments[segments.length-1];
+  if(prev&&seg.start_ms<prev.end_ms){
+   if(!explicit&&seamDuplicate(prev.text,seg.text)){
+    seamAdjustments.push({sourceIndex,action:"dropped_seam_duplicate",from_ms:seg.start_ms,to_ms:seg.end_ms});continue;
+   }
+   // A segment fully inside the previous one with different text cannot be
+   // ordered deterministically; a partial overlap trims to the seam.
+   if(seg.end_ms<=prev.end_ms||prev.end_ms-seg.start_ms>Math.max(4000,(seg.end_ms-seg.start_ms)/2))throw Error("CONTENT_ASR_OVERLAP_REVIEW_REQUIRED");
+   seamAdjustments.push({sourceIndex,action:"trimmed_start",from_ms:seg.start_ms,to_ms:prev.end_ms});
+   seg={...seg,start_ms:prev.end_ms};
+   if(seg.end_ms-seg.start_ms<100)throw Error("CONTENT_ASR_OVERLAP_REVIEW_REQUIRED");
+  }
+  segments.push(seg);
+ }
+ if(!segments.length)throw Error("CONTENT_ASR_OVERLAP_REVIEW_REQUIRED");
+ return {schema:"content-alignment-v1",mediaSha256,summarySha256,durationMs:summary.duration_ms,segments,...(seamAdjustments.length?{seamAdjustments}:{})};
 }
 export async function recordCommonAlignment(config:RemoteConfig,id:string,fence:number,review:unknown,options:{windows?:readonly Buffer[];indices?:number[];omissionReason?:string;verifySummary?:(summary:unknown)=>void}={}){
  const {cp,identity,hashes}=await current(config,id,fence,"ALIGNMENT"),approved=reviewSchema.parse(review);
@@ -92,7 +128,7 @@ export async function recordCommonAlignment(config:RemoteConfig,id:string,fence:
   const summary=await put(config,id,fence,dir,"alignment-evidence.json","asr_summary",data,hashes.media);
   const aligned=selectAlignment(JSON.parse(data.toString("utf8")),hashes.media,summary,options.indices,options.omissionReason);
   const alignedHash=await put(config,id,fence,dir,"alignment.json","aligned_transcript",Buffer.from(JSON.stringify(aligned)),hashes.media);
-  await receipt(config,id,fence,"alignment_review",alignedHash,{...approved,mediaSha256:hashes.media,summarySha256:summary,...(options.omissionReason?{omissionReason:options.omissionReason}:{})});
+  await receipt(config,id,fence,"alignment_review",alignedHash,{...approved,mediaSha256:hashes.media,summarySha256:summary,...(options.omissionReason?{omissionReason:options.omissionReason}:{}),...(aligned.seamAdjustments?.length?{seamAdjustments:aligned.seamAdjustments}:{})});
   return checkpointRemote(config,id,fence,{stage:"ALIGNMENT",status:"PENDING",patch:{alignment_sha256:alignedHash,asr_summary_sha256:summary}});
  });
 }
