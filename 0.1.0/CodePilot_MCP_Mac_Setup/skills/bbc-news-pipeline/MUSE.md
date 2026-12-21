@@ -209,6 +209,37 @@ item:<itemId> row IDs and exact SHA values; it never assigns acceptance.
 ASR correction artifact_type is transcript_correction; correction row ID field
 is segment_id (e.g. "segment:35"), not id. Never mutate the original candidate.
 
+## Original-material ingest (yt_original_create)
+
+Two production flows exist. Flow 1 picks a video from the admitted discovery
+sources and runs the full pipeline above. Flow 2 publishes original material:
+an original script plus TTS or self-recorded audio, with no YouTube video.
+
+For flow 2, call yt_original_create with a unique request_id, agent_slot,
+title (at most 80 characters), level, category_hint, script_sha256,
+media_sha256, media_size_bytes (at most 256 MiB), media_duration_ms (at most
+600000), and rights {script:"original", voice:"tts"|"recorded", tts_provider
+(required for tts), voice_license (confirmed license/terms reference),
+source_inspiration_url (optional https)}. Rights are fail-closed: a
+non-original script or an unconfirmed voice license is rejected with
+ORIGINAL_RIGHTS_UNDECLARED and no job is created. Never invent a license.
+The same script_sha256 dedupes to the existing job; reuse request_id after an
+uncertain result. The job lands at CLASSIFICATION with your lease; DISCOVERY,
+DOWNLOAD and TRANSCRIPTION are skipped and recorded in checkpoint.original.
+Register the script JSON as artifact_type original_script and the audio as
+original_media via yt_artifact_transfer + yt_artifact_register under the
+lease, with exact SHA-256. Derive the candidate transcript from the script
+turns (register as original_transcript); translation-review hashes.transcript
+binds that candidate SHA on this path, hashes.media binds media_sha256.
+From CLASSIFICATION onward every existing gate applies unchanged: taxonomy
+classification with reason, bilingual subtitle generation and review, freeze,
+learning content and review, content validation, native validation, local
+publication final-preflight, central Publisher and readback. Only central
+COMPLETED with readback counts as published. Material identity is
+orig_<first 16 hex of script_sha256>; metadata must keep source_type original
+and the inspiration URL when present; never present original material as a
+news recording.
+
 <!-- BEGIN GENERATED AGENT CONTRACT -->
 ## Generated Agent Contract
 

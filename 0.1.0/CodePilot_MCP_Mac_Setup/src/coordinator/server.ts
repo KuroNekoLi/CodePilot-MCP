@@ -2,6 +2,7 @@ import { runCoordinatorNativeValidation, type NativeValidatorConfig } from "./mu
 import { ADMIN, MAINTENANCE_PROTOCOL, maintenanceStatus, scanStaleMaintenance } from "./maintenance.js";
 import { maintenanceRoute, maintenanceHttpStatus } from "./maintenance-api.js";
 import { youtubeDiscoveryPolicy } from "./bbc-retention.js";
+import { createOriginalJob, originalCreateSchema } from "./original-ingest.js";
 import {readDiscoveryRegistry,updateDiscoveryRegistry,previewDiscovery,discoveryUpdateSchema,discoveryPreviewSchema} from "./discovery-registry.js";
 import {youtubeAdmissionSchema,updateYoutubeAdmission,listYoutubeAdmission,productionYoutubeChannels,youtubeJobAdmissionAllowed} from "./youtube-admission.js";
 import { validateAgentSlot } from "./worker-pool.js";
@@ -783,6 +784,15 @@ export function createCoordinatorServer(options:CoordinatorServerOptions):Server
         const result=scheduled&&workflowId==="bbc-pipeline-v1"?
           await scheduled.admitManual(worker.worker_id,key,input,recordJobs):recordJobs();
         return send(res,200,result);
+      }
+      if(method==="POST"&&path===`${API}/workflows/bbc-pipeline-v1/original-jobs`){
+        const input=parsed(originalCreateSchema,await jsonBody(req));
+        if(rawSlot!==undefined&&input.agent_slot!==agentSlot)throw new Error("COORDINATOR_AGENT_SLOT_CONFLICT");
+        const key=req.headers["idempotency-key"];if(typeof key!=="string")throw new Error("COORDINATOR_IDEMPOTENCY_KEY_REQUIRED");authenticateWorker(db,token);
+        const result=idempotent(db,`original-create-${hashCanonical([worker.worker_id]).slice(0,40)}`,key,input,Date.now(),
+          ()=>createOriginalJob(db,worker,input,Date.now()));
+        if(result.job.lease_owner===worker.worker_id){assertWorkerLease(db,result.job.job_id,worker.worker_id,result.job.fencing_token);assertBbcAgentSlot(db,result.job.job_id,worker.worker_id,result.job.fencing_token,input.agent_slot);}
+        return send(res,result.created?201:200,result);
       }
       const claim=path.match(new RegExp(`^${API}/workflows/([^/]+)/jobs/claim$`));
       if(method==="POST"&&claim){const workflowId=decodeURIComponent(claim[1]!);const input=parsed(z.object({lease_ms:z.number().int().min(30_000).max(3_600_000).optional(),job_key:jobKeySchema.optional(),source_channel_id:z.string().regex(/^UC[A-Za-z0-9_-]{22}$/).optional(),agent_slot:z.number().int().min(1).max(5).optional(),today_only:z.literal(true).optional(),allowed_stages:z.array(idSchema).min(1).max(12).optional(),publisher_only:z.literal(true).optional(),v3_only:z.literal(true).optional(),semantic_only:z.literal(true).optional(),source_admission_protocol:z.literal(1).optional(),autonomous_only:z.literal(true).optional(),schedule_id:idSchema.optional()}),await jsonBody(req));if(input.schedule_id&&!input.autonomous_only)throw new Error("COORDINATOR_QUERY_FILTER_INVALID");if(scopedOriginal&&workflowId==="original-content-v1"&&(!input.job_key||(input.job_key!==assignment?.job_key&&!originalProductionAssignment(db,worker.worker_id,input.job_key))))return fail(res,403,"ORIGINAL_CANARY_EXACT_JOB_REQUIRED",requestId);if(rawSlot!==undefined&&input.agent_slot!==undefined&&input.agent_slot!==agentSlot)throw new Error("COORDINATOR_AGENT_SLOT_CONFLICT");const key=req.headers["idempotency-key"];if(typeof key!=="string")throw new Error("COORDINATOR_IDEMPOTENCY_KEY_REQUIRED");const autonomousFilter=input.autonomous_only?{only:true as const,...(input.schedule_id?{scheduleId:input.schedule_id}:{})}:undefined;const result=idempotent(db,`claim-${hashCanonical([worker.worker_id,workflowId]).slice(0,40)}`,key,input,Date.now(),()=>({job:claimNextJob(db,worker.worker_id,workflowId,input.lease_ms,Date.now(),input.job_key,input.agent_slot??agentSlot,undefined,input.source_channel_id,input.today_only===true,input.allowed_stages,input.publisher_only===true,input.v3_only===true,input.semantic_only===true,input.source_admission_protocol===1,undefined,autonomousFilter)}));if(result.job){assertWorkerLease(db,result.job.job_id,worker.worker_id,result.job.fencing_token);assertBbcAgentSlot(db,result.job.job_id,worker.worker_id,result.job.fencing_token,input.agent_slot??agentSlot);}return send(res,200,{job:result.job?{...getJob(db,result.job.job_id),agent_slot:result.job.agent_slot}:null});}
