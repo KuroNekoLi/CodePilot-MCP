@@ -8,7 +8,7 @@ import {
   createJobs,claimNextJob,reportCheckpoint,getJob,renewLease,
   createDynamicSchedule,tickDynamicSchedules,claimDueAutonomousRun,admitAutonomousRun,claimPublication,
 } from "./store.js";
-import {BBC_COORDINATOR_WORKFLOW,discoverRemote,type RemoteConfig} from "./bbc-client.js";
+import {BBC_COORDINATOR_WORKFLOW,discoverRemote,listRemote,type RemoteConfig} from "./bbc-client.js";
 import {createCoordinatorServer} from "./server.js";
 import {randomBytes} from "node:crypto";
 import {readDiscoveryRegistry,updateDiscoveryRegistry} from "./discovery-registry.js";
@@ -166,6 +166,9 @@ test("HTTP admin channel confirmation and discovery negotiation admit all eligib
   const r=await fetch(baseUrl+"/api/v1/admin/workers",{method:"POST",headers:{...headers,"idempotency-key":randomBytes(16).toString("hex")},body:JSON.stringify({worker_id:"admission-http",device_id:"fixture",runtime_id:"fixture",session_id:"fixture",instance_id:"fixture",platform:"win32",capabilities:["bbc.pipeline"]})});
   assert.equal(r.status,201);const issued=await r.json() as any;
   const remote:RemoteConfig={baseUrl,workerId:"admission-http",token:issued.token,timeoutMs:30000};
+  const status=await listRemote(remote,10,0);
+  assert.equal(status.channels.length,5);
+  assert.ok(status.channels.some(c=>c.id===channel));
   const found=await discoverRemote(remote,5,(c,_limit,_start)=>({raw_count:2,entries:[1,2].map(n=>({id:item(n).job_key,title:"Channel candidate "+n,source_url:"https://www.youtube.com/",source_channel_id:c.id,published_at:new Date(now).toISOString()}))}),channel);
   assert.deepEqual(found.new_video_ids,[item(1).job_key,item(2).job_key]);
   const db=openCoordinatorDatabase(path);try{
