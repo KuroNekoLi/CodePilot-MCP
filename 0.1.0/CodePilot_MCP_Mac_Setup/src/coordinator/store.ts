@@ -405,6 +405,10 @@ function workflow(db: Database.Database, workflowId: string): WorkflowDefinition
 
 export function workerCanAccessWorkflow(db:Database.Database,capabilities:string[],workflowId:string):boolean{
   if(workflowId===BBC_WORKFLOW_ID)return hasBbcWorkflowAccess(capabilities);
+  // Authentic agent access: the owner's MCP agent workers (bbc.pipeline) may
+  // drive authentic-content-v1 through the agent tools; rights and quality
+  // gates remain server-enforced per source/job.
+  if(workflowId==="authentic-content-v1")return capabilities.includes(`workflow.${workflowId}`)||hasBbcWorkflowAccess(capabilities);
   if(isContentWorkflow(workflowId))return capabilities.includes(`workflow.${workflowId}`);
   const definition=workflow(db,workflowId),stageGrants=new Set(definition.stages.flatMap(stage=>stage.required_capabilities??[]));
   const independentlyAuthorized=capabilities.filter(capability=>capability!==BBC_WORKFLOW_AUTHORIZATION&&!(capabilities.includes(BBC_WORKFLOW_AUTHORIZATION)&&BBC_WORKER_TOOL_CAPABILITIES.has(capability)));
@@ -871,7 +875,7 @@ export function claimNextJob(db: Database.Database, workerId: string, workflowId
         if(row.stage==="TRANSCRIPTION")requirements=[["artifact.read"],["artifact.write"],...(completeAsr?[["asr.semantic_review","asr.correction","asr"]]:[["asr.transcribe","asr"]])];
         if(!requirements.every(group=>group.some(capability=>toolCapabilities.includes(capability))))return false;
       }
-      return isBbcWorkflow || JSON.parse(String(row.required_capabilities_json)).every((capability:string)=>capabilities.includes(capability));
+      return isBbcWorkflow || (workflowId==="authentic-content-v1"&&hasBbcWorkflowAccess(capabilities)) || JSON.parse(String(row.required_capabilities_json)).every((capability:string)=>capabilities.includes(capability));
     });
     if (!job) return null;
     const stageDefinition = definition.stages.find(stage=>stage.id===job.stage);
@@ -1706,8 +1710,8 @@ export function preparePrivateContentCanary(db:Database.Database,jobId:string,ta
 }
 
 export type PublicationRow={publication_id:string;job_id:string;manifest_hash:string;state:string;target_key:string;target_json:string;publication_generation:number;quality_receipt_id:string;publisher_owner:string|null;publisher_lease_until_ms:number|null;execution_attempt:number;request_worker_id:string|null;authorized_fencing_token:number|null};
-export function claimPublication(db:Database.Database,owner:string,now=Date.now(),leaseMs=120_000,canaryMaterialId?:string,unifiedMaterialId?:string,productionWorkerId?:string):PublicationRow|null{
-  return claimCoordinatorPublication(db,owner,now,leaseMs,undefined,canaryMaterialId,unifiedMaterialId,productionWorkerId);
+export function claimPublication(db:Database.Database,owner:string,now=Date.now(),leaseMs=120_000,canaryMaterialId?:string,unifiedMaterialId?:string,productionWorkerId?:string,contentPublicationEnabled=false):PublicationRow|null{
+  return claimCoordinatorPublication(db,owner,now,leaseMs,undefined,canaryMaterialId,unifiedMaterialId,productionWorkerId,contentPublicationEnabled);
 }
 export function claimScheduledPublication(db:Database.Database,actor:SchedulerActor,publicationId:string,now=Date.now(),leaseMs=120_000):PublicationRow|null{
   return claimCoordinatorPublication(db,actor.principal,now,leaseMs,{actor,publicationId});
@@ -1722,12 +1726,13 @@ function isI03Publication(db:Database.Database,publicationId:string):boolean {
 }
 function claimCoordinatorPublication(db:Database.Database,owner:string,now:number,leaseMs:number,
   scheduled?: {actor:SchedulerActor;publicationId:string;i03?:boolean;recovery?:boolean},
-  canaryMaterialId?:string,unifiedMaterialId?:string,productionWorkerId?:string):PublicationRow|null{
+  canaryMaterialId?:string,unifiedMaterialId?:string,productionWorkerId?:string,contentPublicationEnabled=false):PublicationRow|null{
   if(!scheduled){
     if(canaryMaterialId!==undefined&&!/^[A-Za-z0-9_-]{1,128}$/.test(canaryMaterialId))throw Error("COORDINATOR_PROJECTION_CANARY_INVALID");
     if(unifiedMaterialId!==undefined&&(!/^content_[a-f0-9]{64}$/.test(unifiedMaterialId)||canaryMaterialId!==undefined))throw Error("CONTENT_PUBLICATION_CANARY_INVALID");
   }
-  const unifiedFilter=scheduled?"":unifiedMaterialId===undefined?
+  const unifiedFilter=scheduled?"":contentPublicationEnabled?
+   " AND EXISTS (SELECT 1 FROM coordinator_jobs j WHERE j.job_id=coordinator_publications.job_id)":unifiedMaterialId===undefined?
    " AND NOT EXISTS (SELECT 1 FROM coordinator_jobs j WHERE j.job_id=coordinator_publications.job_id AND j.workflow_id IN ('authentic-content-v1','original-content-v1'))":
    " AND (json_extract(target_json,'$.material_id')=? OR (? IS NOT NULL AND EXISTS (SELECT 1 FROM coordinator_original_production p JOIN coordinator_workers w ON w.worker_id=p.worker_id WHERE p.job_id=coordinator_publications.job_id AND p.material_id=json_extract(target_json,'$.material_id') AND p.worker_id=? AND w.platform='linux' AND w.revoked_at_ms IS NULL AND EXISTS (SELECT 1 FROM json_each(w.capabilities_json) c WHERE c.value='content.production.publish')))) AND EXISTS (SELECT 1 FROM coordinator_jobs j WHERE j.job_id=coordinator_publications.job_id AND j.workflow_id IN ('authentic-content-v1','original-content-v1'))";
   const claim=db.transaction(()=>{

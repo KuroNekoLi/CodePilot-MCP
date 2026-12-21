@@ -220,7 +220,7 @@ discovery mode and agent_usable/admitted flags. Do not guess channel admission.
 | Agent-authored original material (script + TTS/recorded audio) | yt_original_create, yt_original_claim | original_material_create, original_material_claim | CLASSIFICATION→SUBTITLE_GENERATION (TRANSCRIPTION skipped)→SUBTITLE_REVIEW→LEARNING→CONTENT→NATIVE→LOCAL→FIREBASE | Rights fail-closed; title ≤80 chars; media ≤256 MiB, ≤10 min; business-date window 7 days for claim/list. |
 | Gemini original lesson (server-generated text+TTS, A1/A2) | yt_gemini_original_request/status | original_content_request/status | original-content-v1 server worker generates and publishes through its own gates | Requires server generation enabled, budget reserve and production worker; requester capability enforced server-side. Poll status; only COMPLETED readback counts. |
 | Autonomous scheduled YouTube | yt_schedule_status (read-only) | autonomous_schedule_status/create/edit/control | Scheduler admits today candidates; supervisor worker executes; auto-publish only when server enables it | Create/edit/control is owner/admin (local MCP or admin API), not the Muse gateway. |
-| RSS / direct audio / direct video (authentic-content-v1, e.g. VOA RSS catalog entry) | none | none | Not enabled: no default source, no downstream worker, generic publish rejects it | Do not attempt; yt_source_list marks it agent_usable:false. Enabling requires owner source config, rights review and a publish path. |
+| Authentic RSS / direct audio (authentic-content-v1: VOA Learning English zones, NOAA Ocean Podcast, plus catalog-only NASA/LibriVox/Federal Reserve/LOC) | authentic_source_list, authentic_discover, authentic_request, authentic_stage_start/status, authentic_claim, authentic_status | authentic_source_list, authentic_discover, authentic_request, authentic_stage_run, authentic_claim, authentic_status | DISCOVERY→SOURCE_VALIDATION→MEDIA_ACQUISITION→TRANSCRIPT_ACQUISITION→ALIGNMENT→SUBTITLE_GENERATION→SUBTITLE_REVIEW→LEARNING→CONTENT_VALIDATION (server native)→PUBLICATION (server-owned)→FINAL_VERIFICATION | Only agent_usable sources (rights confirmed/review_required); per-episode source review required; title ≤80; VOA feeds are archives (evergreen), NOAA rolling 30 days. |
 
 ## Original-material ingest (yt_original_create / original_material_create)
 
@@ -258,6 +258,63 @@ content validation, native validation, local publication and central Publisher
 then apply unchanged. Material identity is orig_<first 16 hex of
 script_sha256>; never present original material as a news recording. Only
 central COMPLETED with readback counts as published.
+
+
+## Authentic sources (non-YouTube): authentic_* tools
+
+Use these when the user asks for material from a non-YouTube source, e.g.
+「用 VOA 最新一集做教材」 or 「找一篇科學主題的教材」. The same tool names exist
+on the Muse gateway (stage execution is authentic_stage_start +
+authentic_stage_status polling) and on the local CodePilot MCP
+(authentic_stage_run, synchronous). Natural-language mapping:
+
+1. Topic/level request (「科學主題」「B1 程度」): authentic_source_list(topic,
+   level); pick an agent_usable source. Never use agent_usable:false sources;
+   report their blocked_reason instead.
+2. Named source (「VOA 最新一集」): authentic_source_list to confirm the
+   source_id (voa-learning-english-rss; science zone
+   voa-learning-science-rss; vocabulary voa-words-and-stories-rss; ocean/climate
+   noaa-ocean-podcast-rss), then authentic_discover(source_id) and choose an
+   episode: index 0 is latest; skip episodes whose title/description credit
+   AP/Reuters/AFP/ABC or feature commercial music. VOA feeds stopped updating
+   in 2025-03, so "latest" is the newest archive episode; say so.
+3. authentic_request(request_id, source_id, level, selection/index/external_id)
+   creates the job and claims DISCOVERY. Reuse request_id on retries; the same
+   episode dedupes. Title over 80 chars is rejected; pick another episode.
+4. Run stages one at a time with authentic_stage_start (gateway; poll
+   authentic_stage_status) or authentic_stage_run (local), passing job_key from
+   the request result and expected_stage. First stage may pass job_id +
+   fencing_token from authentic_request. Stage completion releases the lease;
+   the next call re-claims by job_key.
+   - DISCOVERY: no extra input.
+   - SOURCE_VALIDATION: review {approved:true, reviewer, notes} after actually
+     screening the episode: VOA/NOAA-produced only, no third-party/vendor
+     segments or music, attribution and terms recorded. If screening fails, do
+     not approve; abandon the job and pick another episode.
+   - MEDIA_ACQUISITION: no extra input (official host download + normalize).
+   - TRANSCRIPT_ACQUISITION: review after checking ASR quality/coverage.
+   - ALIGNMENT: review; segment_indices + omission_reason only when trimming
+     (e.g. music intro/outro) with a stated reason.
+   - SUBTITLE_GENERATION: translations = one Traditional Chinese line per
+     aligned segment, same count and order.
+   - SUBTITLE_REVIEW: review after checking every cue pair.
+   - LEARNING_CONTENT_GENERATION: learning_document_json (ELP learning sidecar
+     for the exact SRT) + review.
+   - CONTENT_VALIDATION: no extra input; runs manifest + server native Dart
+     validation and advances to PUBLICATION only on PASSED.
+   - PUBLICATION: category (existing ELP category) + review_evidence (what was
+     actually reviewed, including source screening and attribution). Publish is
+     server-owned; afterwards poll publication status until central COMPLETED
+     with readback. Only that counts as published.
+5. Failures: CONTENT_SOURCE_RIGHTS_UNCONFIRMED = source not usable, stop.
+   CONTENT_REVIEW_REQUIRED / CONTENT_TRANSLATIONS_REQUIRED = supply the missing
+   review/translations, do not fabricate approval. Lease lost = authentic_claim
+   with expected_stage, then rerun the stage with a fresh request_id. Never
+   bypass a gate, invent a review, or publish without source_review.
+
+Attribution is carried from the source config into source_metadata and the
+source_review receipt; keep the source name/URL in your report to the user and
+never imply VOA/NOAA endorsement or use their logos.
 
 <!-- BEGIN GENERATED AGENT CONTRACT -->
 ## Generated Agent Contract

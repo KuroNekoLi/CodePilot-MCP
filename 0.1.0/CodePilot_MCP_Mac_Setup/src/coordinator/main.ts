@@ -32,6 +32,7 @@ const server=createCoordinatorServer({
   originalTextReserveCents:Number(process.env.COORDINATOR_ORIGINAL_TEXT_RESERVE_CENTS??0),
   ...(process.env.COORDINATOR_ORIGINAL_PRODUCTION_WORKER_ID?{originalProductionWorkerId:process.env.COORDINATOR_ORIGINAL_PRODUCTION_WORKER_ID}:{}),
   ...(contentSourceFile?{authenticSources:JSON.parse(readFileSync(resolve(contentSourceFile),"utf8"))}:{}),
+  contentPublicationEnabled:process.env.COORDINATOR_CONTENT_PUBLICATION_ENABLED!=="false",
   publisherProjectionRequired,
   ...(process.env.COORDINATOR_UNIFIED_CONTENT_CANARY_MATERIAL_ID?{unifiedContentCanaryMaterialId:process.env.COORDINATOR_UNIFIED_CONTENT_CANARY_MATERIAL_ID}:{}),
   ...(publisherProjectionCanaryMaterialId?{publisherProjectionCanaryMaterialId}:{}),

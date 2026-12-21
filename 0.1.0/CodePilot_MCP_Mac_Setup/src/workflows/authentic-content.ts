@@ -3,7 +3,9 @@ import { promisify } from "node:util";
 import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, rm, writeFile, readFile } from "node:fs/promises";
 import { resolve, join } from "node:path";
-import { candidateSchema, mediaEvidenceSchema, validateAuthenticCandidate, authenticJobInput, type AuthenticSource } from "../coordinator/content-source.js";
+import { candidateSchema, mediaEvidenceSchema, validateAuthenticCandidate, authenticJobInput, assertAuthenticRights, type AuthenticSource } from "../coordinator/content-source.js";
+import { recordCommonTranscript, recordCommonAlignment, recordCommonSubtitle, reviewCommonSubtitle, recordCommonLearning, prepareCommonContentValidation } from "./common-content.js";
+import { randomUUID } from "node:crypto";
 import { contentIdentity } from "../coordinator/content-core.js";
 import { coordinatorRequest, getRemoteJob, listArtifactsRemote, uploadArtifactRemote, checkpointRemote, submitReceiptRemote, resolveBbcArtifactRoot, type RemoteConfig } from "../coordinator/bbc-client.js";
 import { z } from "zod";
@@ -31,7 +33,21 @@ export async function enqueueAuthentic(config:RemoteConfig,source:AuthenticSourc
   const input=authenticJobInput(source,identity,candidate);
   return coordinatorRequest(config,"/workflows/authentic-content-v1/jobs",{method:"POST",headers:{"idempotency-key":requestId},body:JSON.stringify({jobs:[input]})});
 }
-export async function processAuthenticStage(config:RemoteConfig,source:AuthenticSource,jobId:string,fencingToken:number){
+export interface AuthenticStageInput{
+  review?:{approved:true;reviewer:string;notes:string}|undefined;
+  translations?:string[]|undefined;
+  learningDocument?:Buffer|undefined;
+  category?:string|undefined;
+  reviewEvidence?:string|undefined;
+  segmentIndices?:number[]|undefined;
+  omissionReason?:string|undefined;
+}
+const requireReview=(input:AuthenticStageInput)=>{
+  if(!input.review||input.review.approved!==true||!input.review.reviewer?.trim()||!input.review.notes?.trim())
+    throw Error("CONTENT_REVIEW_REQUIRED");
+  return input.review;
+};
+export async function processAuthenticStage(config:RemoteConfig,source:AuthenticSource,jobId:string,fencingToken:number,input:AuthenticStageInput={}){
   const {job}=await getRemoteJob(config,jobId,fencingToken);
   if(job.workflow_id!=="authentic-content-v1"||job.status!=="RUNNING")throw Error("CONTENT_JOB_NOT_ACTIVE");
   const checkpoint=job.checkpoint as Record<string,unknown>;
@@ -48,6 +64,48 @@ export async function processAuthenticStage(config:RemoteConfig,source:Authentic
       await uploadArtifactRemote(config,{jobId,fencingToken,filePath:path,artifactType:"source_metadata",expectedSha256:sha(bytes)});
       return checkpointRemote(config,jobId,fencingToken,{stage,status:"PENDING"});
     });
+  }
+  if(stage==="SOURCE_VALIDATION"){
+    // Per-episode rights screening: agent confirms no third-party/vendor
+    // segments, attribution and terms before media is acquired.
+    assertAuthenticRights(source);
+    const review=requireReview(input);
+    const registered=await listArtifactsRemote(config,jobId,fencingToken);
+    const metadata=registered.artifacts.find(a=>a.artifact_type==="source_metadata"&&a.stage==="DISCOVERY");
+    if(!metadata)throw Error("CONTENT_SOURCE_METADATA_REQUIRED");
+    const payload={...review,scope:"private",sourceId:source.sourceId,sourceUrl:candidate.sourceUrl,
+      metadataSha256:String(metadata.sha256),termsUrl:source.termsUrl,attribution:source.attribution};
+    await submitReceiptRemote(config,jobId,fencingToken,{receiptType:"source_review",receiptSha256:receiptHash(payload),
+      dependencyHash:String(metadata.sha256),validatorVersion:"authentic-source-review-v1",payload});
+    return checkpointRemote(config,jobId,fencingToken,{stage,status:"PENDING"});
+  }
+  if(stage==="TRANSCRIPT_ACQUISITION")return recordCommonTranscript(config,jobId,fencingToken,requireReview(input));
+  if(stage==="ALIGNMENT")return recordCommonAlignment(config,jobId,fencingToken,requireReview(input),
+    {...(input.segmentIndices?{indices:input.segmentIndices}:{}),...(input.omissionReason?{omissionReason:input.omissionReason}:{})});
+  if(stage==="SUBTITLE_GENERATION"){
+    if(!input.translations?.length)throw Error("CONTENT_TRANSLATIONS_REQUIRED");
+    return recordCommonSubtitle(config,jobId,fencingToken,input.translations);
+  }
+  if(stage==="SUBTITLE_REVIEW")return reviewCommonSubtitle(config,jobId,fencingToken,requireReview(input));
+  if(stage==="LEARNING_CONTENT_GENERATION"){
+    if(!input.learningDocument?.length)throw Error("CONTENT_LEARNING_DOCUMENT_REQUIRED");
+    return recordCommonLearning(config,jobId,fencingToken,input.learningDocument,requireReview(input));
+  }
+  if(stage==="CONTENT_VALIDATION"){
+    await prepareCommonContentValidation(config,jobId,fencingToken);
+    const route="/jobs/"+encodeURIComponent(jobId)+"/native-validation/",requestId="authentic-native-"+randomUUID();
+    let state=await coordinatorRequest<{state:string}>(config,route+"start",{method:"POST",body:JSON.stringify({fencing_token:fencingToken,request_id:requestId})});
+    for(let i=0;state.state==="RUNNING"&&i<120;i++){
+      await new Promise(r=>setTimeout(r,2000));
+      state=await coordinatorRequest(config,route+"status/"+requestId,{headers:{"x-fencing-token":String(fencingToken)}});
+    }
+    if(state.state!=="PASSED")throw Error("CONTENT_NATIVE_NOT_PASSED");
+    return coordinatorRequest(config,route+"advance",{method:"POST",body:JSON.stringify({fencing_token:fencingToken})});
+  }
+  if(stage==="PUBLICATION"){
+    if(!input.category?.trim()||!input.reviewEvidence?.trim())throw Error("CONTENT_PUBLICATION_INPUT_REQUIRED");
+    return coordinatorRequest(config,"/jobs/"+encodeURIComponent(jobId)+"/authentic-publication/prepare",
+      {method:"POST",body:JSON.stringify({fencing_token:fencingToken,category:input.category,review_evidence:input.reviewEvidence})});
   }
   if(stage!=="MEDIA_ACQUISITION")throw Error("CONTENT_STAGE_REQUIRES_SEPARATE_REVIEW_OR_WORKER");
   const receipts=await coordinatorRequest<{receipts:Array<Record<string,unknown>>}>(config,`/jobs/${encodeURIComponent(jobId)}/quality-receipts`,{headers:{"x-fencing-token":String(fencingToken)}});
