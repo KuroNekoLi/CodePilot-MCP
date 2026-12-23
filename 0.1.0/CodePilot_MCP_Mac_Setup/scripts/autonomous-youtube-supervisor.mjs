@@ -86,6 +86,10 @@ export function shouldSwitch(current, next, pending) {
   return !pending && Boolean(current) && Boolean(next) && current !== next;
 }
 
+export function shouldRecoverFromDeferred(deferred, childRunning, ready, pending) {
+  return Boolean(deferred) && Boolean(childRunning) && Boolean(ready) && !pending;
+}
+
 function record(dir, data) {
   const path = join(dir, "autonomous-youtube-supervisor-status.json");
   const tmp = path + "." + randomUUID();
@@ -106,6 +110,7 @@ async function main() {
   let revision = null;
   let ready = false;
   let pending = false;
+  let deferred = false;
   let failures = 0;
   let nextAttempt = 0;
   let stopping = false;
@@ -138,6 +143,7 @@ async function main() {
         revision = target.revision;
         ready = false;
         pending = false;
+        deferred = false;
         const current = fork(target.entry, ["--serve", "--supervised"], {
           cwd: target.root,
           windowsHide: true,
@@ -150,6 +156,7 @@ async function main() {
           if (child !== current) return;
           if (m?.type === "ready") {
             ready = true;
+            deferred = false;
             failures = 0;
             report("READY");
           }
@@ -165,18 +172,24 @@ async function main() {
           child = null;
           ready = false;
           pending = false;
+          deferred = false;
           failures = code === 0 ? 0 : failures + 1;
           nextAttempt = Date.now() + (code === 0 ? 0 : retryDelay(failures));
           report("CHILD_EXIT");
         });
       } else if (child && ready && shouldSwitch(revision, target.revision, pending)) {
         pending = true;
+        deferred = false;
         report("UPDATE_REQUESTED");
         child.send({ type: "prepare-restart" }, (err) => {
           if (err) pending = false;
         });
+      } else if (shouldRecoverFromDeferred(deferred, Boolean(child), ready, pending)) {
+        deferred = false;
+        report("READY");
       }
     } catch (e) {
+      if (child) deferred = true;
       report(
         child ? "RELEASE_DEFERRED" : "BLOCKED",
         /^[A-Z0-9_]+$/.test(e?.message ?? "") ? e.message : "AUTO_YT_SUPERVISOR_CHECK_FAILED",

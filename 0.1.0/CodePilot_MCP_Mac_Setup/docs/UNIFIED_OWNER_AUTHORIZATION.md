@@ -45,5 +45,6 @@ When an authorized Chat command invokes `owner_helper_manage`, `vps_maintenance_
 - `owner_authority_status`: inspect unified Global Full Trust status, SSH profile metadata, per-helper authorization, and optional remote helper state (`check_remote: true`).
 - `owner_helper_manage`: autonomously `ensure`, `verify`, `revoke_helper`, `restore_helper`, or `bind_ssh_profile`.
 - `vps_maintenance_admin`: operate Maintenance V2 (`/api/v2/maintenance/*`) directly from Chat.
-- `vps_coordinator_status`: read Coordinator deployment status; reuses unified Owner authority automatically when `project_id` and `host` are omitted.
+- `vps_connect`: verify native OpenSSH connectivity; under active Global Full Trust, omitting `identity_file` automatically reuses the persisted Owner SSH identity when the target matches `ssh_target` (defaulting `user` from `ssh_target` when omitted and port is unset or 22).
+- `vps_coordinator_status`: read Coordinator deployment status; reuses unified Owner authority automatically when `project_id` and `host` are omitted, and reuses the persisted Owner SSH identity on explicit-project calls when the target matches `ssh_target` and `identity_file` is omitted.
 - `autonomous_schedule_*`: manage dynamic schedules via unified Owner authority with automatic `schedule-admin` helper provisioning.
