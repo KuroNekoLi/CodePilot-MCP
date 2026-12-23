@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { sshExecutable, buildVpsProbeArgs, buildVpsIdentityCandidates, shouldRetryVpsIdentity, connectVps } from "./ssh.js";
 import { parseCoordinatorStatus } from "./status.js";
+import { resolveVpsConnectTargetAndOwnerIdentity } from "./tools.js";
 
 test("native OpenSSH executable is selected by platform",()=>{
   assert.equal(sshExecutable("darwin"),"/usr/bin/ssh");
@@ -67,4 +68,53 @@ test("probe without explicit identity retains strict host verification",()=>{
   assert.ok(args.includes("BatchMode=yes"));
   assert.ok(args.includes("ControlPath=none"));
   assert.ok(!args.includes("-i"));
+});
+
+test("owner identity is placed after managed identity and deduplicated, unless explicit identity is set",()=>{
+  const managed="C:\\Users\\Test User\\.ssh\\codepilot-vps\\managed";
+  const owner="C:\\Users\\Test User\\.ssh\\owner-key";
+  const explicit="C:\\Users\\Test User\\.ssh\\explicit-key";
+  assert.deepEqual(buildVpsIdentityCandidates(explicit,managed,true,owner),[explicit]);
+  assert.deepEqual(buildVpsIdentityCandidates(undefined,managed,false,owner),[owner,undefined]);
+  assert.deepEqual(buildVpsIdentityCandidates(undefined,managed,true,owner),[managed,owner,undefined]);
+  assert.deepEqual(buildVpsIdentityCandidates(undefined,managed,true,managed),[managed,undefined]);
+});
+
+test("resolveVpsConnectTargetAndOwnerIdentity reuses persisted Owner SSH only for matching targets",()=>{
+  const authority={ssh_target:"ubuntu@192.0.2.10",ssh_identity:"C:\\Users\\Test User\\.ssh\\owner-key"};
+  let calls=0;
+  const resolver=()=>{calls+=1;return authority;};
+
+  assert.deepEqual(
+    resolveVpsConnectTargetAndOwnerIdentity({host:"192.0.2.10",user:"ubuntu"},undefined,resolver),
+    {target:{host:"192.0.2.10",user:"ubuntu"},ownerIdentity:authority.ssh_identity},
+  );
+  assert.deepEqual(
+    resolveVpsConnectTargetAndOwnerIdentity({host:"VPS.Example.Test",port:22},undefined,()=>({ssh_target:"ubuntu@vps.example.test",ssh_identity:authority.ssh_identity})),
+    {target:{host:"VPS.Example.Test",port:22,user:"ubuntu"},ownerIdentity:authority.ssh_identity},
+  );
+
+  const callsBeforeExplicit=calls;
+  assert.deepEqual(
+    resolveVpsConnectTargetAndOwnerIdentity({host:"192.0.2.10",user:"ubuntu"},"C:\\Users\\Test User\\.ssh\\explicit-key",resolver),
+    {target:{host:"192.0.2.10",user:"ubuntu"}},
+  );
+  assert.equal(calls,callsBeforeExplicit);
+
+  assert.deepEqual(
+    resolveVpsConnectTargetAndOwnerIdentity({host:"198.51.100.99",user:"ubuntu"},undefined,resolver),
+    {target:{host:"198.51.100.99",user:"ubuntu"}},
+  );
+  assert.deepEqual(
+    resolveVpsConnectTargetAndOwnerIdentity({host:"192.0.2.10",user:"other"},undefined,resolver),
+    {target:{host:"192.0.2.10",user:"other"}},
+  );
+  assert.deepEqual(
+    resolveVpsConnectTargetAndOwnerIdentity({host:"192.0.2.10",user:"ubuntu",port:2222},undefined,resolver),
+    {target:{host:"192.0.2.10",user:"ubuntu",port:2222}},
+  );
+  assert.deepEqual(
+    resolveVpsConnectTargetAndOwnerIdentity({host:"192.0.2.10",user:"ubuntu"},undefined,()=>{throw new Error("OWNER_SSH_CONFIG_REQUIRED");}),
+    {target:{host:"192.0.2.10",user:"ubuntu"}},
+  );
 });

@@ -147,9 +147,18 @@ function result(target: SshTarget, status: string, identityFile?: string) {
   return { ok: true, status, target, ...(identityFile ? { identity_file: identityFile } : {}) };
 }
 
-export function buildVpsIdentityCandidates(identity: string | undefined, managedIdentity: string, managed: boolean) {
+export function buildVpsIdentityCandidates(
+  identity: string | undefined,
+  managedIdentity: string,
+  managed: boolean,
+  ownerIdentity?: string,
+): Array<string | undefined> {
   if (identity) return [identity];
-  return managed ? [managedIdentity, undefined] : [undefined];
+  const candidates: Array<string | undefined> = [];
+  if (managed) candidates.push(managedIdentity);
+  if (ownerIdentity && ownerIdentity !== managedIdentity) candidates.push(ownerIdentity);
+  candidates.push(undefined);
+  return candidates;
 }
 
 export function shouldRetryVpsIdentity(stderr: string) {
@@ -157,12 +166,12 @@ export function shouldRetryVpsIdentity(stderr: string) {
     !/REMOTE HOST IDENTIFICATION HAS CHANGED|REVOKED HOST KEY|Host key verification failed/i.test(stderr);
 }
 
-export async function connectVps(target: SshTarget, signal: AbortSignal, existingIdentity?: string) {
+export async function connectVps(target: SshTarget, signal: AbortSignal, existingIdentity?: string, ownerIdentity?: string) {
   sshExecutable();
   const publicPath = publicKeyPath(target);
   const managedIdentity = publicPath.slice(0, -4);
   const managed = await exists(managedIdentity);
-  const identities = buildVpsIdentityCandidates(existingIdentity, managedIdentity, managed);
+  const identities = buildVpsIdentityCandidates(existingIdentity, managedIdentity, managed, ownerIdentity);
   const probeExisting = async () => {
     let last: { ok: boolean; stderr: string; stdout: string } | undefined;
     for (const identity of identities) {
@@ -222,9 +231,9 @@ export async function connectVps(target: SshTarget, signal: AbortSignal, existin
 
 
 // This fixed remote helper must be installed and authorized by the VPS owner.
-export async function coordinatorStatus(target:SshTarget,signal:AbortSignal,identity?:string){
+export async function coordinatorStatus(target:SshTarget,signal:AbortSignal,identity?:string,ownerIdentity?:string){
   const managed=publicKeyPath(target).slice(0,-4);
-  const identities=buildVpsIdentityCandidates(identity,managed,await exists(managed));
+  const identities=buildVpsIdentityCandidates(identity,managed,await exists(managed),ownerIdentity);
   for(const candidate of identities){
     const result=await ssh(target,["-o","BatchMode=yes","-o","StrictHostKeyChecking=yes","-o","UpdateHostKeys=no","-o","ControlPath=none",...(candidate?["-i",candidate,"-o","IdentitiesOnly=yes"]:[])],"/usr/local/bin/codepilot-coordinator-status",signal);
     if(result.ok)return parseCoordinatorStatus(result.stdout);
